@@ -16,7 +16,8 @@
     "crew": "node --env-file-if-exists=.env.local scripts/crew.ts",
     "install-app": "zsh apps/mac/scripts/install-app.sh",
     "ios": "cd apps/ios && xcodegen generate && open Crew.xcodeproj",
-    "ios:demo": "node apps/ios/scripts/demo-conductor.mjs"
+    "ios:demo": "node apps/ios/scripts/demo-conductor.mjs",
+    "ios:testflight": "zsh apps/ios/scripts/testflight.sh"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
