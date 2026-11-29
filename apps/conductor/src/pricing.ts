@@ -138,7 +138,11 @@ async function refresh(): Promise<boolean> {
     if (next.size < 100) throw new Error('price list looks incomplete');
     table = next;
     fetchedAt = Date.now();
-    writeFileSync(cacheFile(), JSON.stringify({ fetchedAt, prices: doc }), { mode: 0o600 });
+    try {
+      writeFileSync(cacheFile(), JSON.stringify({ fetchedAt, prices: doc }), { mode: 0o600 });
+    } catch (err) {
+      console.warn(`Could not keep model prices (${(err as Error).message}).`);
+    }
     for (const fn of listeners) fn();
     return true;
   } catch (err) {

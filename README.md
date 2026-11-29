@@ -63,7 +63,8 @@ Models: `agy models` (for example `antigravity/gemini-4-neon-high`).
 Spend is shown at API prices. Claude Code and Grok report their own cost;
 for Antigravity, which reports only tokens, the conductor uses the model's
 list price from LiteLLM's public price list (fetched once a day, kept
-in `~/.crew/prices.json`). Models not on that list stay unpriced.
+in `~/.crew/prices.json`). Models not on that list stay unpriced, and so do
+Antigravity turns from before this pricing (their saved usage is not reliable).
 
 Grok models: `grok-4.6` (default) and `grok-4.5`. Set `model: 'grok/grok-4.6'` in an
 agent's `agent.ts`, or compare with `pnpm crew try <agent> "…" --models grok/grok-4.6,claude-code/opus`.

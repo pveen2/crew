@@ -778,14 +778,14 @@ export class Store {
     return this.turn(id)!;
   }
   /**
-   * Prices Antigravity and Codex turns that have tokens but no cost: from before Crew priced
-   * them, or finished while no price list was in. Turns from before cache reads were kept
-   * count all input at the full input price.
+   * Prices Antigravity and Codex turns that have tokens but no cost because they finished
+   * while no price list was in. Only turns with cached_input_tokens: older rows can hold a
+   * resumed Antigravity conversation's whole usage and no cache reads, so they stay unpriced.
    */
   priceUnpricedTurns(costOf: (model: string, u: Pick<Usage, 'inputTokens' | 'cachedInputTokens' | 'outputTokens'>) => number | null): number {
     const rows = this.all(
       `SELECT t.id, t.input_tokens AS input, t.cached_input_tokens AS cached, t.output_tokens AS output, s.model FROM turns t JOIN sessions s ON s.id = t.session_id
-       WHERE t.cost_usd IS NULL AND s.engine IN ('antigravity', 'codex') AND (COALESCE(t.input_tokens, 0) + COALESCE(t.output_tokens, 0)) > 0`,
+       WHERE t.cost_usd IS NULL AND t.cached_input_tokens IS NOT NULL AND s.engine IN ('antigravity', 'codex') AND (COALESCE(t.input_tokens, 0) + COALESCE(t.output_tokens, 0)) > 0`,
     );
     let priced = 0;
     for (const r of rows) {
