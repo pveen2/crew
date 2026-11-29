@@ -936,6 +936,10 @@ export class Store {
     const rows = this.all("SELECT * FROM inbox WHERE status = 'open' AND thread_id = ? ORDER BY created_at", threadId).map(toInbox);
     return kinds ? rows.filter((r) => kinds.includes(r.kind)) : rows;
   }
+  /** A session's questions asked after the given time, answered or not. */
+  laterQuestions(sessionId: string, after: number): InboxItem[] {
+    return this.all("SELECT * FROM inbox WHERE session_id = ? AND kind = 'needs_you' AND created_at > ? ORDER BY created_at", sessionId, after).map(toInbox);
+  }
   reopenInbox(id: string): InboxItem | undefined {
     this.run("UPDATE inbox SET status = 'open' WHERE id = ?", id);
     return this.inboxItem(id);
