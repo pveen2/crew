@@ -360,6 +360,7 @@ export class Store {
     'ALTER TABLE inbox ADD COLUMN for_email TEXT',
     'ALTER TABLE threads ADD COLUMN dm INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE inbox ADD COLUMN by_email TEXT',
+    'ALTER TABLE turns ADD COLUMN cached_input_tokens INTEGER',
     ]) {
       try {
         this.db.exec(sql);
@@ -771,10 +772,29 @@ export class Store {
   }
   finishTurn(id: string, status: TurnStatus, result: string | null, error: string | null, usage?: Usage): Turn {
     this.run(
-      'UPDATE turns SET status = ?, result = ?, error = ?, ended_at = ?, cost_usd = ?, input_tokens = ?, output_tokens = ? WHERE id = ?',
-      status, result, error, Date.now(), usage?.costUsd ?? null, usage?.inputTokens ?? null, usage?.outputTokens ?? null, id,
+      'UPDATE turns SET status = ?, result = ?, error = ?, ended_at = ?, cost_usd = ?, input_tokens = ?, cached_input_tokens = ?, output_tokens = ? WHERE id = ?',
+      status, result, error, Date.now(), usage?.costUsd ?? null, usage?.inputTokens ?? null, usage?.cachedInputTokens ?? null, usage?.outputTokens ?? null, id,
     );
     return this.turn(id)!;
+  }
+  /**
+   * Prices Antigravity and Codex turns that have tokens but no cost because they finished
+   * while no price list was in. Only turns with cached_input_tokens: older rows can hold a
+   * resumed Antigravity conversation's whole usage and no cache reads, so they stay unpriced.
+   */
+  priceUnpricedTurns(costOf: (model: string, u: Pick<Usage, 'inputTokens' | 'cachedInputTokens' | 'outputTokens'>) => number | null): number {
+    const rows = this.all(
+      `SELECT t.id, t.input_tokens AS input, t.cached_input_tokens AS cached, t.output_tokens AS output, s.model FROM turns t JOIN sessions s ON s.id = t.session_id
+       WHERE t.cost_usd IS NULL AND t.cached_input_tokens IS NOT NULL AND s.engine IN ('antigravity', 'codex') AND (COALESCE(t.input_tokens, 0) + COALESCE(t.output_tokens, 0)) > 0`,
+    );
+    let priced = 0;
+    for (const r of rows) {
+      const cost = costOf(String(r.model), { inputTokens: Number(r.input ?? 0), cachedInputTokens: Number(r.cached ?? 0), outputTokens: Number(r.output ?? 0) });
+      if (cost === null) continue;
+      this.run('UPDATE turns SET cost_usd = ? WHERE id = ? AND cost_usd IS NULL', cost, String(r.id));
+      priced++;
+    }
+    return priced;
   }
   /** Everything the thread's turns used, all agents together. */
   usageOfThread(threadId: string): Usage {

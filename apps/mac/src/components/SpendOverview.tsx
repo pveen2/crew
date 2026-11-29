@@ -74,7 +74,7 @@ export function SpendOverview() {
 function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: number | null; setHover: (i: number | null) => void }) {
   const labels = useRoleLabels();
   const { totals, days, agents } = data;
-  // Engines without prices (Codex) report only tokens; chart those when nothing has a price.
+  // Models without a known price have only tokens; chart those when nothing has a price.
   const byCost = totals.costUsd > 0;
   const value = (d: SpendDay) => (byCost ? d.costUsd : d.tokens);
   const max = Math.max(...days.map(value), 0);

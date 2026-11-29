@@ -42,6 +42,7 @@ import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCre
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
+import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { translateAgent, type MemoryRecall } from './translate.ts';
 import { REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, themePreview } from './code.ts';
 
@@ -1412,6 +1413,9 @@ export class Runtime {
       opts.signal?.removeEventListener('abort', onCallerGone);
     }
 
+    // Antigravity and Codex report only tokens: price them at the model's list price.
+    if (LIST_PRICED_ENGINES.has(session.engine)) usage = priceUsage(session.model, usage);
+    void loadPrices();
     this.store.finishTurn(turnId, outcome.status, outcome.text || null, outcome.error ?? null, usage);
     this.running.delete(sessionId);
     const queued = (this.pending.get(sessionId) ?? 0) > 0;
