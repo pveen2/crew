@@ -199,8 +199,8 @@ server.registerTool(
   'show_preview',
   {
     description:
-      "Show a document in the owner's preview panel. Pass artifactId to show an artifact as it is (preferred for anything long), " +
-      'or content for something short. Markdown by default; html for layouts and for anything with images (Markdown shows no images). ' +
+      "Show a document in the owner's preview panel: an end product, or a document the owner asked for. Not for answers to questions; " +
+      'those go in your chat reply. Pass artifactId to show an artifact as it is, or content (any length) for a document you write yourself. Markdown by default; html for layouts and for anything with images (Markdown shows no images). ' +
       'Keep your chat reply short and refer to the preview.\n\n' +
       HTML_GUIDE +
       '\n\n' +

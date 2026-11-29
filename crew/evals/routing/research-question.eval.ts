@@ -8,8 +8,9 @@ export default defineEval({
   async test(t) {
     t.succeeded();
     t.delegatedTo('web-researcher');
-    t.calledTool('save_artifact', { by: 'web-researcher' });
-    t.check('GM reply stays short', t.answer.length < 600, { soft: true, detail: `${t.answer.length} characters` });
+    t.notCalledTool('save_artifact', { by: 'web-researcher' });
+    t.notCalledTool('show_preview');
+    t.check('GM reply stays short', t.answer.length < 1200, { soft: true, detail: `${t.answer.length} characters` });
     await t.judge(
       'Gives concrete PostNL and Sendcloud prices for a parcel from the Netherlands to Spain, states the assumed weight and size, ' +
         'links the source for each price, and says that the list prices are not necessarily what the business pays. No invented numbers.',

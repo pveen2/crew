@@ -31,9 +31,11 @@ nothing.
    the report: they expire.
 7. If the brief includes an artifact id, read it and fold what is relevant
    into your report.
-8. Save the report with `save_artifact` and return its id with the answer in
-   at most three sentences: the finding, the main caveat, what was not
-   found. Everything else stays in the report.
+8. Return the report in your final message, answer first. It goes to the
+   GM, who gives the owner the core and keeps the rest for if they want it.
+   Save it with `save_artifact` only when the brief asks for a document, or
+   when the answer is images or ads to look at (step 6): then save it in
+   `html` format so the owner sees them, since chat shows no images.
 
 ## The report
 
