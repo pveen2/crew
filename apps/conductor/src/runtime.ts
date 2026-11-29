@@ -1001,9 +1001,11 @@ export class Runtime {
     for (const id of q.held ?? []) this.emit(session, null, { type: 'message_delivery', messageId: id, state: 'rehold' });
     if (q.held?.length) this.refreshThread(session.threadId);
     // The answer was taken back: the question is open again.
-    // Not when the agent has since asked it again: that card stands.
+    // Not when the agent has since asked it again: that newer card has the current choices.
     const answered = q.replyTo ? this.store.inboxItem(q.replyTo) : undefined;
-    if (answered && !this.sameQuestionOpen(answered.sessionId, answered.threadId, answered.body).length) {
+    const askedAgain = answered && this.store.laterQuestions(answered.sessionId, answered.createdAt)
+      .some((i) => i.body.trim() === answered.body.trim());
+    if (answered && !askedAgain) {
       const item = this.store.reopenInbox(answered.id);
       if (item) {
         this.broadcast({ kind: 'inbox', item });
@@ -1778,12 +1780,6 @@ export class Runtime {
     return `${sub.label} did not finish (${outcome.status}: ${outcome.error ?? 'no details'}).` + (outcome.text ? `\n\nPartial answer:\n${outcome.text}` : '');
   }
 
-  /** The agent's open questions with this text. */
-  private sameQuestionOpen(sessionId: string, threadId: string, question: string): InboxItem[] {
-    return this.store.openInboxOfThread(threadId, ['needs_you'])
-      .filter((i) => i.sessionId === sessionId && i.body.trim() === question.trim());
-  }
-
   private askOwner(session: SessionRow, args: Record<string, unknown>): string {
     const question = String(args.question ?? '').trim();
     if (!question) throw new Error('Write the question.');
@@ -1796,10 +1792,12 @@ export class Runtime {
     // Models sometimes call ask_owner twice in a row with the same question:
     // the owner would get two identical cards. The open one stands; asked again
     // with other choices, the new card replaces it.
-    for (const open of this.sameQuestionOpen(session.id, session.threadId, question)) {
-      if (sameChoices(open, { options, recommended, multiSelect })) return `You already asked this and the card is still open. ${next}`;
-      this.resolveInbox(open.id);
-    }
+    const asked = { options, recommended, multiSelect };
+    const open = this.store.openInboxOfThread(session.threadId, ['needs_you'])
+      .filter((i) => i.sessionId === session.id && i.body.trim() === question);
+    const keep = open.find((i) => sameChoices(i, asked));
+    for (const i of open) if (i !== keep) this.resolveInbox(i.id);
+    if (keep) return `You already asked this and the card is still open. ${next}`;
     const item = this.addInbox(session, 'needs_you', question.split('\n')[0]!.slice(0, 140), question, { options, recommended, multiSelect });
     this.emit(session, this.running.get(session.id)?.turnId ?? null, {
       type: 'needs_you',
