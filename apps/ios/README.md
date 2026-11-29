@@ -72,8 +72,10 @@ it is set up, every new version is one command.
    - Bundle ID: register `dev.crew.ios` first, under Certificates, Identifiers & Profiles
      → Identifiers.
    - SKU: anything, e.g. `crew-ios`.
-3. **Add your Apple ID in Xcode** (Settings → Accounts). It must be the Account Holder
-   or an Admin: it signs the app for distribution and uploads it.
+3. **Add your Apple ID in Xcode** (Settings → Accounts). It signs the app for
+   distribution and uploads it, so it needs access to the team's certificates: the
+   Account Holder, or an Admin of an organization team. (On an individual account only
+   the Account Holder can.)
 4. **Put your team ID in `.env.local`** at the repo root (it is not checked in):
 
    ```sh
@@ -87,14 +89,15 @@ pnpm ios:testflight
 ```
 
 This builds a Release version, signs it (Xcode makes the certificates itself with your
-account) and uploads it. Each upload gets a new build number (the commit count). After
+account) and uploads it. Each upload gets a new build number (the time, UTC; `CREW_IOS_BUILD` overrides it). After
 Apple has processed it (usually 5–15 minutes) it shows under TestFlight in App Store
 Connect.
 
 **Testers:**
 
 - **Internal testers** are people in your App Store Connect team (up to 100). They get
-  every build straight away, without a review. Add them under TestFlight → Internal
+  new builds without a review; turn on automatic distribution for the group, or add
+  each build to it by hand. Add them under TestFlight → Internal
   Testing.
 - **External testers** (anyone with an email address or a public link) need a short
   review by Apple for the first build.

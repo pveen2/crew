@@ -9,20 +9,29 @@
 #     Apple's cloud-managed distribution certificates;
 #   - CREW_IOS_TEAM_ID, your team ID (Membership details), e.g. in .env.local.
 #
-# Every upload gets a new build number (the commit count), so TestFlight takes it.
+# Every upload gets a new build number (the time, UTC), so TestFlight takes it;
+# CREW_IOS_BUILD overrides it.
 set -euo pipefail
 
 # Resolve paths before cd: $0 may be relative to where this was started.
 IOS="${0:A:h:h}"
 REPO="${IOS:h:h}"
 cd "$IOS"
-[[ -f "$REPO/.env.local" ]] && set -a && source "$REPO/.env.local" && set +a
+# Read only our variable: .env.local is dotenv, not shell (a "$" in another value must not break this).
+if [[ -z "${CREW_IOS_TEAM_ID:-}" && -f "$REPO/.env.local" ]]; then
+  CREW_IOS_TEAM_ID=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?CREW_IOS_TEAM_ID[[:space:]]*=[[:space:]]*["'\'']?([A-Za-z0-9]+)["'\'']?[[:space:]]*$/\2/p' "$REPO/.env.local" | tail -1)
+fi
 
 [[ -n "${CREW_IOS_TEAM_ID:-}" ]] || { echo "Missing CREW_IOS_TEAM_ID (see apps/ios/scripts/testflight.sh)." >&2; exit 1; }
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-BUILD=$(git -C "$REPO" rev-list --count HEAD)
+# Use the selected Xcode; only when that is the Command Line Tools, fall back to Xcode.app.
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+# Always higher than the last upload, whatever branch or clone this runs from.
+BUILD="${CREW_IOS_BUILD:-$(date -u +%Y%m%d%H%M)}"
 OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
 
 xcodegen generate --quiet
 
@@ -52,5 +61,4 @@ xcodebuild -exportArchive -archivePath "$OUT/Crew.xcarchive" \
   -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" \
   -allowProvisioningUpdates -quiet
 
-rm -rf "$OUT"
 echo "Uploaded build $BUILD. It shows in TestFlight once Apple has processed it (usually 5–15 minutes)."
