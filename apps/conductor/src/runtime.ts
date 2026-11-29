@@ -226,6 +226,13 @@ export function questionOptions(args: Record<string, unknown>): { options?: Ques
   return { options, recommended, ...(args.multiSelect === true ? { multiSelect: true } : {}) };
 }
 
+/** The same clickable answers, recommendation and multi-select. */
+function sameChoices(item: InboxItem, asked: ReturnType<typeof questionOptions>): boolean {
+  const shape = (o: Pick<InboxItem, 'options' | 'recommended' | 'multiSelect'>) =>
+    JSON.stringify([(o.options ?? []).map((x) => [x.label, x.detail ?? '']), o.recommended ?? null, Boolean(o.multiSelect)]);
+  return shape(item) === shape(asked);
+}
+
 /**
  * Why an ask_owner question would show badly as a card, or null. Agents tend
  * to write choices into the text ("(A) … (B) …") and tack on a second
@@ -994,8 +1001,10 @@ export class Runtime {
     for (const id of q.held ?? []) this.emit(session, null, { type: 'message_delivery', messageId: id, state: 'rehold' });
     if (q.held?.length) this.refreshThread(session.threadId);
     // The answer was taken back: the question is open again.
-    if (q.replyTo) {
-      const item = this.store.reopenInbox(q.replyTo);
+    // Not when the agent has since asked it again: that card stands.
+    const answered = q.replyTo ? this.store.inboxItem(q.replyTo) : undefined;
+    if (answered && !this.sameQuestionOpen(answered.sessionId, answered.threadId, answered.body).length) {
+      const item = this.store.reopenInbox(answered.id);
       if (item) {
         this.broadcast({ kind: 'inbox', item });
         this.refreshThread(item.threadId);
@@ -1769,6 +1778,12 @@ export class Runtime {
     return `${sub.label} did not finish (${outcome.status}: ${outcome.error ?? 'no details'}).` + (outcome.text ? `\n\nPartial answer:\n${outcome.text}` : '');
   }
 
+  /** The agent's open questions with this text. */
+  private sameQuestionOpen(sessionId: string, threadId: string, question: string): InboxItem[] {
+    return this.store.openInboxOfThread(threadId, ['needs_you'])
+      .filter((i) => i.sessionId === sessionId && i.body.trim() === question.trim());
+  }
+
   private askOwner(session: SessionRow, args: Record<string, unknown>): string {
     const question = String(args.question ?? '').trim();
     if (!question) throw new Error('Write the question.');
@@ -1779,10 +1794,12 @@ export class Runtime {
       ? 'End your turn now and write nothing else: no summary, no restating the question. Their answer arrives as a new message.'
       : 'End your turn now with one line for whoever asked you for work: what you asked the owner. Their answer arrives as a new message.';
     // Models sometimes call ask_owner twice in a row with the same question:
-    // the owner would get two identical cards. The open one stands.
-    const asked = this.store.openInboxOfThread(session.threadId, ['needs_you'])
-      .some((i) => i.sessionId === session.id && i.body === question);
-    if (asked) return `You already asked this and the card is still open. ${next}`;
+    // the owner would get two identical cards. The open one stands; asked again
+    // with other choices, the new card replaces it.
+    for (const open of this.sameQuestionOpen(session.id, session.threadId, question)) {
+      if (sameChoices(open, { options, recommended, multiSelect })) return `You already asked this and the card is still open. ${next}`;
+      this.resolveInbox(open.id);
+    }
     const item = this.addInbox(session, 'needs_you', question.split('\n')[0]!.slice(0, 140), question, { options, recommended, multiSelect });
     this.emit(session, this.running.get(session.id)?.turnId ?? null, {
       type: 'needs_you',

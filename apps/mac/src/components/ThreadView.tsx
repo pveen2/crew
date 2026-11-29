@@ -117,7 +117,8 @@ function buildItems(events: CrewEvent[], session: Session, agents: Record<string
     const restates =
       e.type === 'message' && e.role === 'assistant' && askedIn !== null && e.turnId === askedIn && !steered.has(askedIn);
     if (e.type === 'needs_you') askedIn = e.turnId ?? null;
-    else if (e.type === 'tool_call' || (e.type === 'message' && e.role === 'user')) askedIn = null;
+    // Asking again (the conductor shows no second card for a repeat) is not other work.
+    else if ((e.type === 'tool_call' && !/ask_owner$/.test(e.name)) || (e.type === 'message' && e.role === 'user')) askedIn = null;
     if (restates) continue;
     if (e.type === 'message' && inCard.has(e.id)) continue; // shown in its card
     if (e.type === 'needs_you') {

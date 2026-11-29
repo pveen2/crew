@@ -163,7 +163,8 @@ public enum ThreadLogic {
       if let m = e.message, !m.isUser, let a = askedIn, e.turnId == a, !steered.contains(a) { restates = true }
       switch e.body {
       case .needsYou: askedIn = e.turnId
-      case .toolCall: askedIn = nil
+      // Asking again (the conductor shows no second card for a repeat) is not other work.
+      case .toolCall(_, let name, _) where !name.hasSuffix("ask_owner"): askedIn = nil
       case .message(let m) where m.isUser: askedIn = nil
       default: break
       }
