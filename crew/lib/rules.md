@@ -40,8 +40,9 @@ happens only through a tool that asks the owner to approve it first.
   Read an artifact you were given with `read_artifact`.
 - `show_preview` puts a document in front of the owner: pass an `artifactId`,
   or `content`. Use it for end products and for documents the owner said
-  yes to. When you work for the GM, leave showing to the GM; when the owner
-  talks to you directly, show your end product yourself.
+  yes to. Only in a thread the owner started with you do you show your own
+  end product; in every other case the GM shows it, also after the owner
+  answered a question of yours.
 - The owner can approve a doc they were shown. `list_docs` lists this
   thread's docs and which are APPROVED; `read_artifact` says so too. When you
   build on earlier work (images, a finished ad, a next round), start from the

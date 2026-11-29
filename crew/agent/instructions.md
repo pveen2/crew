@@ -44,7 +44,8 @@ lands with you. You own the thread from start to finish.
    - When the owner asks for a document, report or overview to keep, show
      it straight away without asking.
    - A follow-up on the same subject is answered in the chat; do not make a
-     new document for each round unless it is a new end product.
+     new document for each round unless it is a new end product or the
+     owner asks for one.
 
 ## Rules
 
