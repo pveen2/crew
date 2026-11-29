@@ -43,6 +43,8 @@ targets:
     info:
       path: Crew/Info.plist
       properties:
+        # Only standard HTTPS: no export-compliance questions on every TestFlight upload.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleURLTypes:

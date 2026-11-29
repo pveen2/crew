@@ -57,6 +57,53 @@ answers messages with a streamed reply. Sign in to `127.0.0.1:4390` with the tok
 `crew://messages`, `crew://dm/<id>` and `crew://team` open that screen. These are also
 what notifications will open later.
 
+## TestFlight
+
+Getting the app onto phones (yours and the team's) goes through TestFlight. Once
+it is set up, every new version is one command.
+
+**Once, in your browser:**
+
+1. **Join the Apple Developer Program** at developer.apple.com/programs ($99 a year).
+   Approval can take up to two days.
+2. **Make the app in App Store Connect** (appstoreconnect.apple.com): Apps → **+** →
+   New App.
+   - Platform: iOS. Name: Crew (or another free name).
+   - Bundle ID: register `dev.crew.ios` first, under Certificates, Identifiers & Profiles
+     → Identifiers.
+   - SKU: anything, e.g. `crew-ios`.
+3. **Add your Apple ID in Xcode** (Settings → Accounts). It signs the app for
+   distribution and uploads it, so it needs access to the team's certificates: the
+   Account Holder, or an Admin of an organization team. (On an individual account only
+   the Account Holder can.)
+4. **Put your team ID in `.env.local`** at the repo root (it is not checked in):
+
+   ```sh
+   CREW_IOS_TEAM_ID=…        # Membership details on developer.apple.com
+   ```
+
+**Every new version:**
+
+```sh
+pnpm ios:testflight
+```
+
+This builds a Release version, signs it (Xcode makes the certificates itself with your
+account) and uploads it. Each upload gets a new build number (the time, UTC; `CREW_IOS_BUILD` overrides it). After
+Apple has processed it (usually 5–15 minutes) it shows under TestFlight in App Store
+Connect.
+
+**Testers:**
+
+- **Internal testers** are people in your App Store Connect team (up to 100). They get
+  new builds without a review; turn on automatic distribution for the group, or add
+  each build to it by hand. Add them under TestFlight → Internal
+  Testing.
+- **External testers** (anyone with an email address or a public link) need a short
+  review by Apple for the first build.
+- On the phone: install the **TestFlight** app, open the invite, and tap Install.
+  Each build works for 90 days.
+
 ## Tests
 
 ```sh

@@ -8,3 +8,5 @@ out/
 .DS_Store
 build/
 release/
+# App Store Connect API keys (TestFlight uploads)
+*.p8
