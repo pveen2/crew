@@ -1736,7 +1736,7 @@ export class Runtime {
     const prompt =
       (wasInterrupted ? '(Your previous work in this thread was interrupted by a restart; you keep what you did so far.)\n\n' : '') +
       `Brief from ${callerLabel}:\n\n${brief}\n\n` +
-      `Your final message is returned to ${callerLabel} as your answer. Save long work with save_artifact and return its id with a short summary.`;
+      `Your final message is returned to ${callerLabel} as your answer. Put answers to questions in it in full; save only an end product (copy, concepts, images, a plan, proposed changes) or a document the brief asks for with save_artifact and return its id with a short summary.`;
 
     const childTurnId = newId('u');
     const callerTurnId = this.running.get(caller.id)?.turnId ?? null;

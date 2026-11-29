@@ -199,8 +199,8 @@ server.registerTool(
   'show_preview',
   {
     description:
-      "Show a document in the owner's preview panel. Pass artifactId to show an artifact as it is (preferred for anything long), " +
-      'or content for something short. Markdown by default; html for layouts and for anything with images (Markdown shows no images). ' +
+      "Show a document in the owner's preview panel: an end product, or a document the owner asked for. Not for answers to questions; " +
+      'those go in your chat reply. Pass artifactId to show an artifact as it is, or content (any length) for a document you write yourself. Markdown by default; html for layouts and for anything with images (Markdown shows no images). ' +
       'Keep your chat reply short and refer to the preview.\n\n' +
       HTML_GUIDE +
       '\n\n' +
@@ -221,7 +221,7 @@ if (CAN_SAVE_ARTIFACTS) {
     'save_artifact',
     {
       description:
-        'Save long work (a draft, table, audit, brief) and get an id back. Return the id with a short summary instead of the full text; ' +
+        'Save an end product (copy, concepts, images, a plan, proposed changes) and get an id back. Answers to questions go in your final message instead, unless the brief asks for a document. Return the id with a short summary instead of the full text; ' +
         'the GM shows it to the owner as it is or passes it to a colleague. Markdown by default; html for anything visual or with images ' +
         '(Markdown shows no images); concepts for ad concepts.\n\n' +
         HTML_GUIDE +

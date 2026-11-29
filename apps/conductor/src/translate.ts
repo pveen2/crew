@@ -59,9 +59,9 @@ export function crewTools(crew: LoadedCrew, agent: LoadedAgent, canDelegate: boo
   tools.push({ name: 'ask_owner', description: 'Ask the owner one question only they can answer, with clickable options when there are a few choices, then end your turn.' });
   tools.push({
     name: 'show_preview',
-    description: 'Show a document to the owner: an artifactId, or short content. Use html (styled by Crew) for anything visual or with images.',
+    description: 'Show the owner an end product or a document they asked for: an artifactId, or content. Not for answers to questions. Use html (styled by Crew) for anything visual or with images.',
   });
-  if (!agent.isLead) tools.push({ name: 'save_artifact', description: 'Save long work and get an id to hand back.' });
+  if (!agent.isLead) tools.push({ name: 'save_artifact', description: 'Save an end product and get an id to hand back; answers go in your final message unless the brief asks for a document.' });
   tools.push({ name: 'read_artifact', description: 'Read an artifact by id.' });
   tools.push({ name: 'list_docs', description: "List this thread's docs shown to the owner, with ids and which are approved." });
   if (agent.permissions === 'code') {
