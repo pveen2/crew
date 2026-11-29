@@ -14,8 +14,10 @@
 # Every upload gets a new build number (the commit count), so TestFlight takes it.
 set -euo pipefail
 
-cd "${0:A:h:h}"
-REPO="${0:A:h:h:h:h}"
+# Resolve paths before cd: $0 may be relative to where this was started.
+IOS="${0:A:h:h}"
+REPO="${IOS:h:h}"
+cd "$IOS"
 [[ -f "$REPO/.env.local" ]] && set -a && source "$REPO/.env.local" && set +a
 
 for v in CREW_IOS_TEAM_ID CREW_ASC_KEY_ID CREW_ASC_ISSUER_ID CREW_ASC_KEY_PATH; do
@@ -37,7 +39,8 @@ echo "Building Crew (build $BUILD)…"
 xcodebuild -project Crew.xcodeproj -scheme Crew -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$OUT/Crew.xcarchive" \
   DEVELOPMENT_TEAM="$CREW_IOS_TEAM_ID" CURRENT_PROJECT_VERSION="$BUILD" \
-  "${AUTH[@]}" -quiet archive
+  CODE_SIGNING_ALLOWED=NO -quiet archive
+# Signed at export, for distribution: a development signature would need a registered iPhone.
 
 cat > "$OUT/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
