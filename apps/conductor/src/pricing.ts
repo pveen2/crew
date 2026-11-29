@@ -31,6 +31,12 @@ export interface Rate {
 let table = new Map<string, Rate>();
 let fetchedAt = 0;
 let refreshing: Promise<boolean> | null = null;
+const listeners: Array<() => void> = [];
+/** Runs after every fresh price list. */
+export function onPrices(fn: () => void): void {
+  listeners.push(fn);
+}
+
 /** After a failed fetch, wait before trying again rather than trying on every turn. */
 let retryAt = 0;
 
@@ -133,6 +139,7 @@ async function refresh(): Promise<boolean> {
     table = next;
     fetchedAt = Date.now();
     writeFileSync(cacheFile(), JSON.stringify({ fetchedAt, prices: doc }), { mode: 0o600 });
+    for (const fn of listeners) fn();
     return true;
   } catch (err) {
     console.warn(`Could not fetch model prices (${(err as Error).message}); ${table.size ? 'using the kept copy' : 'unpriced tokens stay unpriced'}.`);
