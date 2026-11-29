@@ -1775,6 +1775,14 @@ export class Runtime {
     const { options, recommended, multiSelect } = questionOptions(args);
     const problem = questionProblem(question, Boolean(options));
     if (problem) throw new Error(`Not asked: ${problem}`);
+    const next = session.depth === 0
+      ? 'End your turn now and write nothing else: no summary, no restating the question. Their answer arrives as a new message.'
+      : 'End your turn now with one line for whoever asked you for work: what you asked the owner. Their answer arrives as a new message.';
+    // Models sometimes call ask_owner twice in a row with the same question:
+    // the owner would get two identical cards. The open one stands.
+    const asked = this.store.openInboxOfThread(session.threadId, ['needs_you'])
+      .some((i) => i.sessionId === session.id && i.body === question);
+    if (asked) return `You already asked this and the card is still open. ${next}`;
     const item = this.addInbox(session, 'needs_you', question.split('\n')[0]!.slice(0, 140), question, { options, recommended, multiSelect });
     this.emit(session, this.running.get(session.id)?.turnId ?? null, {
       type: 'needs_you',
@@ -1787,8 +1795,8 @@ export class Runtime {
     // A specialist's last message goes to whoever asked it for work, so that one
     // still says it is waiting.
     return session.depth === 0
-      ? "Your question is on the owner's screen as a card. End your turn now and write nothing else: no summary, no restating the question. Their answer arrives as a new message."
-      : "Your question is in the owner's Inbox. End your turn now with one line for whoever asked you for work: what you asked the owner. Their answer arrives as a new message.";
+      ? `Your question is on the owner's screen as a card. ${next}`
+      : `Your question is in the owner's Inbox. ${next}`;
   }
 
   private showPreview(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {
