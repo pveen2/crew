@@ -8,6 +8,7 @@ import { loadCrew } from '@crew/sdk/load';
 import { ensureDirs, paths, port, sharedEngineHome } from './config.ts';
 import { Store } from './db.ts';
 import { Runtime } from './runtime.ts';
+import { costOf, loadPrices } from './pricing.ts';
 import { startServer } from './server.ts';
 import { accessEnabled } from './access.ts';
 
@@ -22,6 +23,14 @@ const crew = await loadCrew();
 const store = new Store(paths.db, { attachments: paths.attachments });
 const runtime = new Runtime(store);
 const interrupted = runtime.recover();
+
+// List prices for engines that report only tokens; earlier unpriced turns get priced once they are in.
+const priceOldTurns = () => {
+  const n = store.priceUnpricedTurns(costOf);
+  if (n) console.log(`  priced ${n} earlier turn(s) at API list prices`);
+};
+void loadPrices().then(priceOldTurns, () => {});
+priceOldTurns();
 
 // A server keeps one token across restarts (CREW_TOKEN); on a Mac it is new every start.
 const fixedToken = process.env.CREW_TOKEN?.trim();

@@ -70,16 +70,19 @@ export interface Person {
 
 /**
  * What a turn used. Engines run on the owner's subscriptions, so costUsd is what
- * the same work would cost at API prices, as the engine reports it (Claude Code
- * does; Codex reports only tokens). Null: no turn reported a cost.
+ * the same work would cost at API prices: as the engine reports it (Claude Code,
+ * Grok), or worked out by the conductor from tokens and the model's list price
+ * (Antigravity). Null: no price known.
  */
 export interface Usage {
   costUsd: number | null;
   /** All input tokens, cached ones included. */
   inputTokens: number;
+  /** The part of inputTokens read from cache (priced lower). Per turn only, not stored. */
+  cachedInputTokens?: number;
   outputTokens: number;
   /**
-   * Thread totals only: tokens from turns that reported no cost (Codex, for one).
+   * Thread totals only: tokens from turns without a cost (no known price for the model).
    * When this is above 0 and costUsd is set, costUsd covers only part of the work.
    */
   unpricedTokens?: number;
@@ -318,7 +321,7 @@ export interface SpendDay {
   date: string;
   costUsd: number;
   tokens: number;
-  /** Tokens from turns that reported no cost (Codex). */
+  /** Tokens from turns without a cost (no known price for the model). */
   unpricedTokens: number;
   /** Agent turns that started this day, specialists included. */
   turns: number;

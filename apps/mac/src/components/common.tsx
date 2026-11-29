@@ -348,8 +348,8 @@ export function usageLabel(u: Usage | null | undefined): string {
 export function usageTitle(u: Usage | null | undefined): string {
   if (!u) return '';
   const lines = [];
-  if (u.costUsd !== null) lines.push(`${money(u.costUsd)} at API prices, as the engines report it`);
-  if (u.costUsd !== null && u.unpricedTokens) lines.push(`Plus ${tokenCount(u.unpricedTokens)} tokens from engines that report no price (Codex)`);
+  if (u.costUsd !== null) lines.push(`${money(u.costUsd)} at API prices`);
+  if (u.costUsd !== null && u.unpricedTokens) lines.push(`Plus ${tokenCount(u.unpricedTokens)} tokens from models without a known price`);
   lines.push(`${tokenCount(u.inputTokens)} tokens in, ${tokenCount(u.outputTokens)} out`);
   lines.push('Runs on your subscriptions, so this is what it would cost per token, not what is billed.');
   return lines.join('\n');

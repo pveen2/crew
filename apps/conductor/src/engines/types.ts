@@ -86,6 +86,7 @@ export function addUsage(a: Usage | undefined, b: Usage | undefined): Usage | un
   return {
     costUsd: a.costUsd === null && b.costUsd === null ? null : (a.costUsd ?? 0) + (b.costUsd ?? 0),
     inputTokens: a.inputTokens + b.inputTokens,
+    cachedInputTokens: (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0),
     outputTokens: a.outputTokens + b.outputTokens,
   };
 }
@@ -103,7 +104,7 @@ export function readUsage(raw: unknown): Usage | undefined {
     return undefined;
   };
   const input = num('input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'promptTokenCount');
-  const cached = num('cache_read_input_tokens', 'cacheReadInputTokens', 'cached_input_tokens', 'cachedInputTokens', 'cachedContentTokenCount') ?? 0;
+  const cached = num('cache_read_input_tokens', 'cacheReadInputTokens', 'cached_input_tokens', 'cachedInputTokens', 'cache_read_tokens', 'cachedContentTokenCount') ?? 0;
   const created = num('cache_creation_input_tokens', 'cacheCreationInputTokens', 'cacheWriteInputTokens') ?? 0;
   const output = num('output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'candidatesTokenCount');
   const cost = num('total_cost_usd', 'cost_usd', 'costUsd', 'cost');
@@ -113,6 +114,7 @@ export function readUsage(raw: unknown): Usage | undefined {
   return {
     costUsd: cost ?? null,
     inputTokens: (input ?? 0) + (anthropicStyle ? cached + created : 0),
+    cachedInputTokens: cached,
     outputTokens: output ?? 0,
   };
 }

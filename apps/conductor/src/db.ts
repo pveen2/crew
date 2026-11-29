@@ -776,6 +776,24 @@ export class Store {
     );
     return this.turn(id)!;
   }
+  /**
+   * Prices earlier Antigravity and Codex turns that have tokens but no cost (from before Crew priced them).
+   * Their cache reads were not kept, so all input counts at the full input price.
+   */
+  priceUnpricedTurns(costOf: (model: string, u: { inputTokens: number; outputTokens: number }) => number | null): number {
+    const rows = this.all(
+      `SELECT t.id, t.input_tokens AS input, t.output_tokens AS output, s.model FROM turns t JOIN sessions s ON s.id = t.session_id
+       WHERE t.cost_usd IS NULL AND s.engine IN ('antigravity', 'codex') AND (COALESCE(t.input_tokens, 0) + COALESCE(t.output_tokens, 0)) > 0`,
+    );
+    let priced = 0;
+    for (const r of rows) {
+      const cost = costOf(String(r.model), { inputTokens: Number(r.input ?? 0), outputTokens: Number(r.output ?? 0) });
+      if (cost === null) continue;
+      this.run('UPDATE turns SET cost_usd = ? WHERE id = ? AND cost_usd IS NULL', cost, String(r.id));
+      priced++;
+    }
+    return priced;
+  }
   /** Everything the thread's turns used, all agents together. */
   usageOfThread(threadId: string): Usage {
     const r = this.get(
