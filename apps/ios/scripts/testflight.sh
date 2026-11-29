@@ -4,12 +4,10 @@
 # Needs (once, see apps/ios/README.md → TestFlight):
 #   - a paid Apple Developer account, and the app "Crew" (bundle ID dev.crew.ios)
 #     made in App Store Connect;
-#   - an App Store Connect API key (Users and Access → Integrations → Team Keys,
-#     role App Manager), as these variables, e.g. in .env.local:
-#       CREW_IOS_TEAM_ID      your team ID (Membership details)
-#       CREW_ASC_KEY_ID       the key's ID
-#       CREW_ASC_ISSUER_ID    the issuer ID above the list of keys
-#       CREW_ASC_KEY_PATH     the downloaded AuthKey_<id>.p8 (keep it out of git)
+#   - your Apple ID added in Xcode (Settings → Accounts) as Account Holder or Admin:
+#     it signs for distribution and uploads. An App Manager API key cannot use
+#     Apple's cloud-managed distribution certificates;
+#   - CREW_IOS_TEAM_ID, your team ID (Membership details), e.g. in .env.local.
 #
 # Every upload gets a new build number (the commit count), so TestFlight takes it.
 set -euo pipefail
@@ -20,18 +18,11 @@ REPO="${IOS:h:h}"
 cd "$IOS"
 [[ -f "$REPO/.env.local" ]] && set -a && source "$REPO/.env.local" && set +a
 
-for v in CREW_IOS_TEAM_ID CREW_ASC_KEY_ID CREW_ASC_ISSUER_ID CREW_ASC_KEY_PATH; do
-  [[ -n "${(P)v:-}" ]] || { echo "Missing $v (see apps/ios/scripts/testflight.sh)." >&2; exit 1; }
-done
-[[ -f "$CREW_ASC_KEY_PATH" ]] || { echo "No API key at $CREW_ASC_KEY_PATH." >&2; exit 1; }
+[[ -n "${CREW_IOS_TEAM_ID:-}" ]] || { echo "Missing CREW_IOS_TEAM_ID (see apps/ios/scripts/testflight.sh)." >&2; exit 1; }
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 BUILD=$(git -C "$REPO" rev-list --count HEAD)
 OUT="$(mktemp -d)"
-AUTH=(-allowProvisioningUpdates
-  -authenticationKeyPath "$CREW_ASC_KEY_PATH"
-  -authenticationKeyID "$CREW_ASC_KEY_ID"
-  -authenticationKeyIssuerID "$CREW_ASC_ISSUER_ID")
 
 xcodegen generate --quiet
 
@@ -59,7 +50,7 @@ PLIST
 echo "Uploading to App Store Connect…"
 xcodebuild -exportArchive -archivePath "$OUT/Crew.xcarchive" \
   -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" \
-  "${AUTH[@]}" -quiet
+  -allowProvisioningUpdates -quiet
 
 rm -rf "$OUT"
 echo "Uploaded build $BUILD. It shows in TestFlight once Apple has processed it (usually 5–15 minutes)."

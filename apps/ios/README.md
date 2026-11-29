@@ -72,16 +72,12 @@ it is set up, every new version is one command.
    - Bundle ID: register `dev.crew.ios` first, under Certificates, Identifiers & Profiles
      → Identifiers.
    - SKU: anything, e.g. `crew-ios`.
-3. **Make an API key** for uploads: Users and Access → Integrations → App Store
-   Connect API → Team Keys → **+**, with the role App Manager. Download the `.p8` file
-   (you can only download it once) and keep it outside the repo.
-4. **Put the details in `.env.local`** at the repo root (it is not checked in):
+3. **Add your Apple ID in Xcode** (Settings → Accounts). It must be the Account Holder
+   or an Admin: it signs the app for distribution and uploads it.
+4. **Put your team ID in `.env.local`** at the repo root (it is not checked in):
 
    ```sh
    CREW_IOS_TEAM_ID=…        # Membership details on developer.apple.com
-   CREW_ASC_KEY_ID=…         # the key's ID
-   CREW_ASC_ISSUER_ID=…      # the issuer ID above the list of keys
-   CREW_ASC_KEY_PATH=/Users/you/keys/AuthKey_….p8
    ```
 
 **Every new version:**
@@ -90,8 +86,8 @@ it is set up, every new version is one command.
 pnpm ios:testflight
 ```
 
-This builds a Release version, signs it (Xcode makes the certificates itself with the
-API key) and uploads it. Each upload gets a new build number (the commit count). After
+This builds a Release version, signs it (Xcode makes the certificates itself with your
+account) and uploads it. Each upload gets a new build number (the commit count). After
 Apple has processed it (usually 5–15 minutes) it shows under TestFlight in App Store
 Connect.
 
