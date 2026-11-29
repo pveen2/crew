@@ -221,7 +221,7 @@ if (CAN_SAVE_ARTIFACTS) {
     'save_artifact',
     {
       description:
-        'Save long work (a draft, table, audit, brief) and get an id back. Return the id with a short summary instead of the full text; ' +
+        'Save an end product (copy, concepts, images, a plan, proposed changes) and get an id back. Answers to questions go in your final message instead. Return the id with a short summary instead of the full text; ' +
         'the GM shows it to the owner as it is or passes it to a colleague. Markdown by default; html for anything visual or with images ' +
         '(Markdown shows no images); concepts for ad concepts.\n\n' +
         HTML_GUIDE +
