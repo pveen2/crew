@@ -960,6 +960,8 @@ function ThreadComposer({ threadId, session, data, rootId }: { threadId: string;
     setError('');
     try {
       await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, images.files, { mentions: tagged, toAgent });
+      // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
+      if (composerDrafts.get(session.id)?.text === text) composerDrafts.delete(session.id);
       setText('');
       images.clear();
       if (target.id !== session.id) go(target.id);
@@ -1251,8 +1253,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return;
       // In a field, Esc only leaves when there is nothing typed to lose.
       const t = e.target as HTMLElement | null;
+      // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
-      if (t?.closest('[contenteditable="true"]') || (field && field.value)) return;
+      if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
       if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
       if (chatBeside) setChatBeside(false);
       else togglePreview(false);
@@ -1364,12 +1367,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           docs={docs}
           chatShown={chatBeside}
           onToggleChat={() => setChatBeside(!chatBeside)}
-          lead={labels[data.sessions[rootId]?.role ?? ''] ?? 'the lead'}
-          onAsked={() => {
-            // The question went to the lead: show the lead's chat, where the answer comes.
-            if (session.depth > 0) navigate({ name: 'thread', threadId });
-            setChatBeside(true);
-          }}
+          askLabel={label}
+          askSessionId={session.depth > 0 ? session.id : undefined}
+          onAsked={() => setChatBeside(true)}
         />
         {chatBeside ? (
           <>

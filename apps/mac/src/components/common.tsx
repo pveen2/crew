@@ -440,7 +440,13 @@ export function MoreMenu({ label, items, icon = 'more', disabled }: { label: str
     const r = ref.current?.getBoundingClientRect();
     if (r) {
       const right = window.innerWidth - r.right;
-      setPlace(r.bottom > window.innerHeight - 160 ? { right, bottom: window.innerHeight - r.top + 4 } : { right, top: r.bottom + 4 });
+      // The side with room; a long list scrolls within what is left on that side.
+      const up = r.bottom > window.innerHeight - 160 && r.top > window.innerHeight - r.bottom;
+      setPlace(
+        up
+          ? { right, bottom: window.innerHeight - r.top + 4, maxHeight: r.top - 12 }
+          : { right, top: r.bottom + 4, maxHeight: window.innerHeight - r.bottom - 12 },
+      );
     }
     setOpen(!open);
   };

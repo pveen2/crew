@@ -274,7 +274,8 @@ export function DocPage({
   docs,
   chatShown,
   onToggleChat,
-  lead,
+  askLabel,
+  askSessionId,
   onAsked,
 }: {
   threadId: string;
@@ -282,8 +283,10 @@ export function DocPage({
   docs: PreviewDoc[];
   chatShown: boolean;
   onToggleChat: () => void;
-  /** Who a question about a passage goes to: the thread's lead. */
-  lead: string;
+  /** Who a question about a passage goes to: the agent whose chat is on screen. */
+  askLabel: string;
+  /** That agent's session when it is not the lead's. */
+  askSessionId?: string;
   /** A question was sent: show the chat, where the answer comes. */
   onAsked: () => void;
 }) {
@@ -358,7 +361,7 @@ export function DocPage({
             <DocView doc={doc} device={device} threadId={threadId} />
           ) : (
             // Text in the page can be selected and asked about (an HTML doc is in a sandboxed frame).
-            <SelectToAsk key={doc.id} threadId={threadId} docTitle={doc.title} lead={lead} onAsked={onAsked}>
+            <SelectToAsk key={doc.id} threadId={threadId} sessionId={askSessionId} docTitle={doc.title} lead={askLabel} onAsked={onAsked}>
               <DocView doc={doc} device="desktop" threadId={threadId} />
             </SelectToAsk>
           )}
@@ -382,7 +385,21 @@ function quoteMessage(docTitle: string, passage: string, note: string): string {
  * or say "keep it" or "cut it" in one click. It goes to the thread as a message that quotes the
  * passage. The selection stays highlighted while you type.
  */
-function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId: string; docTitle: string; lead: string; onAsked: () => void; children: ReactNode }) {
+function SelectToAsk({
+  threadId,
+  sessionId,
+  docTitle,
+  lead,
+  onAsked,
+  children,
+}: {
+  threadId: string;
+  sessionId?: string;
+  docTitle: string;
+  lead: string;
+  onAsked: () => void;
+  children: ReactNode;
+}) {
   const area = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<{ text: string; top: number; left: number; above: boolean } | null>(null);
@@ -428,7 +445,8 @@ function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId
     // Scrolling the doc moves the text away from the bar. Other scrolling (the chat beside it) does not.
     const scroll = (e: Event) => {
       const t = e.target as Node;
-      if (t === document || (t instanceof Node && t.contains(area.current))) close();
+      if (bar.current?.contains(t)) return;
+      if (t === document || t.contains(area.current) || area.current?.contains(t)) close();
     };
     document.addEventListener('mousedown', down);
     document.addEventListener('keydown', key);
@@ -446,7 +464,7 @@ function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), undefined, undefined, undefined, {
+      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), sessionId, undefined, undefined, {
         toAgent: true,
         // Feedback on a passage, not the answer to a question the lead may have open.
         notAnAnswer: true,
