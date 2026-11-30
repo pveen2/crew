@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ConnectionStatus, Thread } from '@crew/protocol';
 import { Button, IconButton, Icon, ListItem, NavItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, forMe, inScope, isNewDoc, navigate, personName, startConductor, signInConnection, useApp, type UpdateInfo } from '../store';
+import { dmName, dmUnread, forMe, inScope, isNewDoc, navigate, personName, startConductor, signInConnection, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFaces, ScopeToggle, age, usageLabel, usageTitle, useNow } from './common';
 
@@ -216,7 +216,11 @@ function UpdateButton({
     const run = () => void check().then(setInfo, () => {});
     run();
     const timer = setInterval(run, 10 * 60_000);
-    return () => clearInterval(timer);
+    window.addEventListener(UPDATE_FOUND_EVENT, run);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(UPDATE_FOUND_EVENT, run);
+    };
   }, [check]);
   if (!info) return null;
 
