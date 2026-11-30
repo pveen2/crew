@@ -11,8 +11,9 @@ const MAX_FILES = 8;
 const MAX_BYTES = 10 * 1024 * 1024;
 
 /** State and handlers for images attached to a message that is being written. */
-export function useAttachments() {
-  const [files, setFiles] = useState<File[]>([]);
+/** `initial`: images already picked, e.g. a draft kept while the composer was not on screen. */
+export function useAttachments(initial?: File[]) {
+  const [files, setFiles] = useState<File[]>(initial ?? []);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
 

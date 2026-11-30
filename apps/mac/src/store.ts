@@ -663,7 +663,9 @@ function onMessage(msg: ServerMessage): void {
         patch.details = { ...s.details, [e.threadId]: { ...d, events: [...d.events, e] } };
         // A new doc becomes the selected one, but does not open by itself: the owner stays
         // in the chat and opens it from its card.
-        if (e.type === 'preview') patch.preview = { ...s.preview, [e.threadId]: e.previewId };
+        // While the owner reads a doc in this thread, the page stays on it.
+        const reading = s.previewOpen && s.view.name === 'thread' && s.view.threadId === e.threadId;
+        if (e.type === 'preview' && !reading) patch.preview = { ...s.preview, [e.threadId]: e.previewId };
         return patch;
       });
       // A session we have not seen yet (a new specialist): load it.
@@ -1101,7 +1103,7 @@ export async function sendMessage(
   sessionId?: string,
   replyTo?: string,
   files?: File[],
-  people: { mentions?: string[]; toAgent?: boolean } = {},
+  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
 ): Promise<void> {
   await api('POST', `/api/threads/${threadId}/messages`, { text, sessionId, replyTo, attachments: await toUploads(files), ...people });
 }

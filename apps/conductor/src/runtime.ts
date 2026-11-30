@@ -878,7 +878,7 @@ export class Runtime {
     replyTo?: string,
     uploads?: AttachmentUpload[],
     by: string | null = null,
-    opts: { mentions?: string[]; toAgent?: boolean } = {},
+    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
   ): { sessionId: string } {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
@@ -924,7 +924,7 @@ export class Runtime {
       }
       if (item.status !== 'open') throw new Error('This question was already answered or dismissed.');
       question = item;
-    } else {
+    } else if (!opts.notAnAnswer) {
       // A plain reply while exactly one question is open answers that question.
       // Not "@developer …" or "please ask @developer …": that hands new work to a specialist.
       const open = this.store.openInboxOfThread(threadId, ['needs_you']).filter((i) => i.sessionId === session.id);

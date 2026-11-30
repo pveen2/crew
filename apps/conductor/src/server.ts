@@ -326,6 +326,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
             runtime.sendMessage(id, body.text, body.sessionId, body.replyTo, body.attachments, email, {
               mentions: accessEnabled && Array.isArray(body.mentions) ? body.mentions.map(String) : [],
               toAgent: body.toAgent === true,
+              notAnAnswer: body.notAnAnswer === true,
             }),
           );
         }

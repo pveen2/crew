@@ -38,6 +38,7 @@ export function ApprovalActions({ item }: { item: InboxItem }) {
           <MoreMenu
             label="More ways to approve"
             icon="chevronDown"
+            disabled={busy}
             items={[{ label: 'Always allow in this thread', onSelect: () => void decide(true, 'tool') }]}
           />
         </>
@@ -45,11 +46,12 @@ export function ApprovalActions({ item }: { item: InboxItem }) {
         <>
           {/* Approve covers this tool's next calls in the thread too, so a task asks once. */}
           <Button variant="primary" disabled={busy} onClick={() => void decide(true, 'tool')} title="Approve this, and the same kind of action again in this thread">
-            Approve
+            Approve for this thread
           </Button>
           <MoreMenu
             label="More ways to approve"
             icon="chevronDown"
+            disabled={busy}
             items={[
               { label: 'Only this once', onSelect: () => void decide(true) },
               { label: 'Approve everything in this thread', onSelect: () => void decide(true, 'all') },

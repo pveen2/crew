@@ -432,7 +432,7 @@ export interface MenuItem {
  * placed on the screen itself (fixed), so a scroll box around the button never cuts it off;
  * near the bottom of the window it opens upwards.
  */
-export function MoreMenu({ label, items, icon = 'more' }: { label: string; items: MenuItem[]; icon?: IconName }) {
+export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<CSSProperties>({});
   const ref = useRef<HTMLDivElement>(null);
@@ -457,24 +457,30 @@ export function MoreMenu({ label, items, icon = 'more' }: { label: string; items
         e.preventDefault();
         setOpen(false);
         root?.querySelector<HTMLButtonElement>('.more-menu__button')?.focus();
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && root?.contains(document.activeElement)) {
         e.preventDefault();
         const list = entries();
         const at = list.indexOf(document.activeElement as HTMLButtonElement);
         list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
       }
     };
+    // Tabbing out of the menu closes it.
+    const focus = (e: FocusEvent) => {
+      if (!root?.contains(e.target as Node)) setOpen(false);
+    };
     document.addEventListener('mousedown', down);
     document.addEventListener('keydown', key);
+    document.addEventListener('focusin', focus);
     return () => {
       document.removeEventListener('mousedown', down);
       document.removeEventListener('keydown', key);
+      document.removeEventListener('focusin', focus);
     };
   }, [open]);
   if (!items.length) return null;
   return (
     <div className="more-menu" ref={ref}>
-      <IconButton icon={icon} label={label} className="more-menu__button" aria-haspopup="menu" aria-expanded={open} onClick={toggle} />
+      <IconButton icon={icon} label={label} className="more-menu__button" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={toggle} />
       {open ? (
         <div className="more-menu__list" role="menu" aria-label={label} style={place}>
           {items.map((item) => (

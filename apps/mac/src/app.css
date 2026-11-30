@@ -2381,6 +2381,8 @@ body,
 .more-menu__list {
   position: fixed;
   z-index: 30;
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
   min-width: 168px;
   padding: var(--cr-space-100);
   display: flex;
@@ -2505,7 +2507,7 @@ body,
 .select-ask {
   position: fixed;
   z-index: 30;
-  width: 360px;
+  width: min(360px, calc(100vw - 24px));
   padding: var(--cr-space-150);
   display: flex;
   flex-direction: column;

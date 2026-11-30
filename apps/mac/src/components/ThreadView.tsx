@@ -863,9 +863,19 @@ function mentionsSpecialist(body: string, roles: Array<{ name: string; label: st
   return [...body.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|[\s.,;:!?)])/g)].some((m) => keys.has(m[1]!));
 }
 
+/**
+ * What was typed but not sent, per agent. The composer moves between the thread and the chat beside
+ * a doc (a new element each time), so the draft lives here rather than in its state.
+ */
+const composerDrafts = new Map<string, { text: string; files: File[] }>();
+
 function ThreadComposer({ threadId, session, data, rootId }: { threadId: string; session: Session; data: ThreadData; rootId: string }) {
-  const [text, setText] = useState('');
-  const images = useAttachments();
+  const [text, setText] = useState(() => composerDrafts.get(session.id)?.text ?? '');
+  const images = useAttachments(composerDrafts.get(session.id)?.files);
+  useEffect(() => {
+    if (text || images.files.length) composerDrafts.set(session.id, { text, files: images.files });
+    else composerDrafts.delete(session.id);
+  }, [session.id, text, images.files]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const labels = useRoleLabels();
@@ -1163,7 +1173,7 @@ function readMinutes(content: string, format: string): number {
 }
 
 function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }) {
-  const status = useDocStatus(event.artifactId);
+  const status = useDocStatus(event.artifactId, false);
   const prose = event.format === 'markdown' || event.format === 'html';
   const excerpt = useMemo(() => (prose ? docExcerpt(event.content, event.format) : ''), [prose, event.content, event.format]);
   const minutes = useMemo(() => (prose ? readMinutes(event.content, event.format) : 0), [prose, event.content, event.format]);
@@ -1206,6 +1216,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const previewOpen = useApp((s) => s.previewOpen);
   const showSpend = useApp((s) => s.showSpend);
   const docs = usePreviewDocs(threadId, true);
+  // Web pages and results opened from a link or a subagent have no card in the chat: a header button opens them again.
+  const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const now = useNow(30_000);
@@ -1237,8 +1249,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         return;
       }
       if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return;
+      // In a field, Esc only leaves when there is nothing typed to lose.
       const t = e.target as HTMLElement | null;
-      if (t?.closest('input, textarea, [contenteditable="true"]')) return;
+      const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+      if (t?.closest('[contenteditable="true"]') || (field && field.value)) return;
       if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
       if (chatBeside) setChatBeside(false);
       else togglePreview(false);
@@ -1351,7 +1365,11 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           chatShown={chatBeside}
           onToggleChat={() => setChatBeside(!chatBeside)}
           lead={labels[data.sessions[rootId]?.role ?? ''] ?? 'the lead'}
-          onAsked={() => setChatBeside(true)}
+          onAsked={() => {
+            // The question went to the lead: show the lead's chat, where the answer comes.
+            if (session.depth > 0) navigate({ name: 'thread', threadId });
+            setChatBeside(true);
+          }}
         />
         {chatBeside ? (
           <>
@@ -1411,6 +1429,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           <RoleFaces roles={thread.roles} size="md" />
         </span>
         <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
+        {cardless ? <IconButton icon="document" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>
 
       {conversation}

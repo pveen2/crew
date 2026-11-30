@@ -46,7 +46,8 @@ export function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: Re
 }
 
 /** A doc's status, loading the Docs list the first time it is needed. */
-export function useDocStatus(artifactId: string | undefined): DocStatus | undefined {
+/** `seen`: counts as opening the doc (false for a card that only mentions it). */
+export function useDocStatus(artifactId: string | undefined, seen = true): DocStatus | undefined {
   const loaded = useApp((s) => s.docs !== null);
   const status = useApp((s) => (artifactId ? s.docs?.[artifactId]?.status : undefined));
   useEffect(() => {
@@ -58,8 +59,8 @@ export function useDocStatus(artifactId: string | undefined): DocStatus | undefi
   }, [artifactId, loaded, status]);
   // Seeing a doc anywhere (thread preview, Docs) counts as opening it.
   useEffect(() => {
-    if (artifactId) markDocSeen(artifactId);
-  }, [artifactId]);
+    if (artifactId && seen) markDocSeen(artifactId);
+  }, [artifactId, seen]);
   return status;
 }
 
@@ -405,7 +406,8 @@ function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId
     if (!text) return;
     const r = range.getBoundingClientRect();
     const above = r.bottom + 140 > window.innerHeight;
-    setPicked({ text: text.slice(0, 1200), top: above ? r.top - 8 : r.bottom + 8, left: Math.max(12, Math.min(r.left, window.innerWidth - 372)), above });
+    const width = Math.min(360, window.innerWidth - 24);
+    setPicked({ text: text.slice(0, 1200), top: above ? r.top - 8 : r.bottom + 8, left: Math.max(12, Math.min(r.left, window.innerWidth - width - 12)), above });
     setNote('');
     setError('');
     // Keep the passage marked once focus moves to the field.
@@ -423,9 +425,10 @@ function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId
         close();
       }
     };
-    // Scrolling moves the text away from the bar.
+    // Scrolling the doc moves the text away from the bar. Other scrolling (the chat beside it) does not.
     const scroll = (e: Event) => {
-      if (!bar.current?.contains(e.target as Node)) close();
+      const t = e.target as Node;
+      if (t === document || (t instanceof Node && t.contains(area.current))) close();
     };
     document.addEventListener('mousedown', down);
     document.addEventListener('keydown', key);
@@ -443,7 +446,11 @@ function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), undefined, undefined, undefined, { toAgent: true });
+      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), undefined, undefined, undefined, {
+        toAgent: true,
+        // Feedback on a passage, not the answer to a question the lead may have open.
+        notAnAnswer: true,
+      });
       close();
       window.getSelection()?.removeAllRanges();
       onAsked();
