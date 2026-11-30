@@ -438,6 +438,12 @@ public final class AppModel {
     inbox[id] = nil
   }
 
+  /// Approve: this call and the same tool's next calls in the thread, so a task asks once.
+  /// A tool that asks every time is approved for this call only.
+  func approve(_ item: InboxItem) async throws {
+    try await decideApproval(item.id, approved: true, always: item.askEveryTime == true ? nil : "tool")
+  }
+
   func resolveInbox(_ id: String) async throws {
     try await client?.post("/api/inbox/\(id)/resolve")
     inbox[id] = nil
