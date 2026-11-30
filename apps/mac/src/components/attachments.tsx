@@ -10,6 +10,11 @@ const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'applicati
 const isPdf = (mime: string) => mime === 'application/pdf';
 const MAX_FILES = 8;
 const MAX_BYTES = 10 * 1024 * 1024;
+/** All files of one message together: sent as base64 JSON, which the conductor caps at 60 MB. */
+const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
+
+/** A PDF whose type the browser could not tell (an empty File.type) is still a PDF. */
+const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.name, { type: 'application/pdf' }) : f);
 
 /** State and handlers for images and PDFs attached to a message that is being written. */
 /** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
@@ -19,17 +24,26 @@ export function useAttachments(initial?: File[]) {
   const input = useRef<HTMLInputElement>(null);
 
   const add = (list: Iterable<File>) => {
-    const picked = [...list];
+    const picked = [...list].map(typed);
     const accepted = picked.filter((f) => ACCEPT.includes(f.type));
     const problems: string[] = [];
     if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
     const small = accepted.filter((f) => f.size <= MAX_BYTES);
     if (small.length < accepted.length) problems.push('Files larger than 10 MB were skipped.');
-    setFiles((cur) => {
-      const next = [...cur, ...small];
-      if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
-      return next.slice(0, MAX_FILES);
-    });
+    // Checked against the files already picked, so the error is known before it is shown.
+    const next = [...files, ...small];
+    if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
+    const kept: File[] = [];
+    let total = 0;
+    for (const f of next.slice(0, MAX_FILES)) {
+      if (total + f.size > MAX_TOTAL_BYTES) {
+        problems.push('At most 40 MB of files per message; the rest were skipped.');
+        break;
+      }
+      total += f.size;
+      kept.push(f);
+    }
+    setFiles(kept);
     setError(problems.join(' '));
   };
 

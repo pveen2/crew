@@ -139,9 +139,15 @@ function SharedRow({ token, item, previous }: { token: string; item: SharedItem;
         <div className="bubble">
           {item.attachments?.length ? (
             <div className="share-images">
-              {item.attachments.map((a) => (
-                <img key={a.file} src={`/s/${token}/files/${encodeURIComponent(a.file)}`} alt={a.name} loading="lazy" />
-              ))}
+              {item.attachments.map((a) =>
+                a.mime === 'application/pdf' ? (
+                  <a key={a.file} className="share-file" href={`/s/${token}/files/${encodeURIComponent(a.file)}`} download={a.name}>
+                    PDF · {a.name}
+                  </a>
+                ) : (
+                  <img key={a.file} src={`/s/${token}/files/${encodeURIComponent(a.file)}`} alt={a.name} loading="lazy" />
+                ),
+              )}
             </div>
           ) : null}
           <Markdown text={item.text} />

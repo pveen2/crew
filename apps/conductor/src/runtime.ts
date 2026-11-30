@@ -122,6 +122,15 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
   });
 }
 
+/** A message's text when the owner sent only attachments. */
+function attachedText(atts: Attachment[]): string {
+  if (!atts.length) return '';
+  const pdf = atts.every((a) => a.mime === 'application/pdf');
+  const image = atts.every((a) => a.mime !== 'application/pdf');
+  const what = pdf ? 'PDF' : image ? 'image' : 'file';
+  return atts.length === 1 ? `See the attached ${what}.` : `See the attached ${what}s.`;
+}
+
 /** What the agent reads about the images and PDFs that came with a message. */
 function attachmentNote(atts: Attachment[]): string {
   if (!atts.length) return '';
@@ -470,7 +479,9 @@ export class Runtime {
 
   /** The messages the agent held off on, for its next prompt. */
   private heldSummary(held: CrewEvent[]): string {
-    const lines = held.map((e) => (e.type === 'message' ? `- ${e.by ? this.nameOf(e.by) : 'Someone'}: ${e.text}` : '')).filter(Boolean);
+    // Named by path: Codex gets only images as input, and a PDF is read from attachments/.
+    const files = (e: CrewEvent) => (e.type === 'message' && e.attachments?.length ? ` [attached: ${e.attachments.map((a) => `attachments/${a.file}`).join(', ')}]` : '');
+    const lines = held.map((e) => (e.type === 'message' ? `- ${e.by ? this.nameOf(e.by) : 'Someone'}: ${e.text}${files(e)}` : '')).filter(Boolean);
     return `While you waited, people in this thread talked to each other (you held off because they tagged a person, not you):\n${lines.join('\n')}`;
   }
 
@@ -789,7 +800,7 @@ export class Runtime {
     const threadId = newId('t');
     const rootId = 'pending';
     const attachments = saveAttachments(threadId, uploads);
-    text = text.trim() || (attachments.length ? 'See the attached image.' : text);
+    text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
     // Insert the thread first (sessions reference it), then point it at its root.
@@ -907,7 +918,7 @@ export class Runtime {
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
       const attachmentsHeld = saveAttachments(threadId, uploads);
-      const heldText = text.trim() || (attachmentsHeld.length ? 'See the attached image.' : text);
+      const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
         ...(attachmentsHeld.length ? { attachments: attachmentsHeld } : {}),
@@ -939,7 +950,7 @@ export class Runtime {
     if (session.depth === 0) this.resolveInboxOf(threadId, ['error']);
 
     const attachments = saveAttachments(threadId, uploads);
-    text = text.trim() || (attachments.length ? 'See the attached image.' : text);
+    text = text.trim() || attachedText(attachments) || text;
     // An answer names its question: with several open, a bare "Yes" is ambiguous.
     // With several people in the thread the agent is told who wrote, and what it held off on.
     const multi = Boolean(by) && this.store.peopleOfThread(threadId).length > 1;

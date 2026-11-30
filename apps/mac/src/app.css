@@ -1973,6 +1973,13 @@ body,
   max-height: 320px;
   border-radius: var(--cr-radius-400, 8px);
 }
+.share-file {
+  display: inline-block;
+  padding: var(--cr-space-150) var(--cr-space-200);
+  border: 1px solid var(--cr-color-border-subtle);
+  border-radius: var(--cr-radius-300);
+  color: inherit;
+}
 /* A shared HTML doc fills the page under the header. */
 .share-page--doc {
   display: flex;
