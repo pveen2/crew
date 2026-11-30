@@ -1213,24 +1213,40 @@ function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolea
 
 // Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
 // Kept outside the view, which is made fresh when you switch agents with the doc open. The place is
-// the first message in view and how far it sits from the top, so a section that opens or closes above
-// does not move it.
-type ChatPlace = { index: number; offset: number; stick: boolean };
+// the first message whose top is in view and how far it sits from the top, so a section that opens or
+// closes above does not move it. Its first words find it again if a row above it went away meanwhile.
+type ChatPlace = { index: number; offset: number; text: string; stick: boolean };
 const chatPlaces = new Map<string, ChatPlace>();
 
 function chatPlace(el: HTMLElement, stick: boolean): ChatPlace {
   const kids = el.firstElementChild?.children;
-  const top = el.getBoundingClientRect().top;
-  if (!kids?.length) return { index: 0, offset: 0, stick };
+  const box = el.getBoundingClientRect();
+  if (!kids?.length) return { index: 0, offset: 0, text: '', stick };
   // The first one whose bottom is below the top edge (they are in order, so a binary search).
   let lo = 0;
   let hi = kids.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (kids[mid]!.getBoundingClientRect().bottom > top) hi = mid;
+    if (kids[mid]!.getBoundingClientRect().bottom > box.top) hi = mid;
     else lo = mid + 1;
   }
-  return { index: lo, offset: kids[lo]!.getBoundingClientRect().top - top, stick };
+  // Cut off at the top: the next one, if it starts in view (the cut one may open or close).
+  const next = kids[lo + 1];
+  if (kids[lo]!.getBoundingClientRect().top < box.top && next && next.getBoundingClientRect().top < box.bottom) lo += 1;
+  const kid = kids[lo]!;
+  return { index: lo, offset: kid.getBoundingClientRect().top - box.top, text: (kid.textContent ?? '').slice(0, 80), stick };
+}
+
+/** The row a place points at: the same first words near where it was, else the same position. */
+function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
+  const kids = el.firstElementChild?.children;
+  if (!kids) return undefined;
+  for (let d = 0; d <= 5 && p.text; d++) {
+    for (const i of d ? [p.index - d, p.index + d] : [p.index]) {
+      if ((kids[i]?.textContent ?? '').slice(0, 80) === p.text) return kids[i];
+    }
+  }
+  return kids[p.index];
 }
 
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
@@ -1244,7 +1260,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const placeKey = `${threadId}:${sessionId ?? ''}`;
+  // The lead's chat is the same with or without its id in the route.
+  const placeKey = `${threadId}:${sessionId && sessionId !== thread?.rootSessionId ? sessionId : ''}`;
   const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
@@ -1289,9 +1306,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
 
   // Back from a doc: the chat at its place. Before the effects below, so they follow the restored stick.
   const wasReading = useRef(reading);
-  // Opened fresh (not from a doc): an old place from an earlier visit does not count.
+  // Opened fresh (not from a doc): places from an earlier visit do not count, for any agent.
   useEffect(() => {
-    if (!wasReading.current) chatPlaces.delete(placeKey);
+    if (!wasReading.current) chatPlaces.clear();
   }, [placeKey]);
   useLayoutEffect(() => {
     const left = wasReading.current && !reading;
@@ -1301,7 +1318,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const p = chatPlaces.get(placeKey);
     // Never scrolled: it was at the bottom, following along.
     stick.current = p?.stick ?? true;
-    const kid = p && !p.stick ? el.firstElementChild?.children[p.index] : undefined;
+    const kid = p && !p.stick ? placeRow(el, p) : undefined;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
   }, [reading, placeKey]);
   useEffect(() => {
