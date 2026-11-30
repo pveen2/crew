@@ -200,6 +200,7 @@ struct NewThreadSheet: View {
               Image(systemName: "plus")
                 .font(.title3.weight(.medium))
                 .frame(width: 44, height: 44)
+                .contentShape(.circle)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
@@ -207,6 +208,7 @@ struct NewThreadSheet: View {
             Spacer()
             Button(action: send) {
               Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 44, height: 44)
+              .contentShape(.circle)
             }
             .buttonStyle(.plain)
             .foregroundStyle(canSend ? Color.crewBackground : .secondary)
