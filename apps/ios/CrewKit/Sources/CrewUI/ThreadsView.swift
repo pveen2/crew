@@ -145,7 +145,7 @@ struct NewThreadSheet: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
           TextField("What should the team work on?", text: $text, axis: .vertical)
-            .font(.title3)
+            .font(.body)
             .lineLimit(4...)
             .focused($focused)
           PickedImagesTray(images: images)
@@ -191,22 +191,42 @@ struct NewThreadSheet: View {
           }
           .buttonStyle(.plain)
         }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Send", systemImage: "arrow.up") { send() }
-            .buttonStyle(.glassProminent)
-            .tint(.primary)
-            .foregroundStyle(Color.crewBackground)
-            .disabled((text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.items.isEmpty) || busy)
-        }
-        ToolbarItem(placement: .bottomBarCompat) {
-          PhotosPicker(selection: $images.selection, maxSelectionCount: 6, matching: .images) {
-            Label("Add images", systemImage: "photo.on.rectangle.angled")
+      }
+      // Images and Send sit at the bottom, above the keyboard, where a thumb reaches them.
+      .safeAreaBar(edge: .bottom) {
+        GlassEffectContainer(spacing: 8) {
+          HStack {
+            PhotosPicker(selection: $images.selection, maxSelectionCount: 6, matching: .images) {
+              Image(systemName: "plus")
+                .font(.title3.weight(.medium))
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("Add images")
+            Spacer()
+            Button(action: send) {
+              Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 44, height: 44)
+              .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(canSend ? Color.crewBackground : .secondary)
+            .glassEffect(canSend ? .regular.tint(.primary).interactive() : .regular, in: .circle)
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
           }
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
       }
       .onAppear { focused = true }
     }
     .presentationDetents([.large])
+  }
+
+  private var canSend: Bool {
+    !(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.items.isEmpty) && !busy
   }
 
   private func send() {
@@ -222,16 +242,6 @@ struct NewThreadSheet: View {
         self.error = error.localizedDescription
       }
     }
-  }
-}
-
-extension ToolbarItemPlacement {
-  static var bottomBarCompat: ToolbarItemPlacement {
-    #if os(iOS)
-    .bottomBar
-    #else
-    .automatic
-    #endif
   }
 }
 

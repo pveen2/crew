@@ -64,6 +64,7 @@ struct ComposerDock: View {
           Image(systemName: "plus")
             .font(.title3.weight(.medium))
             .frame(width: 44, height: 44)
+            .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
@@ -83,6 +84,7 @@ struct ComposerDock: View {
             action.run { try await model.stopSession(session.id) }
           } label: {
             Image(systemName: "stop.fill").font(.body.weight(.semibold)).frame(width: 44, height: 44)
+            .contentShape(.circle)
           }
           .buttonStyle(.plain)
           .glassEffect(.regular.tint(.primary.opacity(0.15)).interactive(), in: .circle)
@@ -90,6 +92,7 @@ struct ComposerDock: View {
         } else {
           Button(action: submit) {
             Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 44, height: 44)
+            .contentShape(.circle)
           }
           .buttonStyle(.plain)
           .foregroundStyle(canSend ? Color.crewBackground : .secondary)
