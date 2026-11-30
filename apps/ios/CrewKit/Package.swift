@@ -25,6 +25,6 @@ let package = Package(
       resources: [.copy("Resources/tokens.css"), .copy("Resources/document.css")],
       swiftSettings: [.defaultIsolation(MainActor.self)]
     ),
-    .testTarget(name: "CrewKitTests", dependencies: ["CrewKit"]),
+    .testTarget(name: "CrewKitTests", dependencies: ["CrewKit", "CrewUI"]),
   ]
 )

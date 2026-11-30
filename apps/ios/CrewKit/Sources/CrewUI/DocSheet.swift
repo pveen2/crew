@@ -83,68 +83,141 @@ private struct HTMLView: View {
   @Environment(AppModel.self) private var model
   var html: String
   var threadId: String?
-  @State private var page: WebPage = {
+  @State private var page: WebPage?
+
+  var body: some View {
+    Group {
+      if let page { WebView(page) } else { Color.clear }
+    }
+    .task(id: html) {
+      let page = page ?? makePage()
+      self.page = page
+      page.load(html: styledHTML(html), baseURL: draftBase)
+    }
+  }
+
+  /// The draft's `attachments/<file>` (thread images and videos) resolve against draftBase and come
+  /// from AttachmentScheme, as WebKit asks for them: the page shows at once, and its own form of the
+  /// URL (quoted or not, entities, srcset) is WebKit's to read. The Mac app inlines them as data: URLs.
+  private func makePage() -> WebPage {
     var config = WebPage.Configuration()
     config.defaultNavigationPreferences.allowsContentJavaScript = false
     config.websiteDataStore = .nonPersistent()
-    return WebPage(configuration: config, navigationDecider: LinksOutside())
-  }()
-
-  var body: some View {
-    WebView(page)
-      .task(id: html) {
-        var ready = styledHTML(html)
-        if let threadId {
-          ready = await inlineAttachments(ready) { await model.attachmentData(threadId: threadId, file: $0) }
-        }
-        page.load(html: ready, baseURL: URL(string: "about:blank")!)
+    if let scheme = URLScheme(draftScheme) {
+      let model = model, threadId = threadId
+      config.urlSchemeHandlers[scheme] = AttachmentScheme { file in
+        guard let threadId else { return nil }
+        return await model.attachmentData(threadId: threadId, file: file)
       }
+    }
+    return WebPage(configuration: config, navigationDecider: LinksOutside())
   }
 }
 
+private let draftScheme = "crew-draft"
+private let draftBase = URL(string: "\(draftScheme)://draft/")!
+
+/// Serves `crew-draft://draft/attachments/<file>` from the thread's files, with byte ranges for video.
+private nonisolated struct AttachmentScheme: URLSchemeHandler {
+  let load: @Sendable (String) async -> Data?
+  private let cache = FileCache()
+
+  func reply(for request: URLRequest) -> AsyncThrowingStream<URLSchemeTaskResult, any Error> {
+    AsyncThrowingStream { continuation in
+      let task = Task {
+        guard let url = request.url, let file = attachmentFile(url.path),
+              let data = await cache.get(file, load: load) else {
+          continuation.finish(throwing: URLError(.fileDoesNotExist))
+          return
+        }
+        let total = data.count
+        var status = 200
+        var slice = data[...]
+        var headers = ["Content-Type": mimeType(file), "Accept-Ranges": "bytes"]
+        if let range = byteRange(request.value(forHTTPHeaderField: "Range"), total: total) {
+          status = 206
+          slice = data[range]
+          headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(total)"
+        }
+        headers["Content-Length"] = String(slice.count)
+        guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) else {
+          continuation.finish(throwing: URLError(.badServerResponse))
+          return
+        }
+        continuation.yield(.response(response))
+        continuation.yield(.data(Data(slice)))
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
+  }
+}
+
+/// The last file fetched, so a video's range requests do not download it again each time.
+private actor FileCache {
+  private var last: (file: String, data: Data)?
+  func get(_ file: String, load: @Sendable (String) async -> Data?) async -> Data? {
+    if let last, last.file == file { return last.data }
+    guard let data = await load(file) else { return nil }
+    last = (file, data)
+    return data
+  }
+}
+
+/// `/attachments/<file>`: a thread file, as the Mac app accepts them (no folders, no `..`).
+nonisolated func attachmentFile(_ path: String) -> String? {
+  guard let m = path.wholeMatch(of: /\/attachments\/([\w][\w.-]*)/) else { return nil }
+  return String(m.output.1)
+}
+
+/// `bytes=a-b`, `bytes=a-` or `bytes=-n` as a range within `total` bytes; nil for none or one that does not fit.
+nonisolated func byteRange(_ header: String?, total: Int) -> Range<Int>? {
+  guard let header, total > 0, let m = header.wholeMatch(of: /bytes=(\d*)-(\d*)/) else { return nil }
+  let a = Int(m.output.1), b = Int(m.output.2)
+  let lower: Int, upper: Int
+  switch (a, b) {
+  case let (a?, b?): (lower, upper) = (a, min(b, total - 1))
+  case let (a?, nil): (lower, upper) = (a, total - 1)
+  case let (nil, n?): (lower, upper) = (max(0, total - n), total - 1)
+  default: return nil
+  }
+  return lower <= upper && lower < total ? lower..<(upper + 1) : nil
+}
+
 /// Crew's tokens and document styles (packages/ui), as the Mac app puts them in every HTML draft.
-private let documentCSS: String = ["tokens", "document"]
-  .compactMap { Bundle.module.url(forResource: $0, withExtension: "css") }
-  .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
-  .joined(separator: "\n")
+/// The files are symlinks; a build that copies them as links (SwiftPM's older native build system)
+/// would leave them empty, hence the check.
+private let documentCSS: String = {
+  let css = ["tokens", "document"]
+    .compactMap { Bundle.module.url(forResource: $0, withExtension: "css") }
+    .compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+  assert(css.count == 2 && css.allSatisfy { !$0.isEmpty }, "Crew's document CSS is missing from the CrewUI bundle")
+  return css.joined(separator: "\n")
+}()
 
 /// An agent's HTML ready for the phone, as prepareHtml in apps/mac/src/components/PreviewPanel.tsx:
 /// Crew's styles go first in <head>, so the draft looks like the app unless the agent styled it
 /// itself (the defaults have no specificity). Without a viewport tag, WebKit would lay the page
 /// out 980px wide and shrink it to fit.
 func styledHTML(_ html: String, css: String = documentCSS) -> String {
+  // Comments blanked out (same length), so a <head> or viewport in one does not count.
+  let masked = html.replacing(/<!--[\s\S]*?(?:-->|$)/) { String(repeating: " ", count: $0.output.count) }
   var head = "<style data-crew>\n\(css)\n</style>"
-  if html.range(of: #"<meta[^>]+name\s*=\s*["']?viewport"#, options: [.regularExpression, .caseInsensitive]) == nil {
+  if masked.firstMatch(of: /(?i)<meta\s(?:[^>"']|"[^"]*"|'[^']*')*\bname\s*=\s*["']?viewport(?:["'\s\/>])/) == nil {
     head = #"<meta name="viewport" content="width=device-width, initial-scale=1">"# + head
   }
   // After <head …>, else after <html …>, else after the doctype, else at the very start.
-  for pattern in [#"<head(\s[^>]*)?>"#, #"<html(\s[^>]*)?>"#, #"<!doctype[^>]*>"#] {
-    if let r = html.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-      return html.replacingCharacters(in: r, with: html[r] + head)
+  for tag in [/(?i)<head(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/, /(?i)<html(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/, /(?i)<!doctype[^>]*>/] {
+    if let m = masked.firstMatch(of: tag) {
+      let end = masked.distance(from: masked.startIndex, to: m.range.upperBound)
+      let at = html.index(html.startIndex, offsetBy: end)
+      return String(html[..<at]) + head + String(html[at...])
     }
   }
   return head + html
 }
 
-/// `src`, `poster` or `srcset` set to `attachments/<file>` (or `./attachments/<file>`): a thread image
-/// or video an agent put in a draft.
-private let attachmentSlot = /(?i)(\b(?:src|poster|srcset)\s*=\s*)(["'])\s*(?:\.\/)?attachments\/([\w][\w.-]*)\s*\2/
-
-/// Thread images and videos as data: URLs, as in the Mac app: the page has no origin and cannot
-/// fetch from the conductor (that needs the app's sign-in). A file that will not load stays as it was.
-func inlineAttachments(_ html: String, load: (String) async -> Data?) async -> String {
-  let files = Set(html.matches(of: attachmentSlot).map { String($0.output.3) })
-  var urls: [String: String] = [:]
-  for file in files {
-    if let data = await load(file) { urls[file] = "data:\(mimeType(file));base64,\(data.base64EncodedString())" }
-  }
-  return html.replacing(attachmentSlot) { m in
-    guard let url = urls[String(m.output.3)] else { return String(m.output.0) }
-    return "\(m.output.1)\(m.output.2)\(url)\(m.output.2)"
-  }
-}
-
-private func mimeType(_ file: String) -> String {
+private nonisolated func mimeType(_ file: String) -> String {
   switch file.split(separator: ".").last?.lowercased() {
   case "png": "image/png"
   case "jpg", "jpeg": "image/jpeg"
