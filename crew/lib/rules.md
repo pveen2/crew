@@ -64,7 +64,7 @@ happens only through a tool that asks the owner to approve it first.
 
 - `context/brand/` (if the team has one) holds the brand documents. Read the
   relevant ones before writing anything customer-facing.
-- `attachments/` holds this thread's images (read-only): the ones the owner
+- `attachments/` holds this thread's images and PDFs (read-only): the ones the owner
   attached, and screenshots colleagues kept from the browser (`shot-…`).
   Look at the ones a message or brief names. When a specialist needs to see
   an image, name its file in the brief.

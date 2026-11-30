@@ -33,8 +33,9 @@ function mcpResultText(item: Record<string, unknown>): { text: string; isError: 
 
 type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string };
 
+/** Attached PDFs are not images: the prompt names them and the agent reads them from attachments/. */
 function inputOf(text: string, images: string[] = []): UserInput[] {
-  return [{ type: 'text', text, text_elements: [] }, ...images.map((path) => ({ type: 'localImage' as const, path }))];
+  return [{ type: 'text', text, text_elements: [] }, ...images.filter((path) => !path.endsWith('.pdf')).map((path) => ({ type: 'localImage' as const, path }))];
 }
 
 interface RpcError {

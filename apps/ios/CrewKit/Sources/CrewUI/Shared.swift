@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import CrewKit
 
 /// Where a tab's navigation can go.
@@ -333,6 +334,62 @@ private struct TableLayout: Layout {
 }
 
 // MARK: - Images
+
+/// An image or PDF attached in a thread or DM.
+struct AttachmentView: View {
+  var threadId: String
+  var attachment: Attachment
+
+  var body: some View {
+    if attachment.mime == "application/pdf" {
+      AttachmentPDF(threadId: threadId, attachment: attachment)
+    } else {
+      AttachmentImage(threadId: threadId, attachment: attachment)
+    }
+  }
+}
+
+/// A PDF attached in a thread or DM: its name; tap to read it.
+struct AttachmentPDF: View {
+  @Environment(AppModel.self) private var model
+  var threadId: String
+  var attachment: Attachment
+  @State private var page: WebPage?
+  @State private var failed = false
+
+  var body: some View {
+    Button {
+      Task {
+        guard let data = await model.attachmentData(threadId: threadId, file: attachment.file) else { failed = true; return }
+        failed = false
+        let p = WebPage()
+        p.load(data, mimeType: "application/pdf", characterEncoding: .utf8, baseURL: URL(string: "about:blank")!)
+        page = p
+      }
+    } label: {
+      Label(attachment.name, systemImage: failed ? "exclamationmark.triangle" : "doc.richtext")
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+        .frame(maxWidth: 240)
+        .background(.quaternary, in: .rect(cornerRadius: 14))
+    }
+    .buttonStyle(.plain)
+    .sheet(isPresented: Binding(get: { page != nil }, set: { if !$0 { page = nil } })) {
+      if let page {
+        NavigationStack {
+          WebView(page)
+            .navigationTitle(attachment.name)
+            .inlineTitle()
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { self.page = nil } }
+            }
+        }
+      }
+    }
+    .accessibilityLabel(attachment.name)
+  }
+}
 
 /// An image attached in a thread or DM, loaded with the sign-in.
 struct AttachmentImage: View {

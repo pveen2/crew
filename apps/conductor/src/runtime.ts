@@ -94,38 +94,50 @@ interface QueuedMessage {
   held?: number[];
 }
 
-const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-/** What the app may fetch from a thread's folder: images, and videos kept from a page (agent_browser_keep_media). */
-const ATTACHMENT_TYPES: Record<string, string> = { ...IMAGE_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
+/** What the owner may attach to a message: images and PDFs. */
+const UPLOAD_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+/** What the app may fetch from a thread's folder: attachments, and videos kept from a page (agent_browser_keep_media). */
+const ATTACHMENT_TYPES: Record<string, string> = { ...UPLOAD_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
 const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
-/** Store uploaded images in the thread's attachments folder. */
+/** Store uploaded images and PDFs in the thread's attachments folder. */
 function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefined): Attachment[] {
   if (!uploads?.length) return [];
-  if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} images per message.`);
+  if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
   const dir = join(paths.attachments, threadId);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return uploads.map((u) => {
-    const ext = IMAGE_TYPES[u.mime];
-    if (!ext) throw new Error(`${u.name}: only PNG, JPEG, GIF and WebP images can be attached.`);
+    const ext = UPLOAD_TYPES[u.mime];
+    if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.`);
     const data = Buffer.from(u.data, 'base64');
     if (!data.length) throw new Error(`${u.name} is empty.`);
     if (data.length > MAX_IMAGE_BYTES) throw new Error(`${u.name} is larger than 10 MB.`);
-    const base = u.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'image';
+    const base = u.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || (ext === 'pdf' ? 'document' : 'image');
     const file = `${randomBytes(3).toString('hex')}-${base}.${ext}`;
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     return { file, name: u.name || file, mime: u.mime, size: data.length };
   });
 }
 
-/** What the agent reads about the images that came with a message. */
+/** A message's text when the owner sent only attachments. */
+function attachedText(atts: Attachment[]): string {
+  if (!atts.length) return '';
+  const pdf = atts.every((a) => a.mime === 'application/pdf');
+  const image = atts.every((a) => a.mime !== 'application/pdf');
+  const what = pdf ? 'PDF' : image ? 'image' : 'file';
+  return atts.length === 1 ? `See the attached ${what}.` : `See the attached ${what}s.`;
+}
+
+/** What the agent reads about the images and PDFs that came with a message. */
 function attachmentNote(atts: Attachment[]): string {
   if (!atts.length) return '';
+  const pdfs = atts.filter((a) => a.mime === 'application/pdf').length;
+  const what = pdfs === 0 ? 'image' : pdfs === atts.length ? 'PDF' : 'file';
   return (
-    `\n\n[The owner attached ${atts.length === 1 ? 'an image' : `${atts.length} images`}: ` +
+    `\n\n[The owner attached ${atts.length === 1 ? (what === 'image' ? 'an image' : `a ${what}`) : `${atts.length} ${what}s`}: ` +
     atts.map((a) => `attachments/${a.file}`).join(', ') +
     '. They are in your attachments/ folder; look at them before you answer. ' +
     'To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
@@ -467,7 +479,9 @@ export class Runtime {
 
   /** The messages the agent held off on, for its next prompt. */
   private heldSummary(held: CrewEvent[]): string {
-    const lines = held.map((e) => (e.type === 'message' ? `- ${e.by ? this.nameOf(e.by) : 'Someone'}: ${e.text}` : '')).filter(Boolean);
+    // Named by path: Codex gets only images as input, and a PDF is read from attachments/.
+    const files = (e: CrewEvent) => (e.type === 'message' && e.attachments?.length ? ` [attached: ${e.attachments.map((a) => `attachments/${a.file}`).join(', ')}]` : '');
+    const lines = held.map((e) => (e.type === 'message' ? `- ${e.by ? this.nameOf(e.by) : 'Someone'}: ${e.text}${files(e)}` : '')).filter(Boolean);
     return `While you waited, people in this thread talked to each other (you held off because they tagged a person, not you):\n${lines.join('\n')}`;
   }
 
@@ -786,7 +800,7 @@ export class Runtime {
     const threadId = newId('t');
     const rootId = 'pending';
     const attachments = saveAttachments(threadId, uploads);
-    text = text.trim() || (attachments.length ? 'See the attached image.' : text);
+    text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
     // Insert the thread first (sessions reference it), then point it at its root.
@@ -904,7 +918,7 @@ export class Runtime {
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
       const attachmentsHeld = saveAttachments(threadId, uploads);
-      const heldText = text.trim() || (attachmentsHeld.length ? 'See the attached image.' : text);
+      const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
         ...(attachmentsHeld.length ? { attachments: attachmentsHeld } : {}),
@@ -930,13 +944,14 @@ export class Runtime {
       const open = this.store.openInboxOfThread(threadId, ['needs_you']).filter((i) => i.sessionId === session.id);
       if (open.length === 1 && !(session.depth === 0 && mentionsSpecialist(text))) question = open[0];
     }
+    // Saved first: a refused upload must leave the question open for a retry.
+    const attachments = saveAttachments(threadId, uploads);
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
     const answered = Boolean(question);
     if (session.depth === 0) this.resolveInboxOf(threadId, ['error']);
 
-    const attachments = saveAttachments(threadId, uploads);
-    text = text.trim() || (attachments.length ? 'See the attached image.' : text);
+    text = text.trim() || attachedText(attachments) || text;
     // An answer names its question: with several open, a bare "Yes" is ambiguous.
     // With several people in the thread the agent is told who wrote, and what it held off on.
     const multi = Boolean(by) && this.store.peopleOfThread(threadId).length > 1;
