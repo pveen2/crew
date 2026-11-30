@@ -1722,7 +1722,8 @@ export class Runtime {
     const resolved = this.resolveInbox(inboxId) ?? item;
     if (approved && always) {
       for (const [id, other] of [...this.approvals]) {
-        if (other.threadId !== waiter.threadId || (always === 'tool' ? other.key !== waiter.key : other.alwaysAsk)) continue;
+        // A grant covers only calls of the same kind: a plain tool grant never releases an ask-every-time call.
+        if (other.threadId !== waiter.threadId || (always === 'tool' ? other.key !== waiter.key || other.alwaysAsk !== waiter.alwaysAsk : other.alwaysAsk)) continue;
         if (!this.approvals.has(id)) continue; // settled meanwhile
         other.settle(true);
         this.resolveInbox(id);

@@ -439,7 +439,7 @@ struct ApprovalCard: View {
       }
       Text(item.title).font(.body.weight(.semibold))
       if item.askEveryTime != true {
-        Text("Approve also covers this tool’s next calls in this thread.")
+        Text("Approve also covers this tool’s other calls in this thread.")
           .font(.footnote)
           .foregroundStyle(.secondary)
       }
