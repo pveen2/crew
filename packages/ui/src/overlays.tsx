@@ -1,0 +1,123 @@
+import type { ReactElement, ReactNode } from 'react';
+import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from '@ui-sdk/react/tooltip';
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
+import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
+import { cx } from './cx';
+
+/**
+ * The overlays of the design system, on UI SDK (ui-sdk.dev): it does the focus, keyboard,
+ * placement and screen-reader work; these give it Crew's look (components.css, `.cr-pop`).
+ */
+
+/**
+ * A short label on hover or focus, like Linear's: the name of what a button does, and its
+ * shortcut. `children` is the trigger, a single element that takes a ref.
+ */
+export function Tip({
+  content,
+  shortcut,
+  side = 'bottom',
+  children,
+  disabled,
+}: {
+  content: ReactNode;
+  /** Shown after the text, like "mod+k" (⌘K on a Mac). */
+  shortcut?: string;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  /** The trigger: rendered as is, with the tooltip's handlers merged in. */
+  children: ReactElement;
+  disabled?: boolean;
+}) {
+  return (
+    <Tooltip delay={400} closeDelay={0} shortcut={shortcut} disabled={disabled}>
+      <TooltipTrigger render={children} />
+      <TooltipContent side={side} sideOffset={6} className="cr-tooltip">
+        {content}
+        {shortcut ? <TooltipShortcut className="cr-tooltip__shortcut" /> : null}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export interface ActionMenuItem {
+  label: string;
+  onSelect: () => void;
+  /** Shown on the right, and runs the item while the menu is open, like "mod+backspace". */
+  shortcut?: string;
+  /** In red: an action that removes something. */
+  destructive?: boolean;
+  disabled?: boolean;
+  /** A line above this item. */
+  separated?: boolean;
+}
+
+/** A menu of actions, opened from `trigger` (a single element that takes a ref, like an IconButton). */
+export function ActionMenu({
+  trigger,
+  items,
+  label,
+  side = 'bottom',
+  align = 'end',
+}: {
+  trigger: ReactElement;
+  items: ActionMenuItem[];
+  /** The menu's name, for screen readers. */
+  label: string;
+  side?: 'top' | 'bottom';
+  align?: 'start' | 'end';
+}) {
+  if (!items.length) return null;
+  return (
+    <Menu onAction={(value) => items[Number(value)]?.onSelect()}>
+      <MenuTrigger render={trigger} />
+      <MenuContent side={side} align={align} sideOffset={4} className="cr-pop cr-menu" aria-label={label}>
+        {items.map((item, i) => [
+          item.separated && i > 0 ? <MenuSeparator key={`sep-${i}`} className="cr-menu__separator" /> : null,
+          <MenuItem
+            key={i}
+            value={String(i)}
+            label={item.label}
+            shortcut={item.shortcut}
+            disabled={item.disabled}
+            className={cx('cr-menu__item', item.destructive && 'cr-menu__item--destructive')}
+          >
+            <span className="cr-menu__label">{item.label}</span>
+          </MenuItem>,
+        ])}
+      </MenuContent>
+    </Menu>
+  );
+}
+
+/**
+ * A modal dialog: the page behind dims and goes inert, focus stays inside, and Escape or a
+ * click outside closes it (unless `dismissible` is false, e.g. while something runs).
+ */
+export function Modal({
+  open,
+  onClose,
+  title,
+  description,
+  children,
+  dismissible = true,
+  className,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  description?: ReactNode;
+  children: ReactNode;
+  dismissible?: boolean;
+  className?: string;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} dismissible={dismissible}>
+      <DialogBackdrop className="cr-modal-backdrop" />
+      <DialogContent className={cx('cr-modal', className)}>
+        <DialogTitle className="cr-modal__title">{title}</DialogTitle>
+        {description ? <DialogDescription className="cr-modal__description">{description}</DialogDescription> : null}
+        {children}
+      </DialogContent>
+    </Dialog>
+  );
+}

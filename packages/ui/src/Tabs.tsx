@@ -1,4 +1,5 @@
 import type { KeyboardEvent, ReactNode } from 'react';
+import { SegmentedControl as SdkSegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from '@ui-sdk/react/segmented-control';
 import { Icon } from './Icon';
 
 export interface TabItem<V extends string> {
@@ -72,7 +73,7 @@ export function Tabs<V extends string>({
   );
 }
 
-/** Two or three mutually exclusive options (All / Unread, Desktop / Phone). */
+/** Two or three mutually exclusive options (Desktop / Phone). The highlight slides to the choice (UI SDK). */
 export function SegmentedControl<V extends string>({
   items,
   value,
@@ -85,18 +86,13 @@ export function SegmentedControl<V extends string>({
   label: string;
 }) {
   return (
-    <div className="cr-segmented" role="group" aria-label={label}>
+    <SdkSegmentedControl aria-label={label} value={value} onValueChange={(v) => v != null && onValueChange(v as V)} className="cr-segmented">
+      <SegmentedControlIndicator className="cr-segmented__indicator" />
       {items.map((i) => (
-        <button
-          key={i.value}
-          type="button"
-          className="cr-segmented__item"
-          aria-pressed={i.value === value}
-          onClick={() => onValueChange(i.value)}
-        >
+        <SegmentedControlItem key={i.value} value={i.value} className="cr-segmented__item">
           {i.label}
-        </button>
+        </SegmentedControlItem>
       ))}
-    </div>
+    </SdkSegmentedControl>
   );
 }

@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import type { InboxItem } from '@crew/protocol';
-import { BlockStack, Button, Card, Disclosure, InlineStack, Text } from '@crew/ui';
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible';
+import { Button, Card, Icon, Text } from '@crew/ui';
 import { decideApproval } from '../store';
 import { Markdown, MoreMenu, RoleFace, useRoleLabel } from './common';
 
-/** Deny and Approve. Approve covers this tool for the rest of the thread, except for a tool that asks every time. Shared by the Inbox and the thread. */
+/** Deny and Approve. Approve covers this tool for the rest of the thread, except for a tool that asks every time. Used wherever an approval shows in a thread. */
 export function ApprovalActions({ item }: { item: InboxItem }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,32 +65,41 @@ export function ApprovalActions({ item }: { item: InboxItem }) {
 }
 
 /**
- * An approval waiting on the owner, in the thread itself: the same item as in the
- * Inbox, decided from either place. `extra`: a button before the actions, e.g. Step in.
+ * An approval waiting on the owner, in the thread it belongs to.
+ * `extra`: a button before the actions, e.g. Step in.
  */
 export function ApprovalCard({ item, extra }: { item: InboxItem; extra?: ReactNode }) {
   const label = useRoleLabel(item.role);
+  // Two lines: who asks what, then Details, Step in and the decision on one row. What it wants
+  // to run slides open under that row (UI SDK Collapsible).
   return (
-    <Card variant="elevated">
-      <BlockStack gap="250">
-        <InlineStack gap="150">
+    <Card variant="elevated" className="approval">
+      <Collapsible>
+        <div className="approval__ask">
           {item.role ? <RoleFace role={item.role} size="xs" decorative /> : null}
-          <Text variant="label" tone="secondary">
-            {label ? `${label} needs your approval` : 'Needs your approval'}
+          <Text as="span" variant="bodyMd" weight="medium" className="grow">
+            {label ? <span className="approval__who">{label} wants to </span> : null}
+            {/* "Open a pull request" reads on after "wants to"; a name like "GitHub" keeps its capital. */}
+            {label && /^[A-Z][a-z]/.test(item.title) ? item.title.charAt(0).toLowerCase() + item.title.slice(1) : item.title}
           </Text>
-        </InlineStack>
-        <Text variant="bodyLg" weight="medium">
-          {item.title}
-        </Text>
-        <Disclosure summary="What it wants to run">
-          <Markdown text={item.body} />
-        </Disclosure>
-        <InlineStack gap="200" wrap className="inbox-card-actions">
+        </div>
+        <div className="approval__row inbox-card-actions">
+          <CollapsibleTrigger className="cr-disclosure__trigger approval__details">
+            Details
+            <span className="cr-disclosure__chevron">
+              <Icon name="chevronRight" size={12} />
+            </span>
+          </CollapsibleTrigger>
           {extra}
           <span className="cr-spacer" />
           <ApprovalActions item={item} />
-        </InlineStack>
-      </BlockStack>
+        </div>
+        <CollapsiblePanel className="cr-disclosure__panel">
+          <div className="approval__body">
+            <Markdown text={item.body} />
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </Card>
   );
 }

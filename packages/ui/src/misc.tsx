@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible';
 import { cx } from './cx';
 import { Icon, type IconName } from './Icon';
 
@@ -11,23 +12,19 @@ export function Banner({ tone = 'caution', icon, children }: { tone?: 'caution' 
   );
 }
 
-/** "Worked 6s ›": a quiet trigger that reveals details. */
+/** "Worked 6s ›": a quiet trigger that reveals details, sliding open (UI SDK). */
 export function Disclosure({ summary, children, defaultOpen = false }: { summary: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const id = useId();
   return (
-    <div className="cr-disclosure">
-      <button type="button" className="cr-disclosure__trigger" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+    <Collapsible defaultOpen={defaultOpen} className="cr-disclosure">
+      <CollapsibleTrigger className="cr-disclosure__trigger">
         {summary}
         <span className="cr-disclosure__chevron">
           <Icon name="chevronRight" size={12} />
         </span>
-      </button>
-      {open ? (
-        <div className="cr-disclosure__content" id={id}>
-          {children}
-        </div>
-      ) : null}
-    </div>
+      </CollapsibleTrigger>
+      <CollapsiblePanel className="cr-disclosure__panel">
+        <div className="cr-disclosure__content">{children}</div>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }

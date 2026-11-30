@@ -243,7 +243,7 @@ server.registerTool(
   {
     description:
       'List the docs the owner was shown in this thread (newest first) with their artifact id and whether the owner APPROVED them. ' +
-      'Use it before building on earlier work: start from the approved version and read it with read_artifact.',
+      'Use it before building on earlier work: start from the latest version (or one marked approved) and read it with read_artifact.',
     inputSchema: {},
     annotations: local,
   },

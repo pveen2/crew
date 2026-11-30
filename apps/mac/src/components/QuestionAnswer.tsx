@@ -15,7 +15,7 @@ export function composeAnswer(picked: string[], text: string): string {
 }
 
 /**
- * The answer half of an ask_owner question, in the thread card and the Inbox.
+ * The answer half of an ask_owner question, in the thread's cards.
  * Single choice: one button per option, a click sends it. Multiple choice: the
  * options toggle, Send sends the picked ones. Either way a text box takes
  * anything else.

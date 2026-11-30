@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { DocStatus } from '@crew/protocol';
-import { Button, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text } from '@crew/ui';
+import type { DocSummary } from '@crew/protocol';
+import { IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, markDocSeen, setDocStatus, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
-import { ConceptBoard, conceptBoardText } from './ConceptBoard';
+import { ConceptBoard } from './ConceptBoard';
+import { DocShareButton } from './ShareDialog';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -26,59 +27,41 @@ export function usePreviewDocs(threadId: string, openOnly = false): PreviewDoc[]
   }, [data, extra, closed]);
 }
 
-/** "GM · Draft · 46m ago" above a document, with Approve. Shared by the preview, the Inbox and Docs. */
-export function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode }) {
+/** "GM · 46m ago" above a document. */
+function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode }) {
   const fromLabel = useRoleLabel(doc.from ?? '');
-  const status = useDocStatus(doc.artifactId);
   return (
     <InlineStack gap="250" paddingBlock="300" paddingInline="400" className="preview-bar">
       <InlineStack gap="150" grow className="preview-source">
         {doc.from ? <RoleFace role={doc.from} size="xs" /> : null}
         <Text as="span" variant="bodyLg" tone="secondary" truncate>
           {fromLabel ? `${fromLabel} · ` : ''}
-          {status === 'approved' ? 'Approved' : 'Draft'} · {ago(doc.ts)}
+          {ago(doc.ts)}
         </Text>
       </InlineStack>
       {children}
-      {doc.artifactId && status ? <ApproveButton id={doc.artifactId} status={status} /> : null}
     </InlineStack>
   );
 }
 
-/** A doc's status, loading the Docs list the first time it is needed. */
-/** `seen`: counts as opening the doc (false for a card that only mentions it). */
-export function useDocStatus(artifactId: string | undefined, seen = true): DocStatus | undefined {
+/** The doc behind a page, loading the list of docs the first time it is needed (Share needs it). */
+function useDocSummary(artifactId: string | undefined): DocSummary | undefined {
   const loaded = useApp((s) => s.docs !== null);
-  const status = useApp((s) => (artifactId ? s.docs?.[artifactId]?.status : undefined));
+  const summary = useApp((s) => (artifactId ? s.docs?.[artifactId] : undefined));
   useEffect(() => {
     if (artifactId && !loaded) void loadDocs();
   }, [artifactId, loaded]);
   // Not in the list (it changed since it loaded): fetch this one doc.
   useEffect(() => {
-    if (artifactId && loaded && !status) void ensureDoc(artifactId).catch(() => undefined);
-  }, [artifactId, loaded, status]);
-  // Seeing a doc anywhere (thread preview, Docs) counts as opening it.
-  useEffect(() => {
-    if (artifactId && seen) markDocSeen(artifactId);
-  }, [artifactId, seen]);
-  return status;
+    if (artifactId && loaded && !summary) void ensureDoc(artifactId).catch(() => undefined);
+  }, [artifactId, loaded, summary]);
+  return summary;
 }
 
-export function ApproveButton({ id, status, size = 'slim' }: { id: string; status: DocStatus; size?: 'slim' | 'medium' }) {
-  const [busy, setBusy] = useState(false);
-  const change = (next: DocStatus) => {
-    setBusy(true);
-    void setDocStatus(id, next).finally(() => setBusy(false));
-  };
-  return status === 'approved' ? (
-    <Button size={size} variant="tertiary" icon="check" disabled={busy} onClick={() => change('draft')} title="Approved. Click to move it back to draft.">
-      Approved
-    </Button>
-  ) : (
-    <Button size={size} variant="primary" disabled={busy} onClick={() => change('approved')} title="Mark this as the version that counts">
-      Approve
-    </Button>
-  );
+/** Share, in the page's header: a read-only link for a team member. The only action on a doc. */
+function DocShare({ doc }: { doc: PreviewDoc }) {
+  const summary = useDocSummary(doc.artifactId);
+  return summary ? <DocShareButton summary={summary} /> : null;
 }
 
 /** The Electron <webview> methods the browser tab uses. */
@@ -180,6 +163,8 @@ const ATTACHMENT_SRC = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/;
  */
 async function prepareHtml(html: string, threadId: string | undefined, offline = false): Promise<string> {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
+  // An agent's page keeps the light look it was made with, also when Crew is dark.
+  parsed.documentElement.setAttribute('data-theme', 'light');
   if (offline) {
     // A shared doc on the public page: it loads nothing from the network (no tracking pixels, and
     // no Crew URLs a signed-in reader's browser would fetch with their login). Inline images still show.
@@ -292,7 +277,6 @@ export function DocPage({
 }) {
   const selected = useApp((s) => s.preview[threadId]);
   const device = useApp((s) => s.previewDevice);
-  const [copied, setCopied] = useState(false);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
 
   return (
@@ -318,19 +302,8 @@ export function DocPage({
           />
         ) : null}
         <span className="cr-spacer" />
-        {doc ? (
-          <IconButton
-            icon={copied ? 'check' : 'copy'}
-            label={copied ? 'Copied' : doc.format === 'web' ? 'Copy link' : 'Copy document'}
-            iconSize={14}
-            onClick={() => {
-              void navigator.clipboard.writeText(doc.format === 'concepts' ? conceptBoardText(doc.content) : doc.content);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
-            }}
-          />
-        ) : null}
-        <IconButton icon="chats" label={chatShown ? 'Hide the chat (⌘J)' : 'Show the chat (⌘J)'} pressed={chatShown} onClick={onToggleChat} />
+        {doc ? <DocShare doc={doc} /> : null}
+        <IconButton icon="chats" label={chatShown ? 'Hide the chat' : 'Show the chat'} shortcut="mod+j" pressed={chatShown} onClick={onToggleChat} />
       </PanelHeader>
       {/* Every browser tab stays mounted, hidden when another doc is shown, so its page and history survive. */}
       {docs

@@ -1871,7 +1871,7 @@ export class Runtime {
     // Only the thread owner's previews go to the Inbox; specialists' drafts usually feed into it.
     // Drafts go to Docs, not the Inbox: the Inbox is only for what blocks an agent.
     this.refreshThread(session.threadId);
-    return `Shown to the owner in the preview panel as "${title}" (artifact ${artifactId}). The owner can approve it; list_docs shows which docs are approved.`;
+    return `Shown to the owner in the preview panel as "${title}" (artifact ${artifactId}). list_docs lists the docs in this thread.`;
   }
 
   private saveArtifact(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {

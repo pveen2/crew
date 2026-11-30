@@ -6,6 +6,7 @@
  */
 
 :root {
+  color-scheme: light;
   /* ---------------------------------------------------------------- primitives */
   --cr-gray-0: #ffffff;
   --cr-gray-25: #fafafa;
@@ -30,7 +31,6 @@
   --cr-gray-950: #111111;
   --cr-black-alpha-05: rgba(0, 0, 0, 0.05);
   --cr-black-alpha-06: rgba(0, 0, 0, 0.06);
-  --cr-white-alpha-04: rgba(255, 255, 255, 0.04);
 
   --cr-red-50: #feeceb;
   --cr-red-500: #e5484d;
@@ -39,19 +39,8 @@
   --cr-amber-700: #8a4b00;
   --cr-blue-50: #eaf2fd;
   --cr-blue-600: #005bd3;
-  --cr-blue-300: #7cb1ff; /* focus ring on the dark sidebar: 7:1 on #232323 */
   --cr-green-50: #e6f4ec;
   --cr-green-600: #29845a;
-  /* Sand (ivory): the light sidebar. A very light warm off-white next to the
-     white panel. Text is warm brown, not gray. */
-  --cr-sand-50: #f8f5ed;
-  --cr-sand-100: #f3eee0;
-  --cr-sand-200: #eee7d3;
-  --cr-sand-300: #e7ddc1;
-  --cr-sand-600: #6e644a; /* 4.6:1 on sand-200 */
-  --cr-sand-700: #4c4533;
-  --cr-sand-900: #2e2a1f;
-  --cr-sand-950: #1b1912;
 
   /* Agent faces (crew-icons): disc colour per agent, ring and mouth in ink */
   --cr-face-gm: #f0531f;
@@ -75,7 +64,7 @@
   --cr-face-ink: #151515;
 
   /* ---------------------------------------------------------------- semantic: light panel surface */
-  --cr-color-bg-app: var(--cr-gray-950);
+  --cr-color-bg-app: var(--cr-gray-75);
   --cr-color-bg-surface: var(--cr-gray-0);
   --cr-color-bg-surface-secondary: var(--cr-gray-25);
   --cr-color-bg-surface-tertiary: var(--cr-gray-50);
@@ -109,27 +98,31 @@
   --cr-color-border-control: var(--cr-gray-250);
   --cr-color-border-elevated: var(--cr-gray-275);
   --cr-color-border-focus: var(--cr-blue-600);
-  --cr-color-border-focus-on-dark: var(--cr-blue-300);
 
   --cr-color-dot-unread: var(--cr-gray-900);
   --cr-color-dot-notification: var(--cr-red-500);
   --cr-color-spinner: var(--cr-gray-500);
   --cr-color-spinner-info: var(--cr-blue-600);
+  --cr-color-switch-on: var(--cr-gray-900);
+  /* "@Juliette" marked in a message. */
+  --cr-color-bg-mention: #fde7f0;
+  --cr-color-text-mention: #b8306b;
 
-  /* ---------------------------------------------------------------- semantic: dark sidebar surface */
-  --cr-color-bg-sidebar: var(--cr-gray-950);
-  --cr-color-bg-sidebar-raised: var(--cr-gray-875);
-  --cr-color-bg-sidebar-hover: var(--cr-gray-875);
-  --cr-color-bg-sidebar-selected: var(--cr-gray-850);
-  --cr-color-border-sidebar: var(--cr-gray-800);
-  --cr-color-border-sidebar-divider: var(--cr-gray-900);
-  --cr-color-text-sidebar: var(--cr-gray-200);
-  --cr-color-text-sidebar-strong: var(--cr-gray-0);
-  --cr-color-text-sidebar-muted: var(--cr-gray-400);
-  --cr-color-text-sidebar-secondary: var(--cr-gray-500);
-  --cr-color-dot-unread-sidebar: var(--cr-gray-0);
-  --cr-color-brand-tile: var(--cr-gray-0);
-  --cr-color-brand-tile-text: var(--cr-gray-950);
+  /* ---------------------------------------------------------------- semantic: sidebar surface */
+  /* The window chrome and the nav are one light gray, a step darker than the white panel. */
+  --cr-color-bg-sidebar: var(--cr-gray-75);
+  --cr-color-bg-sidebar-raised: var(--cr-gray-0);
+  --cr-color-bg-sidebar-hover: var(--cr-gray-250);
+  --cr-color-bg-sidebar-selected: var(--cr-gray-300);
+  --cr-color-border-sidebar: var(--cr-gray-300);
+  --cr-color-border-sidebar-divider: var(--cr-gray-250);
+  --cr-color-text-sidebar: var(--cr-gray-900);
+  --cr-color-text-sidebar-strong: var(--cr-gray-950);
+  --cr-color-text-sidebar-muted: var(--cr-gray-700);
+  --cr-color-text-sidebar-secondary: var(--cr-gray-600);
+  --cr-color-dot-unread-sidebar: var(--cr-gray-900);
+  --cr-color-brand-tile: var(--cr-gray-900);
+  --cr-color-brand-tile-text: var(--cr-gray-0);
 
   /* ---------------------------------------------------------------- space */
   --cr-space-0: 0;
@@ -215,7 +208,7 @@
   --cr-shadow-border-control: 0 0 0 1px var(--cr-color-border-control);
   --cr-shadow-card-elevated: 0 0 0 1px var(--cr-color-border-elevated), 0 6px 20px var(--cr-black-alpha-05);
   --cr-shadow-composer: 0 0 0 1px var(--cr-color-border-elevated), 0 8px 24px var(--cr-black-alpha-06);
-  --cr-shadow-panel: 0 0 0 1px var(--cr-white-alpha-04);
+  --cr-shadow-panel: 0 0 0 1px var(--cr-gray-300);
   --cr-shadow-sidebar-raised: inset 0 0 0 1px var(--cr-color-border-sidebar);
   --cr-focus-ring: 0 0 0 2px var(--cr-color-border-focus);
   --cr-focus-ring-offset: 1px;
@@ -251,35 +244,136 @@
   --cr-easing: cubic-bezier(0.2, 0, 0, 1);
 }
 
-/* Dark surfaces (the sidebar) get a brighter focus ring. The ring token is
-   redefined here because custom properties resolve where they are declared. */
-.sidebar,
-[data-surface='dark'] {
-  --cr-color-border-focus: var(--cr-color-border-focus-on-dark);
-  --cr-focus-ring: 0 0 0 2px var(--cr-color-border-focus-on-dark);
-}
+/* ---------------------------------------------------------------- dark
+   Only the semantic colours change; components keep reading the same names.
+   It follows the Mac (prefers-color-scheme), unless Settings → Appearance picks one:
+   <html data-theme="light|dark">. A doc's HTML frame sets data-theme="light", so agents'
+   pages keep the look they were made with. */
+:root[data-theme='dark'] {
+  --cr-black-alpha-05: rgba(0, 0, 0, 0.35);
+  --cr-black-alpha-06: rgba(0, 0, 0, 0.4);
 
-/* Light sidebar (Settings → Sidebar): the window chrome and nav turn sand,
-   a warm off-white next to the white panel. Only the sidebar tokens change;
-   components keep reading the same names. Set by the app as <html data-sidebar="light">. */
-:root[data-sidebar='light'] {
-  --cr-color-bg-app: var(--cr-sand-50);
-  --cr-color-bg-sidebar: var(--cr-sand-50);
-  --cr-color-bg-sidebar-raised: var(--cr-gray-0);
-  --cr-color-bg-sidebar-hover: var(--cr-sand-100);
-  --cr-color-bg-sidebar-selected: var(--cr-sand-200);
-  --cr-color-border-sidebar: var(--cr-sand-300);
-  --cr-color-border-sidebar-divider: var(--cr-sand-100);
-  --cr-color-text-sidebar: var(--cr-sand-900);
-  --cr-color-text-sidebar-strong: var(--cr-sand-950);
-  --cr-color-text-sidebar-muted: var(--cr-sand-700);
-  --cr-color-text-sidebar-secondary: var(--cr-sand-600);
-  --cr-color-dot-unread-sidebar: var(--cr-sand-900);
-  --cr-color-brand-tile: var(--cr-sand-900);
-  --cr-color-brand-tile-text: var(--cr-gray-0);
-  /* The sidebar is no longer dark: back to the regular focus ring. */
-  --cr-color-border-focus-on-dark: var(--cr-blue-600);
-  /* The white panel needs an edge against the sand around it. */
-  --cr-shadow-panel: 0 0 0 1px var(--cr-sand-300);
-  color-scheme: light;
+  --cr-color-bg-app: #0f0f10;
+  --cr-color-bg-surface: #17171a;
+  --cr-color-bg-surface-secondary: #1c1c1f;
+  --cr-color-bg-surface-tertiary: #202023;
+  --cr-color-bg-fill: #26262a;
+  --cr-color-bg-fill-hover: #1f1f23;
+  --cr-color-bg-fill-active: #303035;
+  --cr-color-bg-fill-selected: #242428;
+  --cr-color-bg-fill-brand: #ececec;
+  --cr-color-bg-fill-brand-hover: #d6d6d6;
+  --cr-color-bg-fill-brand-active: #ffffff;
+  --cr-color-bg-skeleton: #1f1f23;
+  --cr-color-bg-info: rgba(77, 148, 255, 0.16);
+  --cr-color-bg-success: rgba(76, 195, 138, 0.16);
+  --cr-color-bg-caution: rgba(240, 179, 90, 0.16);
+  --cr-color-bg-critical: rgba(255, 122, 122, 0.16);
+  --cr-color-bg-mention: rgba(242, 64, 140, 0.2);
+
+  --cr-color-text: #ececec;
+  --cr-color-text-secondary: #a1a1a6;
+  --cr-color-text-tertiary: #8b8b91;
+  --cr-color-text-emphasis: #d6d6da;
+  --cr-color-text-on-fill: #111111;
+  --cr-color-text-link: #6aa5ff;
+  --cr-color-text-info: #6aa5ff;
+  --cr-color-text-success: #4cc38a;
+  --cr-color-text-caution: #f0b35a;
+  --cr-color-text-critical: #ff7a7a;
+  --cr-color-text-mention: #ff8ab8;
+
+  --cr-color-border: #2e2e33;
+  --cr-color-border-subtle: #27272b;
+  --cr-color-border-faint: #222226;
+  --cr-color-border-control: #333338;
+  --cr-color-border-elevated: #333338;
+  --cr-color-border-focus: #4d94ff;
+
+  --cr-color-dot-unread: #ececec;
+  --cr-color-spinner: #8b8b91;
+  --cr-color-spinner-info: #6aa5ff;
+  --cr-color-switch-on: #3a82f7;
+
+  --cr-color-bg-sidebar: #0f0f10;
+  --cr-color-bg-sidebar-raised: #17171a;
+  --cr-color-bg-sidebar-hover: #1c1c1f;
+  --cr-color-bg-sidebar-selected: #242428;
+  --cr-color-border-sidebar: #2e2e33;
+  --cr-color-border-sidebar-divider: #1f1f23;
+  --cr-color-text-sidebar: #d6d6da;
+  --cr-color-text-sidebar-strong: #f5f5f5;
+  --cr-color-text-sidebar-muted: #b4b4b9;
+  --cr-color-text-sidebar-secondary: #8b8b91;
+  --cr-color-dot-unread-sidebar: #ececec;
+  --cr-color-brand-tile: #ececec;
+  --cr-color-brand-tile-text: #111111;
+
+  --cr-shadow-panel: 0 0 0 1px #26262a;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --cr-black-alpha-05: rgba(0, 0, 0, 0.35);
+    --cr-black-alpha-06: rgba(0, 0, 0, 0.4);
+
+    --cr-color-bg-app: #0f0f10;
+    --cr-color-bg-surface: #17171a;
+    --cr-color-bg-surface-secondary: #1c1c1f;
+    --cr-color-bg-surface-tertiary: #202023;
+    --cr-color-bg-fill: #26262a;
+    --cr-color-bg-fill-hover: #1f1f23;
+    --cr-color-bg-fill-active: #303035;
+    --cr-color-bg-fill-selected: #242428;
+    --cr-color-bg-fill-brand: #ececec;
+    --cr-color-bg-fill-brand-hover: #d6d6d6;
+    --cr-color-bg-fill-brand-active: #ffffff;
+    --cr-color-bg-skeleton: #1f1f23;
+    --cr-color-bg-info: rgba(77, 148, 255, 0.16);
+    --cr-color-bg-success: rgba(76, 195, 138, 0.16);
+    --cr-color-bg-caution: rgba(240, 179, 90, 0.16);
+    --cr-color-bg-critical: rgba(255, 122, 122, 0.16);
+    --cr-color-bg-mention: rgba(242, 64, 140, 0.2);
+
+    --cr-color-text: #ececec;
+    --cr-color-text-secondary: #a1a1a6;
+    --cr-color-text-tertiary: #8b8b91;
+    --cr-color-text-emphasis: #d6d6da;
+    --cr-color-text-on-fill: #111111;
+    --cr-color-text-link: #6aa5ff;
+    --cr-color-text-info: #6aa5ff;
+    --cr-color-text-success: #4cc38a;
+    --cr-color-text-caution: #f0b35a;
+    --cr-color-text-critical: #ff7a7a;
+    --cr-color-text-mention: #ff8ab8;
+
+    --cr-color-border: #2e2e33;
+    --cr-color-border-subtle: #27272b;
+    --cr-color-border-faint: #222226;
+    --cr-color-border-control: #333338;
+    --cr-color-border-elevated: #333338;
+    --cr-color-border-focus: #4d94ff;
+
+    --cr-color-dot-unread: #ececec;
+    --cr-color-spinner: #8b8b91;
+    --cr-color-spinner-info: #6aa5ff;
+    --cr-color-switch-on: #3a82f7;
+
+    --cr-color-bg-sidebar: #0f0f10;
+    --cr-color-bg-sidebar-raised: #17171a;
+    --cr-color-bg-sidebar-hover: #1c1c1f;
+    --cr-color-bg-sidebar-selected: #242428;
+    --cr-color-border-sidebar: #2e2e33;
+    --cr-color-border-sidebar-divider: #1f1f23;
+    --cr-color-text-sidebar: #d6d6da;
+    --cr-color-text-sidebar-strong: #f5f5f5;
+    --cr-color-text-sidebar-muted: #b4b4b9;
+    --cr-color-text-sidebar-secondary: #8b8b91;
+    --cr-color-dot-unread-sidebar: #ececec;
+    --cr-color-brand-tile: #ececec;
+    --cr-color-brand-tile-text: #111111;
+
+    --cr-shadow-panel: 0 0 0 1px #26262a;
+    color-scheme: dark;
+  }
 }

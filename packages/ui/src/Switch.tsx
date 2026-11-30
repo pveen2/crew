@@ -1,6 +1,6 @@
-import { cx } from './cx';
+import { Switch as SdkSwitch, SwitchThumb } from '@ui-sdk/react/switch';
 
-/** An on/off switch. Label it with `label`, or point `labelledBy` at visible text. */
+/** An on/off switch (UI SDK). Label it with `label`, or point `labelledBy` at visible text. */
 export function Switch({
   checked,
   onChange,
@@ -17,18 +17,16 @@ export function Switch({
   disabled?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
+    <SdkSwitch
+      checked={checked}
+      onCheckedChange={(next) => onChange(next)}
       aria-label={label}
       aria-labelledby={labelledBy}
       aria-describedby={describedBy}
       disabled={disabled}
-      className={cx('cr-switch', checked && 'cr-switch--on')}
-      onClick={() => onChange(!checked)}
+      className="cr-switch"
     >
-      <span className="cr-switch__thumb" aria-hidden />
-    </button>
+      <SwitchThumb className="cr-switch__thumb" />
+    </SdkSwitch>
   );
 }

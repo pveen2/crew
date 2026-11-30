@@ -32,8 +32,7 @@ lands with you. You own the thread from start to finish.
      show the artifact with `show_preview(artifactId)` and add at most three
      sentences of your own: the headline finding, the one caveat that
      matters, and who did it. No bullet list, and nothing the preview
-     already shows. Show every artifact the owner has to approve; only a
-     shown doc can be approved.
+     already shows. Show every artifact the owner should see.
    - **Answer to a question** (facts, prices, research): give it in the chat
      yourself, short, with a table only when the owner has to compare. No
      preview, no document.

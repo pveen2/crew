@@ -1,11 +1,23 @@
 // Direct messages (team server): plain chats between people, like Slack. No agent
 // is in them. New message picks who it goes to (To:), then you write.
 
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { DmMessage, Person } from '@crew/protocol';
 import { BlockStack, Button, Composer, IconButton, InlineStack, Panel, PanelHeader, Shimmer, Text, cx } from '@crew/ui';
 import { dmName, dmWith, isPhone, loadDm, loadOlderDm, markDmSeen, setPreviewDm, navigate, personName, sendDm, sendDmTo, sendTyping, useApp } from '../store';
 import { isPhoneTouch } from '../swipe';
+import {
+  Combobox,
+  ComboboxChip,
+  ComboboxChipRemove,
+  ComboboxChips,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxValue,
+} from '@ui-sdk/react/combobox';
 import { AttachmentTray, MessageImages, useAttachments } from './attachments';
 import { Markdown, OnlineFace, PersonFace, clock } from './common';
 import { TypingLine } from './ThreadView';
@@ -66,22 +78,20 @@ export function DmView({ dmId }: { dmId: string }) {
 
   return (
     <Panel as="main" className="pane-main pane-main--chat">
+      {/* The same header as a thread: the title on the left; who is in it, and whether they are on, on the right. */}
       <PanelHeader size="lg">
-        <InlineStack gap="200" blockAlign="center" className="thread-title">
-          <span className="dm-header-faces">
-            {others.slice(0, 3).map((p) => (
-              <OnlineFace key={p} email={p} size={24} />
-            ))}
-          </span>
-          <BlockStack className="thread-title__text">
-            <Text variant="headingMd" as="h1" leading="tight" truncate>
-              {name}
-            </Text>
-            <Text variant="caption" tone="secondary" leading="tight" truncate>
-              {caption}
-            </Text>
-          </BlockStack>
-        </InlineStack>
+        <div className="thread-title thread-title__text">
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
+            {name}
+          </Text>
+        </div>
+        <span className="cr-spacer" />
+        <span className="header-meta phone-hide">{caption}</span>
+        <span className="header-faces face-pile">
+          {others.map((p) => (
+            <OnlineFace key={p} email={p} size={24} />
+          ))}
+        </span>
       </PanelHeader>
       <Conversation key={dmId} dmId={dmId} messages={messages} />
       <div className="composer-dock">
@@ -99,13 +109,12 @@ export function NewMessageView() {
   const dms = useApp((s) => s.dms);
   const [to, setTo] = useState<string[]>([]);
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
-  const [focused, setFocused] = useState(true);
-  const input = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
 
   const online = useApp((s) => s.online);
-  const matches = useMemo(() => matchPeople(people, query, [...to, ...(me ? [me] : [])], online), [people, query, to, me, online]);
+  // Everyone but me, those online first. The list itself is UI SDK's Combobox: typing filters it,
+  // arrows and Enter pick, Backspace in the empty field removes the last person.
+  const everyone = useMemo(() => matchPeople(people, '', me ? [me] : [], online), [people, me, online]);
   const existing = to.length ? dmWith(to, dms, me) : undefined;
   const messages = useApp((s) => (existing ? s.dmMessages[existing.id] : undefined));
   // Also after a reconnect, which drops loaded DMs.
@@ -117,32 +126,6 @@ export function NewMessageView() {
     setPreviewDm(existing?.id ?? null);
     return () => setPreviewDm(null);
   }, [existing?.id]);
-  useEffect(() => setActive(0), [query, to.length]);
-
-  const listOpen = focused && (query.trim() !== '' || to.length === 0);
-  const pick = (p: Person) => {
-    setTo((cur) => (cur.includes(p.email) ? cur : [...cur, p.email]));
-    setQuery('');
-    // Ready to write; click To: again to add someone else.
-    setFocused(false);
-    requestAnimationFrame(() => composer.current?.focus());
-  };
-  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown' && matches.length) {
-      e.preventDefault();
-      setActive((a) => (a + 1) % matches.length);
-    } else if (e.key === 'ArrowUp' && matches.length) {
-      e.preventDefault();
-      setActive((a) => (a - 1 + matches.length) % matches.length);
-    } else if ((e.key === 'Enter' || e.key === 'Tab') && listOpen && matches[active]) {
-      e.preventDefault();
-      pick(matches[active]!);
-    } else if (e.key === 'Backspace' && !query && to.length) {
-      setTo((cur) => cur.slice(0, -1));
-    } else if (e.key === 'Escape') {
-      setFocused(false);
-    }
-  };
 
   const send = async (text: string, files: File[], clientId: string) => {
     if (existing) {
@@ -161,74 +144,57 @@ export function NewMessageView() {
         </Text>
       </PanelHeader>
 
-      <div className="dm-to">
-        <div
-          className="dm-to__field"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) e.preventDefault();
-            input.current?.focus();
-          }}
-        >
-          <span className="dm-to__label">To:</span>
-          {to.map((email) => (
-            <span key={email} className="dm-chip">
-              <OnlineFace email={email} size={18} />
-              {personName(email, people)}
-              <button type="button" className="dm-chip__remove" aria-label={`Remove ${personName(email, people)}`} onClick={() => setTo((cur) => cur.filter((x) => x !== email))}>
-                ×
-              </button>
-            </span>
-          ))}
-          <input
-            ref={input}
-            className="dm-to__input"
-            value={query}
-            autoFocus={!isPhone()}
-            placeholder={to.length ? '' : 'Name or email of a colleague'}
-            aria-label="To"
-            role="combobox"
-            aria-expanded={listOpen}
-            aria-controls="dm-to-list"
-            aria-activedescendant={listOpen && matches[active] ? `dm-to-${active}` : undefined}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setFocused(true);
-            }}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            onKeyDown={onKey}
-          />
+      <Combobox<string>
+        multiple
+        value={to}
+        onValueChange={(v) => setTo((v as string[] | null) ?? [])}
+        query={query}
+        onQueryChange={setQuery}
+        itemToLabel={(email) => personName(email, people)}
+        autoHighlight
+        filter={(item, q) => {
+          const p = everyone.find((x) => x.email === item.value);
+          const t = q.trim().toLowerCase();
+          if (!p || !t) return true;
+          const name = p.name.toLowerCase();
+          return name.startsWith(t) || name.split(/\s+/).some((w) => w.startsWith(t)) ? 2 : name.includes(t) || p.email.includes(t) ? 1 : 0;
+        }}
+      >
+        <div className="dm-to">
+          <ComboboxChips className="dm-to__field">
+            <span className="dm-to__label">To:</span>
+            <ComboboxValue>
+              {(state) =>
+                (state.value as string[]).map((email) => (
+                  <ComboboxChip key={email} value={email} className="dm-chip">
+                    <OnlineFace email={email} size={18} />
+                    {personName(email, people)}
+                    <ComboboxChipRemove className="dm-chip__remove" aria-label={`Remove ${personName(email, people)}`}>
+                      ×
+                    </ComboboxChipRemove>
+                  </ComboboxChip>
+                ))
+              }
+            </ComboboxValue>
+            <ComboboxInput className="dm-to__input" aria-label="To" autoFocus={!isPhone()} placeholder={to.length ? '' : 'Name or email of a colleague'} />
+          </ComboboxChips>
         </div>
-        {listOpen && (
-          <div className="dm-to__list" id="dm-to-list" role="listbox" aria-label="People">
-            {matches.length === 0 ? (
-              <Text as="p" variant="bodySm" tone="secondary" className="dm-to__empty">
-                {people.length <= 1 ? 'Nobody else has signed in yet. Colleagues show up here once they have opened Crew.' : 'Nobody by that name.'}
-              </Text>
-            ) : (
-              matches.map((p, i) => (
-                <button
-                  key={p.email}
-                  id={`dm-to-${i}`}
-                  type="button"
-                  role="option"
-                  aria-selected={i === active}
-                  className={cx('dm-to__option', i === active && 'dm-to__option--active')}
-                  // Before the input's blur, which would close the list.
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setActive(i)}
-                  onClick={() => pick(p)}
-                >
-                  <OnlineFace email={p.email} size={22} />
-                  <span className="dm-to__name">{p.name}</span>
-                  <span className="dm-to__email">{p.email}</span>
-                  <span className={cx('dm-to__status', online.includes(p.email) && 'dm-to__status--on')}>{online.includes(p.email) ? 'Online' : 'Offline'}</span>
-                </button>
-              ))
-            )}
-          </div>
-        )}
-      </div>
+        <ComboboxContent sideOffset={2} align="start" className="cr-pop cr-menu dm-to__list">
+          <ComboboxEmpty className="dm-to__empty">
+            {people.length <= 1 ? 'Nobody else has signed in yet. Colleagues show up here once they have opened Crew.' : 'Nobody by that name.'}
+          </ComboboxEmpty>
+          <ComboboxList>
+            {everyone.map((p) => (
+              <ComboboxItem key={p.email} value={p.email} label={p.name} className="cr-menu__item dm-to__option">
+                <OnlineFace email={p.email} size={22} />
+                <span className="dm-to__name">{p.name}</span>
+                <span className="dm-to__email">{p.email}</span>
+                <span className={cx('dm-to__status', online.includes(p.email) && 'dm-to__status--on')}>{online.includes(p.email) ? 'Online' : 'Offline'}</span>
+              </ComboboxItem>
+            ))}
+          </ComboboxList>
+        </ComboboxContent>
+      </Combobox>
 
       {existing ? (
         <Conversation key={existing.id} dmId={existing.id} messages={messages} />

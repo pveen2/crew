@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Face, FaceStack, IconButton, type FaceSize, type IconName } from '@crew/ui';
+import { ActionMenu, Face, FaceStack, IconButton, type FaceSize, type IconName } from '@crew/ui';
 import type { Usage } from '@crew/protocol';
-import { personName, setScope, useApp, type Scope } from '../store';
+import { personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -392,22 +392,26 @@ export function usePersonName(email: string | null | undefined): string {
   return useApp((s) => (email ? personName(email, s.people) : ''));
 }
 
-/** Mine / All, for Threads and the Inbox. Only on a team server (someone is signed in). */
-export function ScopeToggle({ tone = 'light' }: { tone?: 'light' | 'dark' }) {
-  const me = useApp((s) => s.me);
-  const scope = useApp((s) => s.scope);
-  if (!me) return null;
-  const option = (value: Scope, label: string) => (
-    <button type="button" role="radio" aria-checked={scope === value} className="scope-toggle__option" onClick={() => setScope(value)}>
-      {label}
-    </button>
-  );
-  return (
-    <span className={`scope-toggle scope-toggle--${tone}`} role="radiogroup" aria-label="Whose threads">
-      {option('mine', 'Mine')}
-      {option('all', 'All')}
-    </span>
-  );
+
+/**
+ * An update that is waiting, or null. "Update Crew": new commits on main, or a new release of
+ * the installed app. "Update team": new commits for a team from GitHub. Checked every ten
+ * minutes, and again when Settings finds one.
+ */
+export function useUpdateWaiting(check: (() => Promise<UpdateInfo | null>) | undefined): UpdateInfo | null {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  useEffect(() => {
+    if (!check) return;
+    const run = () => void check().then(setInfo, () => {});
+    run();
+    const timer = setInterval(run, 10 * 60_000);
+    window.addEventListener(UPDATE_FOUND_EVENT, run);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(UPDATE_FOUND_EVENT, run);
+    };
+  }, [check]);
+  return info;
 }
 
 /** "@Juliette" in a message, marked, for colleagues the conductor knows. */
@@ -424,87 +428,12 @@ export function markMentions(text: string, names: string[]): string {
 export interface MenuItem {
   label: string;
   onSelect: () => void;
+  shortcut?: string;
+  destructive?: boolean;
+  separated?: boolean;
 }
 
-/**
- * A ··· button with a small menu, for actions that don't need to be on screen all the time.
- * Closes on a click outside, Escape or a choice; arrow keys move between items. The menu is
- * placed on the screen itself (fixed), so a scroll box around the button never cuts it off;
- * near the bottom of the window it opens upwards.
- */
+/** A ··· button with a small menu (UI SDK), for actions that don't need to be on screen all the time. */
 export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<CSSProperties>({});
-  const ref = useRef<HTMLDivElement>(null);
-  const toggle = () => {
-    const r = ref.current?.getBoundingClientRect();
-    if (r) {
-      const right = window.innerWidth - r.right;
-      // The side with room; a long list scrolls within what is left on that side.
-      const up = r.bottom > window.innerHeight - 160 && r.top > window.innerHeight - r.bottom;
-      setPlace(
-        up
-          ? { right, bottom: window.innerHeight - r.top + 4, maxHeight: r.top - 12 }
-          : { right, top: r.bottom + 4, maxHeight: window.innerHeight - r.bottom - 12 },
-      );
-    }
-    setOpen(!open);
-  };
-  useEffect(() => {
-    if (!open) return;
-    const root = ref.current;
-    const entries = () => [...(root?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    entries()[0]?.focus();
-    const down = (e: MouseEvent) => {
-      if (!root?.contains(e.target as Node)) setOpen(false);
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpen(false);
-        root?.querySelector<HTMLButtonElement>('.more-menu__button')?.focus();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && root?.contains(document.activeElement)) {
-        e.preventDefault();
-        const list = entries();
-        const at = list.indexOf(document.activeElement as HTMLButtonElement);
-        list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
-      }
-    };
-    // Tabbing out of the menu closes it.
-    const focus = (e: FocusEvent) => {
-      if (!root?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', down);
-    document.addEventListener('keydown', key);
-    document.addEventListener('focusin', focus);
-    return () => {
-      document.removeEventListener('mousedown', down);
-      document.removeEventListener('keydown', key);
-      document.removeEventListener('focusin', focus);
-    };
-  }, [open]);
-  if (!items.length) return null;
-  return (
-    <div className="more-menu" ref={ref}>
-      <IconButton icon={icon} label={label} className="more-menu__button" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={toggle} />
-      {open ? (
-        <div className="more-menu__list" role="menu" aria-label={label} style={place}>
-          {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              className="more-menu__item cr-focusable"
-              onClick={() => {
-                setOpen(false);
-                item.onSelect();
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
+  return <ActionMenu label={label} items={items} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
 }

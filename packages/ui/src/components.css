@@ -525,23 +525,6 @@
 .cr-face--web-researcher {
   --cr-face-color: var(--cr-face-web-researcher);
 }
-/* Hover label for a face: fixed to the viewport so no container clips it. */
-.cr-tip {
-  position: fixed;
-  z-index: 1000;
-  transform: translate(-50%, var(--cr-space-150));
-  padding: var(--cr-space-100) var(--cr-space-200);
-  border-radius: var(--cr-radius-200);
-  background: var(--cr-color-bg-fill-brand);
-  color: var(--cr-color-text-on-fill);
-  font-size: var(--cr-font-size-300);
-  font-weight: var(--cr-font-weight-medium);
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: var(--cr-shadow-card-elevated);
-}
-
 .cr-face-stack {
   display: inline-flex;
   flex: 0 0 auto;
@@ -760,13 +743,33 @@
 
 /* ------------------------------------------------------------------ segmented control */
 
+/* UI SDK SegmentedControl: the white pill slides to the choice. */
 .cr-segmented {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   flex: 0 0 auto;
   gap: var(--cr-space-050);
   padding: var(--cr-space-050);
   border-radius: var(--cr-radius-300);
-  box-shadow: var(--cr-shadow-border-control);
+  background: var(--cr-color-bg-fill);
+}
+.cr-segmented__indicator {
+  position: absolute;
+  z-index: -1;
+  top: var(--segmented-control-indicator-top);
+  left: var(--segmented-control-indicator-left);
+  width: var(--segmented-control-indicator-width);
+  height: var(--segmented-control-indicator-height);
+  border-radius: var(--cr-radius-200);
+  background: var(--cr-color-bg-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.1);
+  transition-property: top, left, width, height;
+  transition-duration: var(--cr-duration-medium);
+  transition-timing-function: var(--cr-easing);
+}
+.cr-segmented__indicator:not([data-visible]) {
+  visibility: hidden;
 }
 .cr-segmented__item {
   height: var(--cr-height-control-xs);
@@ -775,20 +778,25 @@
   border-radius: var(--cr-radius-200);
   background: transparent;
   color: var(--cr-color-text-secondary);
+  font: inherit;
   font-size: var(--cr-font-size-313);
   cursor: default;
 }
-.cr-segmented__item:hover {
+.cr-segmented__item:hover,
+.cr-segmented__item[data-checked] {
   color: var(--cr-color-text);
 }
-.cr-segmented__item[aria-pressed='true'] {
-  background: var(--cr-color-bg-fill);
-  color: var(--cr-color-text);
+.cr-segmented__item[data-checked] {
   font-weight: var(--cr-font-weight-medium);
 }
 .cr-segmented__item:focus-visible {
   outline: none;
   box-shadow: var(--cr-focus-ring);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cr-segmented__indicator {
+    transition: none;
+  }
 }
 
 /* ------------------------------------------------------------------ text field */
@@ -889,35 +897,15 @@
   gap: var(--cr-space-150);
 }
 
-/* The @ menu: agents to mention, above the composer. */
+/* The @ menu (UI SDK Trigger Menu): agents to mention, at the caret. A .cr-pop .cr-menu. */
 .cr-mention-menu {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(100% + var(--cr-space-100));
-  z-index: 20;
+  width: min(360px, calc(100vw - 32px));
   max-height: 280px;
-  overflow-y: auto;
-  padding: var(--cr-space-100);
-  border-radius: var(--cr-radius-500);
-  background: var(--cr-color-bg-surface);
-  box-shadow: var(--cr-shadow-card-elevated);
 }
-/* The tall composer sits at the top of New thread: open downwards, not off the page. */
-.cr-mention-menu--below {
-  top: calc(100% + var(--cr-space-100));
-  bottom: auto;
-}
-.cr-mention-menu__item {
-  display: flex;
-  align-items: center;
-  gap: var(--cr-space-200);
-  padding: var(--cr-space-150) var(--cr-space-200);
-  border-radius: var(--cr-radius-300);
-  cursor: default;
-}
-.cr-mention-menu__item--active {
-  background: var(--cr-color-bg-fill-selected);
+.cr-mention-menu__item.cr-menu__item {
+  height: auto;
+  min-height: 30px;
+  padding-block: var(--cr-space-150);
 }
 .cr-mention-menu__text {
   display: flex;
@@ -955,16 +943,21 @@
   background: var(--cr-color-bg-fill-hover);
   color: var(--cr-color-text);
 }
-.cr-chip-select:focus-within {
-  box-shadow: var(--cr-focus-ring);
-}
-.cr-chip-select select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
+.cr-chip-select {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--cr-font-size-313);
   cursor: default;
   -webkit-app-region: no-drag;
+}
+.cr-chip-select[data-open] {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.cr-chip-select:focus-visible {
+  outline: none;
+  box-shadow: var(--cr-focus-ring);
 }
 .cr-chip-select--disabled {
   opacity: var(--cr-opacity-disabled);
@@ -1192,11 +1185,25 @@
 .cr-disclosure__chevron {
   transition: transform var(--cr-duration-fast) var(--cr-easing);
 }
-.cr-disclosure__trigger[aria-expanded='true'] .cr-disclosure__chevron {
+.cr-disclosure__trigger[data-open] .cr-disclosure__chevron {
   transform: rotate(90deg);
 }
+/* Slides open and closed (UI SDK measures the height). */
+.cr-disclosure__panel {
+  overflow: hidden;
+  height: var(--collapsible-panel-height);
+  transition: height var(--cr-duration-medium) var(--cr-easing);
+}
+.cr-disclosure__panel:is([data-starting-style], [data-ending-style]) {
+  height: 0;
+}
 .cr-disclosure__content {
-  margin-top: var(--cr-space-200);
+  padding-top: var(--cr-space-200);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cr-disclosure__panel {
+    transition: none;
+  }
 }
 
 /* ------------------------------------------------------------------ switch */
@@ -1213,8 +1220,8 @@
   cursor: default;
   transition: background-color 0.15s ease;
 }
-.cr-switch--on {
-  background: var(--cr-color-bg-fill-brand);
+.cr-switch[data-checked] {
+  background: var(--cr-color-switch-on);
 }
 .cr-switch__thumb {
   position: absolute;
@@ -1227,19 +1234,168 @@
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
   transition: transform 0.15s ease;
 }
-.cr-switch--on .cr-switch__thumb {
+.cr-switch__thumb[data-checked] {
   transform: translateX(14px);
 }
 .cr-switch:focus-visible {
   outline: none;
   box-shadow: var(--cr-focus-ring);
 }
-.cr-switch:disabled {
+.cr-switch[data-disabled] {
   opacity: 0.5;
 }
 @media (prefers-reduced-motion: reduce) {
   .cr-switch,
   .cr-switch__thumb {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ overlays (UI SDK, overlays.tsx) */
+
+/* Tooltip: dark, small, quick. A shortcut sits after the text in a lighter tone. */
+.cr-tooltip {
+  z-index: 1000;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  margin: 0;
+  padding: var(--cr-space-100) var(--cr-space-200);
+  border: 0;
+  border-radius: var(--cr-radius-200);
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+  font-size: var(--cr-font-size-288);
+  font-weight: var(--cr-font-weight-medium);
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.cr-tooltip:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+.cr-tooltip__shortcut {
+  color: color-mix(in srgb, var(--cr-color-text-on-fill) 55%, transparent);
+  font-weight: var(--cr-font-weight-regular, 400);
+}
+
+/* A popup surface: menus and select lists. */
+.cr-pop {
+  z-index: 900;
+  min-width: 180px;
+  max-height: min(360px, var(--available-height, 60vh));
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--cr-space-100);
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface);
+  color: var(--cr-color-text);
+  box-shadow:
+    0 0 0 1px var(--cr-color-border-elevated),
+    0 8px 28px rgb(0 0 0 / 0.12);
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity var(--cr-duration-fast) var(--cr-easing),
+    scale var(--cr-duration-fast) var(--cr-easing);
+}
+.cr-pop:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.97;
+}
+.cr-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  height: 30px;
+  padding: 0 var(--cr-space-250);
+  border-radius: var(--cr-radius-250);
+  font-size: var(--cr-font-size-325, 13px);
+  outline: none;
+  cursor: default;
+}
+.cr-menu__item[data-highlighted] {
+  background: var(--cr-color-bg-fill-selected);
+}
+.cr-menu__item[data-disabled] {
+  opacity: 0.45;
+}
+.cr-menu__item--destructive {
+  color: var(--cr-color-text-critical, #c4320a);
+}
+.cr-menu__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cr-menu__item [data-slot='menu-item-shortcut'],
+.cr-menu__item kbd {
+  color: var(--cr-color-text-tertiary);
+  font: inherit;
+  font-size: var(--cr-font-size-288);
+}
+.cr-menu__check {
+  display: inline-flex;
+  color: var(--cr-color-text-secondary);
+}
+.cr-menu__separator {
+  height: 1px;
+  margin: var(--cr-space-100) calc(-1 * var(--cr-space-100));
+  background: var(--cr-color-border-subtle);
+}
+
+/* Modal: centred, the page behind dims. */
+.cr-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.24);
+  transition: opacity var(--cr-duration-medium) var(--cr-easing);
+}
+.cr-modal-backdrop:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+.cr-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: min(460px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--cr-space-600);
+  border: 0;
+  border-radius: 14px;
+  background: var(--cr-color-bg-surface);
+  color: var(--cr-color-text);
+  box-shadow:
+    0 0 0 1px var(--cr-color-border-elevated),
+    0 24px 64px rgb(0 0 0 / 0.18);
+  transition:
+    opacity var(--cr-duration-medium) var(--cr-easing),
+    scale var(--cr-duration-medium) var(--cr-easing);
+}
+.cr-modal:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.97;
+}
+.cr-modal__title {
+  margin: 0 0 var(--cr-space-400);
+  font-size: var(--cr-font-size-375, 15px);
+  font-weight: var(--cr-font-weight-semibold);
+}
+.cr-modal__description {
+  margin: calc(-1 * var(--cr-space-200)) 0 var(--cr-space-400);
+  color: var(--cr-color-text-secondary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cr-tooltip,
+  .cr-pop,
+  .cr-modal,
+  .cr-modal-backdrop {
     transition: none;
   }
 }

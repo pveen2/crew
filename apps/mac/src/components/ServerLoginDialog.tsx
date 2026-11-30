@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Banner, BlockStack, Button, InlineStack, Spinner, Text, TextField } from '@crew/ui';
+import { useEffect, useState } from 'react';
+import { Banner, BlockStack, Button, InlineStack, Modal, Spinner, Text, TextField } from '@crew/ui';
 import { closeServerLogin, openExternal, sendLoginCode, useApp } from '../store';
 
 /**
@@ -10,14 +10,10 @@ import { closeServerLogin, openExternal, sendLoginCode, useApp } from '../store'
 export function ServerLoginDialog() {
   const login = useApp((s) => s.serverLogin);
   const error = useApp((s) => s.serverLoginError);
-  const ref = useRef<HTMLDialogElement>(null);
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
 
   useEffect(() => {
-    const d = ref.current;
-    if (login && d && !d.open) d.showModal();
-    if (!login && d?.open) d.close();
     if (!login) {
       setCode('');
       setSent(false);
@@ -32,7 +28,7 @@ export function ServerLoginDialog() {
     }
   }, [login?.done, login?.ok]);
 
-  if (!login) return <dialog ref={ref} className="server-login" />;
+  if (!login) return null;
 
   const status = login.done
     ? login.ok
@@ -47,9 +43,8 @@ export function ServerLoginDialog() {
           : 'Sign in on the page that opened in your browser. This closes when it is done.';
 
   return (
-    <dialog ref={ref} className="server-login" onCancel={(e) => (e.preventDefault(), closeServerLogin())}>
+    <Modal open onClose={closeServerLogin} title={`Sign in ${login.label} for the team`} className="server-login">
       <BlockStack gap="400">
-        <Text variant="headingMd">Sign in {login.label} for the team</Text>
         <InlineStack gap="200" blockAlign="center">
           {!login.done && <Spinner size={12} label="Waiting" />}
           <Text tone={login.done && !login.ok ? 'critical' : undefined}>{status}</Text>
@@ -92,6 +87,6 @@ export function ServerLoginDialog() {
           <Button onClick={closeServerLogin}>{login.done ? 'Close' : 'Cancel'}</Button>
         </InlineStack>
       </BlockStack>
-    </dialog>
+    </Modal>
   );
 }

@@ -1,20 +1,16 @@
 import { useEffect, useState } from 'react';
+import type { ConnectionStatus } from '@crew/protocol';
 import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
-import { personName, setShowSpend, setSidebarTheme, setTouchIcon, useApp, UPDATE_FOUND_EVENT, type SidebarTheme, type UpdateCheck } from '../store';
-import { PersonFace } from './common';
+import { personName, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
+import { PersonFace, useUpdateWaiting } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
-
-const SIDEBAR_THEMES: Array<{ value: SidebarTheme; label: string }> = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Sand' },
-];
 
 /** App preferences. Kept on this Mac. */
 export function SettingsView() {
   const showSpend = useApp((s) => s.showSpend);
-  const sidebarTheme = useApp((s) => s.sidebarTheme);
+  const theme = useApp((s) => s.theme);
   const touchIcon = useApp((s) => s.touchIcon);
 
   return (
@@ -25,7 +21,7 @@ export function SettingsView() {
           <BlockStack>
             <Text variant="headingLg">Settings</Text>
             <Text variant="bodyMd" tone="secondary">
-              How Crew looks on this Mac.
+              Your account, updates and what the agents are signed in to.
             </Text>
           </BlockStack>
 
@@ -35,19 +31,32 @@ export function SettingsView() {
 
           {window.crewHost?.updateCheckNow && <UpdatesCard />}
 
+          <TeamUpdateCard />
+
           <Card>
             <InlineStack gap="400" className="settings-row">
               <BlockStack className="settings-row__text">
-                <Text id="setting-sidebar" variant="bodyLg" weight="medium">
-                  Sidebar
+                <Text variant="bodyLg" weight="medium">
+                  Appearance
                 </Text>
                 <Text variant="bodySm" tone="secondary">
-                  Dark, or a light sand colour next to the white page.
+                  Light or dark. System follows your Mac.
                 </Text>
               </BlockStack>
-              <SegmentedControl label="Sidebar" items={SIDEBAR_THEMES} value={sidebarTheme} onValueChange={setSidebarTheme} />
+              <SegmentedControl<Theme>
+                label="Appearance"
+                value={theme}
+                onValueChange={setTheme}
+                items={[
+                  { value: 'system', label: 'System' },
+                  { value: 'light', label: 'Light' },
+                  { value: 'dark', label: 'Dark' },
+                ]}
+              />
             </InlineStack>
           </Card>
+
+          <ConnectionsCard />
 
           <Card>
             <InlineStack gap="400" className="settings-row">
@@ -56,7 +65,7 @@ export function SettingsView() {
                   Show spend
                 </Text>
                 <Text id="setting-spend-help" variant="bodySm" tone="secondary">
-                  What each thread and agent used, in the sidebar, the thread header and on specialist cards. Agents run on your
+                  What each thread and agent used: in the thread list, the thread header and on each agent's line. Agents run on your
                   subscriptions, so this is what the work would cost at API prices, not what you are billed.
                 </Text>
               </BlockStack>
@@ -188,6 +197,98 @@ function UpdatesCard() {
           </Button>
         )}
       </InlineStack>
+    </Card>
+  );
+}
+
+/** A team from GitHub: shown only while it has new commits to pull. */
+function TeamUpdateCard() {
+  const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
+  const update = useUpdateWaiting(window.crewHost?.teamCheck);
+  const [busy, setBusy] = useState(false);
+  if (!update) return null;
+  const apply = async () => {
+    if (update.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
+    setBusy(true);
+    const error = await window.crewHost!.teamApply!();
+    setBusy(false);
+    if (error) window.alert(`Could not update:\n${error}`);
+    // The sidebar's dot and this card check again.
+    else window.dispatchEvent(new Event(UPDATE_FOUND_EVENT));
+  };
+  return (
+    <Card>
+      <InlineStack gap="400" className="settings-row">
+        <BlockStack className="settings-row__text">
+          <Text variant="bodyLg" weight="medium">
+            Team update
+          </Text>
+          <Text variant="bodySm" tone="secondary" role="status">
+            {update.title.replace(/ Click to.*$/, '')}
+          </Text>
+        </BlockStack>
+        <Button size="slim" variant="primary" disabled={busy} onClick={() => void apply()}>
+          {busy ? <Spinner size={11} label="Updating" /> : `Update team · ${update.badge}`}
+        </Button>
+      </InlineStack>
+    </Card>
+  );
+}
+
+const STATUS_TEXT: Record<ConnectionStatus['status'], string> = {
+  connected: 'Connected',
+  signed_out: 'Not signed in',
+  missing: 'Not installed',
+  unknown: 'Could not check',
+};
+
+/** The engine CLIs and services the team uses, and whether each is signed in. */
+function ConnectionsCard() {
+  const connections = useApp((s) => s.connections);
+  const signingIn = useApp((s) => s.signingIn);
+  // Only what the team uses, plus anything that is connected anyway.
+  const shown = connections.filter((c) => c.usedBy.length > 0 || c.status === 'connected');
+  if (!shown.length) return null;
+  return (
+    <Card>
+      <div className="settings-head">
+        <Text variant="bodyLg" weight="medium">
+          Connections
+        </Text>
+        <Text variant="bodySm" tone="secondary">
+          What your agents are signed in to. An agent can't work while its connection isn't signed in.
+        </Text>
+      </div>
+      {shown.map((c) => {
+        const waiting = Boolean(signingIn[c.id]);
+        const ok = c.status === 'connected';
+        return (
+          <div key={c.id} className="connection-row">
+            <span className={`connection-row__dot connection-row__dot--${ok ? 'ok' : waiting ? 'waiting' : 'off'}`} aria-hidden="true" />
+            <div className="connection-row__text">
+              <Text as="span" variant="bodyMd" weight="medium">
+                {c.label}
+              </Text>
+              <Text as="span" variant="bodySm" tone="secondary" truncate>
+                {waiting
+                  ? 'Finish in Terminal. This updates when it is done.'
+                  : [c.detail, c.usedBy.length ? `Used by ${c.usedBy.join(', ')}` : 'Not used by the team right now'].filter(Boolean).join(' · ')}
+                {!ok && !waiting && c.onServer ? '. The server admin signs it in, once, for the whole team.' : ''}
+              </Text>
+            </div>
+            {!ok && c.canSignIn && !c.onServer ? (
+              <Button size="slim" disabled={waiting} onClick={() => void signInConnection(c.id)}>
+                {waiting ? <Spinner size={11} label="Waiting for sign-in" /> : c.status === 'missing' ? 'Install' : 'Sign in'}
+              </Button>
+            ) : (
+              <Text as="span" variant="bodySm" tone={ok ? 'secondary' : 'caution'} className="no-shrink">
+                {STATUS_TEXT[c.status]}
+                {c.onServer ? ' on the server' : ''}
+              </Text>
+            )}
+          </div>
+        );
+      })}
     </Card>
   );
 }
