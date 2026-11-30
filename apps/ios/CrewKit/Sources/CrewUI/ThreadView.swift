@@ -103,9 +103,15 @@ struct ThreadView: View {
             ForEach(options) { o in Text(o.label).tag(o.value) }
           }
         } label: {
-          RoleFaces(roles: thread.roles, size: 22)
+          // One face, the agent you're talking to. Flattened so the toolbar's
+          // glass doesn't make it see-through.
+          RoleFace(role: session.role, size: 28)
+            .compositingGroup()
         }
+        .accessibilityLabel("Talk to \(model.label(session.role))")
       }
+      // Its own button, not squeezed into the same capsule as "More".
+      ToolbarSpacer(.fixed, placement: .primaryAction)
     }
     ToolbarItem(placement: .primaryAction) {
       Menu("More", systemImage: "ellipsis") {
