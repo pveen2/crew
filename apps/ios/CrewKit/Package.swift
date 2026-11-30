@@ -21,6 +21,8 @@ let package = Package(
     .target(
       name: "CrewUI",
       dependencies: ["CrewKit"],
+      // Symlinks to packages/ui: the look HTML drafts get, same as in the Mac app.
+      resources: [.copy("Resources/tokens.css"), .copy("Resources/document.css")],
       swiftSettings: [.defaultIsolation(MainActor.self)]
     ),
     .testTarget(name: "CrewKitTests", dependencies: ["CrewKit"]),

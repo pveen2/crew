@@ -99,7 +99,7 @@ struct MainTabs: View {
     #if DEBUG
     // Development: CREW_OPEN=crew://thread/<id> opens a screen at launch (screenshots, UI checks).
     .task {
-      if let link = ProcessInfo.processInfo.environment["CREW_OPEN"].flatMap(URL.init(string:)) { open(link) }
+      if let link = model.devSetting("CREW_OPEN").flatMap(URL.init(string:)) { open(link) }
     }
     #endif
   }

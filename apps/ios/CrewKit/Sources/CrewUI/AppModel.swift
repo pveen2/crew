@@ -69,13 +69,20 @@ public final class AppModel {
   private var typingSentAt = Date.distantPast
   private var refreshTask: Task<Void, Never>?
 
+  #if DEBUG
+  /// A development setting: from the environment, or from launch arguments (`-CREW_SERVER <url>`),
+  /// which is all some simulator tools can pass.
+  func devSetting(_ name: String) -> String? {
+    ProcessInfo.processInfo.environment[name] ?? UserDefaults.standard.string(forKey: name)
+  }
+  #endif
+
   public init() {
     #if DEBUG
-    // Development: CREW_SERVER and CREW_TOKEN in the scheme (or SIMCTL_CHILD_*) sign
-    // in without the sign-in screen, e.g. to the demo conductor (pnpm ios:demo).
-    let env = ProcessInfo.processInfo.environment
-    if let server = env["CREW_SERVER"].flatMap(Endpoint.parse) {
-      let endpoint = Endpoint(url: server, appToken: env["CREW_TOKEN"] ?? "")
+    // Development: CREW_SERVER and CREW_TOKEN in the scheme (or SIMCTL_CHILD_*, or as
+    // launch arguments) sign in without the sign-in screen, e.g. to the demo conductor (pnpm ios:demo).
+    if let server = devSetting("CREW_SERVER").flatMap(Endpoint.parse) {
+      let endpoint = Endpoint(url: server, appToken: devSetting("CREW_TOKEN") ?? "")
       self.endpoint = endpoint
       client = makeClient(endpoint)
       phase = .connecting
@@ -550,6 +557,11 @@ public final class AppModel {
     if images.count > 60 { images.removeAll() }
     images[key] = image
     return image
+  }
+
+  /// A thread file's bytes (an image in an HTML draft), not cached.
+  func attachmentData(threadId: String, file: String) async -> Data? {
+    try? await client?.data("/api/attachments/\(threadId)/\(file)")
   }
 
   // MARK: - Names

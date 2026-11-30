@@ -110,6 +110,7 @@ function ev(d, body, { session: sessionId = d.thread.rootSessionId, turn = 'turn
   ev(d, { type: 'subagent_done', childSessionId: 't-ship-web-researcher', childTurnId: 'c4', role: 'web-researcher', status: 'done', result: 'PostNL €13.95, DHL €11.50, DPD €10.20 (drop-off), all 3–5 working days.', durationMs: 184_000 }, { ago: 54 });
   ev(d, { type: 'message', role: 'assistant', text: '**DPD is cheapest** at €10.20 if you drop the parcel off yourself.\n\n1. DPD: €10.20, 3–4 days, drop-off at a pickup point\n2. DHL: €11.50, 3–5 days, collected from you\n3. PostNL: €13.95, 4–5 days, tracked and insured up to €500\n\nI wrote it up as a short note for the team.' }, { ago: 51 });
   ev(d, { type: 'preview', previewId: 'p1', title: 'Shipping to Spain: carrier comparison', format: 'markdown', content: '# Shipping to Spain\n\nFor a 2 kg parcel from the Netherlands:\n\n| Carrier | Price | Days |\n|---|---|---|\n| DPD | €10.20 | 3–4 |\n| DHL | €11.50 | 3–5 |\n| PostNL | €13.95 | 4–5 |\n\n**Advice:** use DPD for standard orders and PostNL when the order is worth more than €200, for the insurance.' }, { ago: 51 });
+  ev(d, { type: 'preview', previewId: 'p2', title: 'Spain shipping: one-pager', format: 'html', content: '<!DOCTYPE html><html><head><title>Spain shipping</title></head><body><h1>Shipping to Spain</h1><p class="crew-lede">2 kg from the Netherlands, three carriers.</p><img src="attachments/parcel.svg" alt="The parcel"><div class="crew-stats"><div class="crew-stat"><b>€10.20</b><span>cheapest (DPD)</span></div><div class="crew-stat"><b>3–4</b><span>days</span></div></div><table><tr><th>Carrier</th><th>Price</th><th>Days</th></tr><tr><td>DPD</td><td>€10.20</td><td>3–4</td></tr><tr><td>DHL</td><td>€11.50</td><td>3–5</td></tr><tr><td>PostNL</td><td>€13.95</td><td>4–5</td></tr></table><div class="crew-note"><strong>Advice:</strong> DPD for standard orders, PostNL above €200 for the insurance.</div></body></html>' }, { ago: 50 });
 }
 
 // --- 4. Closed ---------------------------------------------------------------
@@ -275,6 +276,11 @@ const server = createServer(async (req, res) => {
     return send(res, 200, sendDm(id, (await body(req)).text));
   }
   if (a === 'docs' && id) return send(res, 404, { error: 'No such doc' });
+  // One thread file, for the image in the HTML draft.
+  if (a === 'attachments' && id === 't-ship' && action === 'parcel.svg') {
+    res.writeHead(200, { 'content-type': 'image/svg+xml' });
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300"><rect width="800" height="300" fill="#f1f1f1"/><text x="400" y="165" font-family="-apple-system" font-size="40" text-anchor="middle" fill="#555">2 kg parcel · NL to ES</text></svg>');
+  }
   return send(res, 404, { error: 'Not found' });
 });
 

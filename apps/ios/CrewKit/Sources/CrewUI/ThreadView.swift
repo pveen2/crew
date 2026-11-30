@@ -189,7 +189,7 @@ private struct EventView: View {
                  text: "\(approved ? "Approved" : stopped ? "Not decided, the work was stopped" : "Denied"): \(tool.replacingOccurrences(of: "mcp__crew__", with: ""))")
     case .preview(let previewId, let title, let format, let content, let artifactId):
       Button {
-        openDoc(DocRef(id: artifactId ?? previewId, title: title, format: format, content: artifactId == nil ? content : nil))
+        openDoc(DocRef(id: artifactId ?? previewId, threadId: threadId, title: title, format: format, content: artifactId == nil ? content : nil))
       } label: {
         HStack(spacing: 12) {
           Image(systemName: "doc.text").font(.title3).foregroundStyle(.secondary)
