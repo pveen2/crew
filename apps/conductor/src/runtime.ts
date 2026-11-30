@@ -391,7 +391,7 @@ export class Runtime {
     return item;
   }
 
-  /** The owner merges a Developer's pull request from the Inbox. The item leaves the Inbox and the thread says so. */
+  /** The owner merges a Developer's pull request from its thread. The item is resolved and the thread says so. */
   async mergePullRequest(id: string): Promise<InboxItem> {
     const item = this.store.inboxItem(id);
     if (!item) throw new Error('No such item');
@@ -431,9 +431,7 @@ export class Runtime {
       const waiting = this.waitingFor(t.id, t.rootSessionId);
       statusText = waiting.length
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
-        : this.store.latestDocStatusOfThread(t.id) === 'draft'
-          ? 'Draft to review'
-          : 'Done';
+        : 'Done';
     }
     return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id) };
   }
@@ -1854,7 +1852,7 @@ export class Runtime {
     // still says it is waiting.
     return session.depth === 0
       ? `Your question is on the owner's screen as a card. ${next}`
-      : `Your question is in the owner's Inbox. ${next}`;
+      : `Your question is waiting for the owner in the thread. ${next}`;
   }
 
   private showPreview(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {
@@ -1886,7 +1884,7 @@ export class Runtime {
     // Only the thread owner's previews go to the Inbox; specialists' drafts usually feed into it.
     // Drafts go to Docs, not the Inbox: the Inbox is only for what blocks an agent.
     this.refreshThread(session.threadId);
-    return `Shown to the owner in the preview panel as "${title}" (artifact ${artifactId}). The owner can approve it; list_docs shows which docs are approved.`;
+    return `Shown to the owner in the preview panel as "${title}" (artifact ${artifactId}). list_docs lists the docs in this thread.`;
   }
 
   private saveArtifact(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {

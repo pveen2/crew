@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { cx } from './cx';
+import { Tip } from './overlays';
 
 // Agent faces (crew-icons): a bold colour disc, a black ring and one mouth line.
 // No eyes. The mouth is the agent's identity, and it changes to show state.
@@ -115,26 +116,8 @@ export function Face({ role, label, size = 'lg', state = 'idle', decorative }: F
   const name = label ?? role;
   const reduced = useReducedMotion();
   const shown: FaceState = reduced && (state === 'working' || state === 'thinking') ? 'idle' : state;
-  // Hover shows the agent's name right away. Fixed position, so a scrolling list or the sidebar cannot clip it.
-  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
-  return (
-    <span
-      className={cx('cr-face', `cr-face--${key}`)}
-      onMouseEnter={
-        decorative
-          ? undefined
-          : (e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setTip({ x: r.left + r.width / 2, y: r.bottom });
-            }
-      }
-      onMouseLeave={decorative ? undefined : () => setTip(null)}
-    >
-      {tip ? (
-        <span className="cr-tip" role="tooltip" style={{ left: tip.x, top: tip.y }}>
-          {name}
-        </span>
-      ) : null}
+  const face = (
+    <span className={cx('cr-face', `cr-face--${key}`)}>
       <svg
         width={px}
         height={px}
@@ -152,6 +135,8 @@ export function Face({ role, label, size = 'lg', state = 'idle', decorative }: F
       </svg>
     </span>
   );
+  // Hover shows the agent's name.
+  return decorative ? face : <Tip content={name}>{face}</Tip>;
 }
 
 /** Overlapping faces with a ring in the parent's background colour (--cr-face-ring). */

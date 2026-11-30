@@ -8,7 +8,6 @@ import type {
   AttachmentUpload,
   BrandFont,
   DocResponse,
-  DocStatus,
   DocSummary,
   ConnectionStatus,
   CrewEvent,
@@ -122,21 +121,14 @@ export interface ThreadData {
 
 export type View =
   | { name: 'new'; role?: string }
-  | { name: 'threads' }
   | { name: 'done' }
-  | { name: 'inbox'; itemId?: string }
-  | { name: 'docs'; docId?: string }
-  | { name: 'agents' }
   | { name: 'team' }
   | { name: 'settings' }
   | { name: 'thread'; threadId: string; sessionId?: string }
   /** A direct message: a plain chat with colleagues. */
   | { name: 'dm'; dmId: string }
-  /** New message: pick who it goes to, then write. */
-  | { name: 'message' };
-
-/** To review: drafts not archived. One row per thread in each. */
-export type DocsFilter = 'review' | 'approved' | 'archived';
+  /** New message: pick who it goes to, then write. `to`: someone picked already (from search). */
+  | { name: 'message'; to?: string };
 
 export interface PreviewDoc {
   id: string;
@@ -144,7 +136,7 @@ export interface PreviewDoc {
   /** 'web' is a browser tab: `content` is its current URL. */
   format: 'markdown' | 'html' | 'concepts' | 'web';
   content: string;
-  /** The doc behind it (Docs tab), when there is one. */
+  /** The doc behind it, when there is one. */
   artifactId?: string;
   from: string;
   ts: number;
@@ -180,8 +172,6 @@ export interface AppState {
   me: string | null;
   /** Team server: everyone who has signed in. */
   people: Person[];
-  /** Threads and Inbox: only mine, or the whole team's. */
-  scope: Scope;
   /** Team server: my direct messages, by id. */
   dms: Record<string, Dm>;
   /** Messages of the DMs opened so far, oldest first. */
@@ -213,23 +203,16 @@ export interface AppState {
   navOpen: boolean;
   /** Show what threads and agents spent (Settings). On unless switched off; kept on this Mac. */
   showSpend: boolean;
-  /** Sidebar colours: the dark default or a light one (Settings). Kept on this Mac. */
-  sidebarTheme: SidebarTheme;
+  /** Light, dark, or the Mac's setting (Settings → Appearance). Kept on this device. */
+  theme: Theme;
   /** Which icon an iPhone gets when the web app is added to the home screen (Settings). Kept on this device. */
   touchIcon: TouchIcon;
   previewDevice: 'desktop' | 'phone';
   /** Width of the preview pane in px, set by dragging; null = the default split. Kept on this Mac. */
   previewWidth: number | null;
-  /** Width of the Inbox list in px, set by dragging; null = default. Kept on this Mac. */
-  inboxListWidth: number | null;
-  inboxFilter: 'all' | 'unread';
-  /** Docs the owner was shown (Docs tab), by id. Null until loaded. */
+  /** Docs the owner was shown, by id. Null until loaded. */
   docs: Record<string, DocSummary> | null;
-  /** All: what is not archived. Archived: only the archive. */
-  docsFilter: DocsFilter;
-  /** Docs the owner has opened, and when this Mac started counting (older docs count as seen). */
-  docsSeen: { since: number; ids: Record<string, true> };
-  /** Inbox items the owner has looked at. Kept on this Mac only; the conductor has no read state. */
+  /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
   loadErrors: Record<string, string>;
@@ -247,9 +230,9 @@ function viewFromHash(): View {
   if (name === 'thread' && a) return { name: 'thread', threadId: a, sessionId: b || undefined };
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
-  if (name === 'inbox') return { name, itemId: a || undefined };
-  if (name === 'docs') return { name, docId: a || undefined };
-  if (name === 'threads' || name === 'agents' || name === 'done' || name === 'team' || name === 'settings') return { name };
+  if (name === 'done' || name === 'team' || name === 'settings') return { name };
+  // Screens that are gone (Threads, Inbox, Docs, Agents) land on New thread; an old link to a doc
+  // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
 }
 
@@ -259,10 +242,6 @@ function hashOf(view: View): string {
       return `#thread/${view.threadId}${view.sessionId ? `/${view.sessionId}` : ''}`;
     case 'dm':
       return `#dm/${encodeURIComponent(view.dmId)}`;
-    case 'inbox':
-      return view.itemId ? `#inbox/${encodeURIComponent(view.itemId)}` : '#inbox';
-    case 'docs':
-      return view.docId ? `#docs/${encodeURIComponent(view.docId)}` : '#docs';
     case 'new':
       return view.role ? `#new/${encodeURIComponent(view.role)}` : '#new';
     default:
@@ -270,40 +249,10 @@ function hashOf(view: View): string {
   }
 }
 
-const DOCS_SEEN_KEY = 'crew.docs.seen';
-function loadDocsSeen(): AppState['docsSeen'] {
-  try {
-    const v = JSON.parse(localStorage.getItem(DOCS_SEEN_KEY) ?? 'null') as AppState['docsSeen'] | null;
-    if (v && typeof v.since === 'number' && v.ids) return v;
-  } catch {
-    /* fall through: start counting now */
-  }
-  const fresh = { since: Date.now(), ids: {} };
-  try {
-    localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(fresh));
-  } catch {
-    /* storage unavailable */
-  }
-  return fresh;
-}
-
-/** A draft the owner has not opened (or archived) yet: counts on Docs in the sidebar. */
-export function isNewDoc(d: DocSummary, seen: AppState['docsSeen']): boolean {
-  return d.status === 'draft' && !d.archivedAt && d.shownAt > seen.since && !seen.ids[d.id];
-}
-
-export function markDocSeen(id: string): void {
-  if (state.docsSeen.ids[id]) return;
-  set((s) => {
-    const docsSeen = { since: s.docsSeen.since, ids: { ...s.docsSeen.ids, [id]: true as const } };
-    try {
-      localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(docsSeen));
-    } catch {
-      /* storage full or unavailable: stays in memory */
-    }
-    return { docsSeen };
-  });
-}
+/** The hash the app was opened with, when it is an old link to a doc. Used once, after connecting. */
+let linkedDocHash = location.hash.startsWith('#docs/') ? location.hash : '';
+/** Where the app started (set once the state exists), to tell whether the owner moved before the link opened. */
+let linkedDocSince = '';
 
 const READ_KEY = 'crew.inbox.read';
 function loadRead(): Record<string, true> {
@@ -323,35 +272,10 @@ function loadDmSeen(): Record<string, number> {
   }
 }
 
-export type Scope = 'mine' | 'all';
-const SCOPE_KEY = 'crew.scope';
-function loadScope(): Scope {
-  try {
-    return localStorage.getItem(SCOPE_KEY) === 'all' ? 'all' : 'mine';
-  } catch {
-    return 'mine';
-  }
-}
-
-/** Threads and Inbox: show only mine, or the whole team's. Remembered on this device. */
-export function setScope(scope: Scope): void {
-  set({ scope });
-  try {
-    localStorage.setItem(SCOPE_KEY, scope);
-  } catch {
-    /* storage unavailable: the choice lasts for this session */
-  }
-}
-
 /** Mine: I started it, wrote in it or was tagged. Without people (a Mac) everything is mine. */
 export function isMine(thread: Thread | undefined, me: string | null): boolean {
   if (!me || !thread) return true;
   return thread.createdBy === me || Boolean(thread.people?.includes(me));
-}
-
-/** Whether a thread shows under the current scope. */
-export function inScope(thread: Thread | undefined, s: Pick<AppState, 'me' | 'scope'>): boolean {
-  return s.scope === 'all' || isMine(thread, s.me);
 }
 
 /** "juliette@…" → "Juliette" ("Paul Veen" when there are two Pauls), as the conductor names people. */
@@ -363,10 +287,8 @@ export function personName(email: string, people: Person[] = state.people): stri
 
 const SIDEBAR_KEY = 'crew.sidebar.collapsed';
 const SHOW_SPEND_KEY = 'crew.settings.showSpend';
-const SIDEBAR_THEME_KEY = 'crew.settings.sidebarTheme';
 const TOUCH_ICON_KEY = 'crew.settings.touchIcon';
 const PREVIEW_WIDTH_KEY = 'crew.preview.width';
-const INBOX_LIST_WIDTH_KEY = 'crew.inbox.listWidth';
 function loadWidth(key: string): number | null {
   try {
     const n = Number(localStorage.getItem(key));
@@ -392,21 +314,27 @@ function loadFlag(key: string, fallback = false): boolean {
   }
 }
 
-export type SidebarTheme = 'dark' | 'light';
-function loadSidebarTheme(): SidebarTheme {
+/** Settings → Appearance: follow the Mac, or always light or dark. Kept on this device. */
+export type Theme = 'system' | 'light' | 'dark';
+const THEME_KEY = 'crew.settings.theme';
+function loadTheme(): Theme {
   try {
-    return localStorage.getItem(SIDEBAR_THEME_KEY) === 'light' ? 'light' : 'dark';
+    const v = localStorage.getItem(THEME_KEY);
+    return v === 'light' || v === 'dark' ? v : 'system';
   } catch {
-    return 'dark';
+    return 'system';
   }
 }
-/** Sets the theme on <html>, where tokens.css swaps the sidebar colours, and the phone status bar colour. */
-function applySidebarTheme(theme: SidebarTheme): void {
+/** Sets <html data-theme> (tokens.css swaps the colours) and the phone's status bar colour. */
+function applyTheme(theme: Theme): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.dataset.sidebar = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f8f5ed' : '#111111');
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  const dark = theme === 'dark' || (theme === 'system' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0f0f10' : '#f4f4f4');
 }
-applySidebarTheme(loadSidebarTheme());
+applyTheme(loadTheme());
+if (typeof matchMedia === 'function') matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(state.theme));
 
 /** The app in a phone-sized window (the web app on an iPhone): one pane at a time. */
 export function isPhone(): boolean {
@@ -442,7 +370,6 @@ let state: AppState = {
   shares: {},
   me: null,
   people: [],
-  scope: loadScope(),
   dms: {},
   dmMessages: {},
   dmHasMore: {},
@@ -461,18 +388,15 @@ let state: AppState = {
   sidebarCollapsed: loadFlag(SIDEBAR_KEY),
   navOpen: false,
   showSpend: loadFlag(SHOW_SPEND_KEY, true),
-  sidebarTheme: loadSidebarTheme(),
+  theme: loadTheme(),
   touchIcon: loadTouchIcon(),
   previewDevice: 'desktop',
   previewWidth: loadWidth(PREVIEW_WIDTH_KEY),
-  inboxListWidth: loadWidth(INBOX_LIST_WIDTH_KEY),
-  inboxFilter: 'all',
   docs: null,
-  docsFilter: 'review',
-  docsSeen: loadDocsSeen(),
   inboxRead: loadRead(),
   loadErrors: {},
 };
+if (linkedDocHash) linkedDocSince = place();
 
 const listeners = new Set<() => void>();
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): void {
@@ -775,7 +699,7 @@ export async function connect(): Promise<void> {
     // Drafts too: a turn may have ended while offline. One still being written comes back with its next piece.
     set((s) => ({ details: current && s.details[current] ? { [current]: s.details[current]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
     await refreshState();
-    // Docs: the sidebar counts new drafts.
+    // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
     if (current) await loadThread(current);
     if (currentDm) await loadDm(currentDm);
@@ -789,6 +713,11 @@ export async function connect(): Promise<void> {
   for (const msg of buffered) onMessage(msg);
   window.clearTimeout(startTimeout);
   set({ connection: 'online', conductorStarting: false, conductorStartError: null });
+  // The app was opened with an old link to a doc: open it now that docs can be loaded.
+  if (linkedDocHash) {
+    void openLinkedDoc(linkedDocHash, linkedDocSince);
+    linkedDocHash = '';
+  }
   navigate(state.view);
   void loadConnections();
 }
@@ -812,7 +741,10 @@ export async function loadThread(threadId: string): Promise<void> {
     const lastId = d.events.at(-1)?.id ?? 0;
     const newer = (s.details[threadId]?.events ?? []).filter((e) => e.id > lastId);
     // Bound the cache: keep the most recently loaded threads only.
-    const kept = Object.keys(s.details).filter((id) => id !== threadId).slice(-(MAX_CACHED_THREADS - 1));
+    // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
+    const open = s.view.name === 'thread' ? s.view.threadId : null;
+    const others = Object.keys(s.details).filter((id) => id !== threadId && id !== open);
+    const kept = [...others.slice(-(MAX_CACHED_THREADS - (open && open !== threadId ? 2 : 1))), ...(open && open !== threadId && s.details[open] ? [open] : [])];
     const details = Object.fromEntries(kept.map((id) => [id, s.details[id]!]));
     const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
     return {
@@ -835,28 +767,25 @@ export async function loadThread(threadId: string): Promise<void> {
 }
 
 window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#docs/')) return void openLinkedDoc();
   const v = viewFromHash();
   if (hashOf(v) !== hashOf(state.view)) navigate(v);
 });
 
 export function navigate(view: View): void {
   // Another thread (or page) starts in its chat, not in the doc the last one had open.
-  const sameThread = view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId;
+  // Stepping in (another session of the same thread) shows that agent's chat too.
+  const sameThread =
+    view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId && state.view.sessionId === view.sessionId;
   set({ view, navOpen: false, ...(sameThread ? {} : { previewOpen: false }) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
     if (!state.details[view.threadId]) void loadThread(view.threadId);
-    // Looking at a thread counts as reading its Inbox items.
+    // Looking at a thread counts as reading what waits on you in it.
     markRead(Object.values(state.inbox).filter((i) => i.threadId === view.threadId).map((i) => i.id));
   }
   if (view.name === 'dm' && !state.dmMessages[view.dmId]) void loadDm(view.dmId);
-  if (view.name === 'docs' && view.docId) markDocSeen(view.docId);
-  if (view.name === 'inbox' && view.itemId) {
-    markRead([view.itemId]);
-    const item = state.inbox[view.itemId];
-    if (item && !state.details[item.threadId]) void loadThread(item.threadId);
-  }
 }
 
 /** On a phone: opens or closes the sidebar over the page. */
@@ -898,20 +827,20 @@ export function setTouchIcon(touchIcon: TouchIcon): void {
   }
 }
 
-export function setShowSpend(showSpend: boolean): void {
-  set({ showSpend });
+export function setTheme(theme: Theme): void {
+  set({ theme });
+  applyTheme(theme);
   try {
-    localStorage.setItem(SHOW_SPEND_KEY, showSpend ? '1' : '0');
+    localStorage.setItem(THEME_KEY, theme);
   } catch {
     /* storage unavailable: the choice lasts for this session */
   }
 }
 
-export function setSidebarTheme(sidebarTheme: SidebarTheme): void {
-  set({ sidebarTheme });
-  applySidebarTheme(sidebarTheme);
+export function setShowSpend(showSpend: boolean): void {
+  set({ showSpend });
   try {
-    localStorage.setItem(SIDEBAR_THEME_KEY, sidebarTheme);
+    localStorage.setItem(SHOW_SPEND_KEY, showSpend ? '1' : '0');
   } catch {
     /* storage unavailable: the choice lasts for this session */
   }
@@ -958,26 +887,8 @@ export function loadDoc(id: string): Promise<DocResponse> {
   return p;
 }
 
-export async function setDocStatus(id: string, status: DocStatus): Promise<void> {
-  const doc = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/status`, { status });
-  // Only into a loaded list: a list made of this one doc would hide all the others.
-  set((s) => (s.docs ? { docs: { ...s.docs, [doc.id]: doc } } : {}));
-}
 
 /** With `thread`, archiving takes every version in the doc's thread (the conductor picks them). */
-export async function setDocArchived(id: string, archived: boolean, thread = false): Promise<void> {
-  const doc = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/archive`, { archived, ...(thread && { thread }) });
-  set((s) => (s.docs ? { docs: { ...s.docs, [doc.id]: doc } } : {}));
-}
-
-export function setDocsFilter(docsFilter: DocsFilter): void {
-  set({ docsFilter });
-}
-
-export function setInboxFilter(inboxFilter: 'all' | 'unread'): void {
-  set({ inboxFilter });
-}
-
 function saveWidth(key: string, width: number | null): void {
   try {
     if (width == null) localStorage.removeItem(key);
@@ -992,16 +903,11 @@ export function setPreviewWidth(previewWidth: number | null): void {
   saveWidth(PREVIEW_WIDTH_KEY, previewWidth);
 }
 
-export function setInboxListWidth(inboxListWidth: number | null): void {
-  set({ inboxListWidth });
-  saveWidth(INBOX_LIST_WIDTH_KEY, inboxListWidth);
-}
-
 export function setPreviewDevice(previewDevice: 'desktop' | 'phone'): void {
   set({ previewDevice });
 }
 
-/** Load thread details in the background (e.g. to know which agent raised an Inbox item). */
+/** Load thread details in the background (e.g. the title of a closed thread that still waits on you). */
 export function ensureThreads(ids: string[]): void {
   for (const id of new Set(ids)) if (!state.details[id]) void loadThread(id).catch(() => undefined);
 }
@@ -1110,7 +1016,7 @@ export async function createThread(text: string, role?: string, files?: File[], 
   navigate({ name: 'thread', threadId: t.id });
 }
 
-/** `replyTo`: the Inbox question this answers; only that question is resolved. */
+/** `replyTo`: the question this answers; only that question is resolved. */
 export async function sendMessage(
   threadId: string,
   text: string,
@@ -1290,7 +1196,7 @@ export function leadingPerson(text: string, people: Person[] = state.people, me:
     .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w]/.test(lower.charAt(p.name.length + 1)));
 }
 
-/** Whether an Inbox item is for whoever is signed in: tags are only for the person tagged. */
+/** Whether a waiting item is for whoever is signed in: tags are only for the person tagged. */
 export function forMe(item: InboxItem, me: string | null = state.me): boolean {
   return item.kind !== 'mention' || !me || item.for === me;
 }
@@ -1352,14 +1258,14 @@ export async function renameThread(threadId: string, title: string): Promise<voi
 
 export async function archiveThread(threadId: string): Promise<void> {
   await api('POST', `/api/threads/${threadId}/archive`);
-  if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'threads' });
+  if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'new' });
 }
 
 export async function resolveInbox(id: string): Promise<void> {
   await api('POST', `/api/inbox/${id}/resolve`);
 }
 
-/** Merge a Developer's pull request on GitHub; the item leaves the Inbox. */
+/** Merge a Developer's pull request on GitHub; the thread then no longer waits on you for it. */
 export async function mergePullRequest(id: string): Promise<void> {
   await api('POST', `/api/inbox/${id}/merge`);
 }
@@ -1376,6 +1282,36 @@ export function selectPreview(threadId: string, previewId: string): void {
     delete closed[previewId];
     return { preview: { ...s.preview, [threadId]: previewId }, previewOpen: true, closedPreviews: { ...s.closedPreviews, [threadId]: closed } };
   });
+}
+
+/** Opens a doc as a page in the thread it came from (from search, or the Team page). */
+export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise<void> {
+  navigate({ name: 'thread', threadId: doc.threadId });
+  if (!state.details[doc.threadId]) await loadThread(doc.threadId);
+  const shown = state.details[doc.threadId]?.events.find((e) => e.type === 'preview' && e.artifactId === doc.id);
+  // Still on that thread: someone who moved on meanwhile keeps what they opened.
+  if (shown?.type === 'preview' && state.view.name === 'thread' && state.view.threadId === doc.threadId) selectPreview(doc.threadId, shown.previewId);
+}
+
+/** Where the owner is: the route, and which doc (if any) is open in it. */
+function place(): string {
+  return JSON.stringify([state.view, state.previewOpen, state.view.name === 'thread' ? state.preview[state.view.threadId] : null]);
+}
+
+/**
+ * An old link to the Docs screen (#docs/<id>): the doc now opens in its thread. `since`: where the
+ * owner was when the link came in; if they went anywhere else before it loaded, they stay there.
+ */
+export async function openLinkedDoc(hash = location.hash, since = place()): Promise<void> {
+  const [name, id] = hash.replace(/^#\/?/, '').split('/');
+  if (name !== 'docs' || !id) return;
+  try {
+    const doc = await loadDoc(decodeURIComponent(id));
+    if (place() !== since) return;
+    await openDoc(doc);
+  } catch {
+    /* the doc is gone, or the link is malformed: stay on New thread */
+  }
 }
 
 export function openAsPreview(threadId: string, doc: PreviewDoc): void {

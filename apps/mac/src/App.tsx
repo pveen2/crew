@@ -1,17 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
-import { Banner, IconButton } from '@crew/ui';
+import { Banner, Button, IconButton } from '@crew/ui';
 import { isPhone, navigate, openExternal, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { ThreadView } from './components/ThreadView';
-import { DocsView } from './components/DocsView';
-import { InboxView } from './components/InboxView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
-import { AgentsView } from './components/AgentsView';
 import { TeamView } from './components/TeamView';
 import { SettingsView } from './components/SettingsView';
-import { NewThreadView, ThreadsView } from './components/Screens';
+import { DoneView, NewThreadView } from './components/Screens';
+import { CommandPalette } from './components/CommandPalette';
 import { DmView, NewMessageView } from './components/MessagesView';
 
 export function App() {
@@ -21,6 +19,9 @@ export function App() {
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const navOpen = useApp((s) => s.navOpen);
   const teamName = useApp((s) => s.teamName) || 'Crew';
+  const [searching, setSearching] = useState(false);
+  // A tool the team uses that is not signed in: its agents cannot work until it is.
+  const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
   useNavSwipe();
@@ -50,6 +51,10 @@ export function App() {
         e.preventDefault();
         toggleSidebar();
       }
+      if (e.metaKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearching((v) => !v);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -67,7 +72,7 @@ export function App() {
           size="md"
           icon="sidebar"
           label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={`${collapsed ? 'Expand' : 'Collapse'} sidebar  ⌘B`}
+          shortcut="mod+b"
           // On a phone the sidebar opens over the page instead of folding.
           onClick={() => (isPhone() ? toggleNav() : toggleSidebar())}
         />
@@ -76,8 +81,15 @@ export function App() {
         <IconButton tone="dark" size="md" icon="plus" label="New thread" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
       </header>
       <ServerLoginDialog />
+      <CommandPalette open={searching} onClose={() => setSearching(false)} />
       <div className="app-body">
-      <Sidebar />
+      <Sidebar
+        onSearch={() => {
+          // On a phone the sidebar is a drawer: close it, so the search is not behind it.
+          toggleNav(false);
+          setSearching(true);
+        }}
+      />
       {/* Always there on a phone so it can fade in, and follow a swipe (swipe.ts). */}
       <div className={`nav-backdrop${navOpen ? ' nav-backdrop--open' : ''}`} aria-hidden onClick={() => toggleNav(false)} />
       <div className="workspace">
@@ -88,21 +100,24 @@ export function App() {
               : 'Can’t reach the conductor. Crew will reconnect when it’s available.')}
           </Banner>
         )}
+        {connection === 'online' && broken && view.name !== 'settings' && (
+          <Banner tone="caution" icon="alert">
+            {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {broken.usedBy.join(', ')} can’t work.{' '}
+            <Button size="slim" onClick={() => navigate({ name: 'settings' })}>
+              Open Settings
+            </Button>
+          </Banner>
+        )}
         <div className="panes">
-          {/* A fresh view per route (thread scroll, Inbox focus rely on it), except within Docs: picking
-              another version keeps the pane, so the version picker keeps focus. */}
-          <PaneErrorBoundary key={view.name === 'docs' ? 'docs' : JSON.stringify(view)} resetKey={JSON.stringify(view)}>
+          {/* A fresh view per route: a thread's scroll position relies on it. */}
+          <PaneErrorBoundary key={JSON.stringify(view)} resetKey={JSON.stringify(view)}>
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
-          {view.name === 'threads' && <ThreadsView />}
-          {view.name === 'done' && <ThreadsView done key="done" />}
-          {view.name === 'inbox' && <InboxView itemId={view.itemId} />}
-          {view.name === 'docs' && <DocsView docId={view.docId} />}
-          {view.name === 'agents' && <AgentsView />}
+          {view.name === 'done' && <DoneView />}
           {view.name === 'team' && <TeamView />}
           {view.name === 'settings' && <SettingsView />}
           {view.name === 'thread' && <ThreadView key={view.threadId} threadId={view.threadId} sessionId={view.sessionId} />}
           {view.name === 'dm' && <DmView key={view.dmId} dmId={view.dmId} />}
-          {view.name === 'message' && <NewMessageView />}
+          {view.name === 'message' && <NewMessageView initialTo={view.to} />}
           </PaneErrorBoundary>
         </div>
       </div>

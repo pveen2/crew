@@ -1,6 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { cx } from './cx';
 import { Icon, type IconName } from './Icon';
+import { Tip } from './overlays';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'tertiary' | 'plain';
@@ -36,18 +37,23 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   tone?: 'light' | 'dark' | 'primary';
   pressed?: boolean;
   iconSize?: 12 | 13 | 14 | 15;
+  /** Shown in the tooltip, like "mod+n" (⌘N on a Mac). */
+  shortcut?: string;
+  /** Where the tooltip opens. */
+  tipSide?: 'top' | 'bottom' | 'left' | 'right';
 }
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, icon, size = 'sm', tone = 'light', pressed, iconSize, className, type = 'button', title, ...rest },
+  { label, icon, size = 'sm', tone = 'light', pressed, iconSize, className, type = 'button', title, shortcut, tipSide, ...rest },
   ref,
 ) {
+  // The tooltip names the button; a `title` replaces the label as its text (a longer hint).
   return (
-    <button
+    <Tip content={title ?? label} shortcut={shortcut} side={tipSide}>
+      <button
       ref={ref}
       type={type}
       aria-label={label}
-      title={title ?? label}
       aria-pressed={pressed}
       className={cx(
         'cr-icon-button',
@@ -59,6 +65,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       {...rest}
     >
       <Icon name={icon} size={iconSize ?? (tone === 'primary' ? 15 : 15)} strokeWidth={tone === 'primary' ? 2 : undefined} />
-    </button>
+      </button>
+    </Tip>
   );
 });

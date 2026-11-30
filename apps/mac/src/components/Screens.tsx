@@ -3,23 +3,21 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   BlockStack,
-  Card,
-  CardRowButton,
-  ChipSelect,
   Composer,
-  Icon,
   IconButton,
   InlineStack,
   ListItem,
   Panel,
   PanelHeader,
   Text,
+  Tip,
   type MentionOption,
 } from '@crew/ui';
-import { createThread, inScope, navigate, useApp } from '../store';
+import { Toggle } from '@ui-sdk/react/toggle';
+import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, ScopeToggle, age, useNow, usePersonName } from './common';
+import { PersonFace, RoleFace, RoleFaces, age, useNow, usePersonName } from './common';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
@@ -29,7 +27,10 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const [text, setText] = useState('');
   const images = useAttachments();
   const lead = roles.find((r) => r.isLead)?.name ?? 'gm';
-  const [role, setRole] = useState(initialRole ?? lead);
+  // Every new thread goes to the lead, who brings in the specialists (or @ one). From search,
+  // "Ask the Developer" starts it with that agent instead.
+  const role = initialRole ?? lead;
+  const roleLabel = roles.find((r) => r.name === role)?.label ?? role;
   const [benched, setBenched] = useState<string[]>([]);
   // Only the lead calls specialists, so the team row is for threads it owns.
   const specialists = role === lead ? roles.filter((r) => !r.isLead) : [];
@@ -63,17 +64,11 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
     [specialists, benched],
   );
 
-  const options = roles.length ? roles.map((r) => ({ value: r.name, label: r.label })) : [{ value: 'gm', label: 'GM' }];
-
   return (
     <Panel as="main" className="pane-main pane-page">
       <div className="page-drag cr-drag" />
       <div className="pane-scroll">
         <BlockStack gap="600" className="new-thread">
-          <BlockStack gap="100">
-            <Text variant="headingLg">What do you need?</Text>
-            <Text tone="secondary">Every question becomes its own thread. The GM picks it up and pulls in the right specialists.</Text>
-          </BlockStack>
           <BlockStack gap="200" {...images.dropProps}>
             <AttachmentTray files={images.files} onRemove={images.remove} />
             <Composer
@@ -88,16 +83,8 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               onPaste={images.onPaste}
               mentions={mentions}
               disabled={!online}
-              placeholder="Ask the team anything…"
-              leading={
-                <>
-                  <Text as="span" variant="bodySm" tone="secondary" className="to-label">
-                    To
-                  </Text>
-                  <ChipSelect label="Send to" value={role} onChange={setRole} options={options} prefix={<RoleFace role={role} size="xs" decorative />} />
-                  {images.button}
-                </>
-              }
+              placeholder={role === lead ? 'Ask the team anything, or @ an agent…' : `Ask the ${roleLabel}…`}
+              leading={images.button}
               trailing={
                 <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || busy || !online} onClick={() => void submit()} />
               }
@@ -110,17 +97,12 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
                 {specialists.map((r) => {
                   const off = benched.includes(r.name);
                   return (
-                    <button
-                      key={r.name}
-                      type="button"
-                      className={`team-toggle${off ? ' team-toggle--off' : ''}`}
-                      aria-pressed={!off}
-                      title={off ? `${r.label} is off for this thread. Click to switch on.` : `Switch ${r.label} off for this thread`}
-                      onClick={() => toggle(r.name)}
-                    >
-                      <RoleFace role={r.name} size="xs" decorative />
-                      {r.label}
-                    </button>
+                    <Tip key={r.name} content={off ? `${r.label} is off for this thread` : `Switch ${r.label} off for this thread`}>
+                      <Toggle className={`team-toggle${off ? ' team-toggle--off' : ''}`} pressed={!off} onPressedChange={() => toggle(r.name)}>
+                        <RoleFace role={r.name} size="xs" decorative />
+                        {r.label}
+                      </Toggle>
+                    </Tip>
                   );
                 })}
               </InlineStack>
@@ -129,34 +111,24 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               <Text variant="bodySm" tone="critical">
                 {error || images.error}
               </Text>
-            ) : (
-              <Text variant="caption" tone="tertiary">
-                {/* A phone: Return adds a line and the button sends, so no keyboard hints. */}
-                {isPhoneTouch() ? null : 'Enter sends, Shift+Enter adds a line. Paste or drop images to attach them. '}
-                Read and draft only: nothing is published.
-              </Text>
-            )}
+            ) : null}
           </BlockStack>
           {suggestions.length > 0 && (
-            <BlockStack gap="200">
-              <Text variant="headingMd">Try</Text>
-              <Card>
-                {suggestions.map((s) => (
-                  <CardRowButton
-                    key={s}
-                    onClick={() => {
-                      setText(s);
-                      ref.current?.focus();
-                    }}
-                  >
-                    <Text as="span" variant="bodyLg" className="grow" truncate>
-                      {s}
-                    </Text>
-                    <Icon name="arrowUpRight" size={12} />
-                  </CardRowButton>
-                ))}
-              </Card>
-            </BlockStack>
+            <div className="suggestions" role="group" aria-label="Suggestions">
+              {suggestions.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className="suggestion cr-focusable"
+                  onClick={() => {
+                    setText(s);
+                    ref.current?.focus();
+                  }}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
           )}
         </BlockStack>
       </div>
@@ -164,35 +136,27 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   );
 }
 
-/** Open threads, or with `done` the closed ones. */
-export function ThreadsView({ done = false }: { done?: boolean }) {
-  const threads = useApp((s) => (done ? s.done : s.threads));
+/** The closed threads. Open ones are the sidebar's list. */
+export function DoneView() {
+  const threads = useApp((s) => s.done);
   const me = useApp((s) => s.me);
-  const scope = useApp((s) => s.scope);
   const now = useNow(30_000);
   const list = useMemo(
-    () => Object.values(threads).filter((t) => inScope(t, { me, scope })).sort((a, b) => b.updatedAt - a.updatedAt),
-    [threads, me, scope],
+    () => Object.values(threads).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt),
+    [threads, me],
   );
-  const hidden = Object.keys(threads).length - list.length;
   return (
     <Panel as="main" className="pane-main">
       <PanelHeader>
         <Text as="h1" variant="headingSm" className="list-title">
-          {done ? 'Done' : 'Threads'}
+          Done
         </Text>
-        <span className="cr-spacer" />
-        <ScopeToggle />
       </PanelHeader>
       <div className="pane-scroll">
         <BlockStack gap="025" className="threads-list">
           {list.length === 0 && (
             <Text tone="secondary" className="list-empty">
-              {hidden > 0
-                ? `None of yours. ${hidden} from the team under All.`
-                : done
-                  ? 'No closed threads yet.'
-                  : 'No threads yet. Start one with New thread.'}
+              {Object.keys(threads).length ? 'None of yours. Search (⌘K) finds the team’s.' : 'No closed threads yet.'}
             </Text>
           )}
           {list.map((t) => (
@@ -200,7 +164,6 @@ export function ThreadsView({ done = false }: { done?: boolean }) {
               key={t.id}
               title={t.title}
               tooltip={t.title}
-              unread={!done && (t.status === 'needs_you' || t.status === 'interrupted' || t.status === 'error')}
               onClick={() => navigate({ name: 'thread', threadId: t.id })}
               meta={age(t.updatedAt, now)}
               subtitle={<ThreadSubtitle text={t.statusText} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}

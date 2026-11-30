@@ -1,15 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { CrewEvent, Session, TurnStatus } from '@crew/protocol';
+import type { CrewEvent, InboxItem, Session, TurnStatus } from '@crew/protocol';
 import {
-  Badge,
   BlockStack,
   Button,
   Card,
-  CardDetails,
-  CardFooter,
-  CardHeader,
-  CardRow,
-  ChipSelect,
   Composer,
   Disclosure,
   Icon,
@@ -18,6 +12,7 @@ import {
   Panel,
   PanelHeader,
   Shimmer,
+  Spinner,
   Text,
   TextField,
   cx,
@@ -28,11 +23,14 @@ import {
 import {
   archiveThread,
   editQueuedMessage,
+  forMe,
   isPhone,
   leadingPerson,
   mentionedPeople,
+  mergePullRequest,
   navigate,
   openAsPreview,
+  openExternal,
   personName,
   releaseThread,
   sendTyping,
@@ -40,6 +38,7 @@ import {
   renameThread,
   resolveInbox,
   resumeSession,
+  resumeThread,
   selectPreview,
   sendMessage,
   setPreviewWidth,
@@ -75,7 +74,7 @@ import {
   useRoleLabels,
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
-import { ChatBeside, DocPage, useDocStatus, usePreviewDocs } from './PreviewPanel';
+import { ChatBeside, DocPage, usePreviewDocs } from './PreviewPanel';
 import { QuestionAnswer } from './QuestionAnswer';
 import { ShareDialog } from './ShareDialog';
 
@@ -209,7 +208,7 @@ function WorkGroup({ events, data, sessionRunning, isLast }: { events: Array<Ev<
 }
 
 // ---------------------------------------------------------------------------
-// Grouped subagent card: "3 subagents · 2 working · 4m".
+// The agents the lead asked: one line each.
 
 type SubStatus = TurnStatus | 'queued';
 
@@ -286,48 +285,39 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
     });
   const stepIn = () => navigate({ name: 'thread', threadId, sessionId: start.childSessionId });
 
+  const live = status === 'running' || status === 'queued';
   return (
-    <>
-      <CardRow>
-        <RoleFace role={start.role} size="lg" decorative />
-        <button type="button" className="row-toggle cr-focusable" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}>
-          <Text as="span" variant="bodyLg" weight="medium" leading="snug" truncate>
-            {label}
-          </Text>
-          <Text as="span" variant="bodySm" tone="secondary" leading="snug" truncate>
-            {line}
-          </Text>
+    <div className={`sub-line sub-line--${status}`}>
+      <div className="sub-line__row">
+        <span className="sub-line__face" aria-hidden="true">
+          {live ? <Spinner size={14} label="" /> : <RoleFace role={start.role} size="xs" decorative />}
+        </span>
+        <button type="button" className="sub-line__toggle cr-focusable" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}>
+          <span className="sub-line__name">{label}</span>
+          <span className="sub-line__what">{line}</span>
         </button>
-        <Badge tone={badge.tone} title={showSpend ? usageTitle(childUsage) || undefined : undefined}>
-          {badge.label}
-          {time ? ` · ${time}` : ''}
-          {spent ? ` · ${spent}` : ''}
-        </Badge>
-        {status === 'running' || status === 'queued' ? (
-          <IconButton icon="stop" label={`Stop ${label}`} iconSize={13} onClick={() => void stopSession(start.childSessionId)} />
-        ) : null}
-        {status === 'interrupted' || status === 'error' ? (
-          <Button size="slim" variant="tertiary" icon="play" onClick={() => void resumeSession(start.childSessionId)}>
-            {status === 'interrupted' ? 'Resume' : 'Retry'}
-          </Button>
-        ) : null}
-        {done?.result && status === 'done' ? (
-          <>
-            <Button size="slim" variant="tertiary" onClick={stepIn}>
-              Step in
+        <span className={`sub-line__meta sub-line__meta--${badge.tone}`} title={showSpend ? usageTitle(childUsage) || undefined : undefined}>
+          {status === 'running' ? time : [badge.label === 'Done' ? '' : badge.label, time, spent].filter(Boolean).join(' · ')}
+        </span>
+        <span className="sub-line__actions">
+          {live ? <IconButton icon="stop" label={`Stop ${label}`} iconSize={13} onClick={() => void stopSession(start.childSessionId)} /> : null}
+          {status === 'interrupted' || status === 'error' ? (
+            <Button size="slim" variant="tertiary" icon="play" onClick={() => void resumeSession(start.childSessionId)}>
+              {status === 'interrupted' ? 'Resume' : 'Retry'}
             </Button>
-            <Button size="slim" onClick={openResult}>
-              Open
-            </Button>
-          </>
-        ) : (
-          <Button size="slim" onClick={stepIn}>
+          ) : null}
+          <Button size="slim" variant="tertiary" onClick={stepIn}>
             Step in
           </Button>
-        )}
-      </CardRow>
+          {done?.result && status === 'done' ? (
+            <Button size="slim" variant="tertiary" onClick={openResult}>
+              Open
+            </Button>
+          ) : null}
+        </span>
+      </div>
       {open ? (
-        <CardDetails id={detailsId}>
+        <div className="sub-line__details" id={detailsId}>
           <BlockStack gap="200">
             <Text variant="label" tone="secondary">
               Brief from {labels[data.sessions[start.sessionId]?.role ?? ''] ?? 'the GM'} · {engineName(start.engine)} · {start.model}
@@ -352,66 +342,69 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
               </Text>
             ) : null}
           </BlockStack>
-        </CardDetails>
+        </div>
       ) : null}
-    </>
+    </div>
   );
 }
 
+/**
+ * The agents the lead asked, one quiet line each, as Linear lists sub-issues. Those still working
+ * (or stopped) show; the ones that finished fold into one line you can open.
+ */
 function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: Ev<'subagent_started'>[]; data: ThreadData }) {
   const states = starts.map((s) => ({ start: s, ...subagentState(s, data) }));
-  const working = states.filter((s) => s.status === 'running' || s.status === 'queued').length;
-  const stalled = states.filter((s) => s.status === 'interrupted' || s.status === 'error').length;
-  const first = Math.min(...starts.map((s) => s.ts));
-  const lastEnd = Math.max(...states.map((s) => s.done?.ts ?? s.start.ts));
-  const now = useNow(1000, working > 0);
+  const active = states.filter((s) => s.status === 'running' || s.status === 'queued' || s.status === 'interrupted' || s.status === 'error');
+  const finished = states.filter((s) => !active.includes(s));
   const labels = useRoleLabels();
   const showSpend = useApp((s) => s.showSpend);
   const [open, setOpen] = useState(false);
-  const card = (
-    <Card>
-      <CardHeader>
-        <Text as="span" variant="bodySm" weight="semibold">
-          {starts.length} {starts.length === 1 ? 'subagent' : 'subagents'}
-        </Text>
-        <Text as="span" variant="bodySm" tone="secondary">
-          {working
-            ? `${working} working · ${duration(now - first)}`
-            : stalled
-              ? `${stalled} ${stalled === 1 ? 'needs' : 'need'} a restart · ${starts.length - stalled} done`
-              : `done in ${duration(lastEnd - first)}`}
-        </Text>
-      </CardHeader>
-      {starts.map((s) => (
-        <SubagentRow key={s.id} threadId={threadId} start={s} data={data} />
-      ))}
-    </Card>
-  );
-  // While they work or need a restart, the card matters. Once all are done it folds into one line.
-  if (working || stalled) return card;
 
-  const roles = [...new Set(starts.map((s) => s.role))];
-  const names = roles.map((r) => labels[r] ?? r);
-  const who =
-    names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
-  const costs = starts.map(
-    (s) => data.events.find((e): e is Ev<'turn_done'> => e.type === 'turn_done' && e.turnId === s.childTurnId)?.usage?.costUsd ?? null,
-  );
-  const spent = showSpend && costs.some((c) => c !== null) ? money(costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)) : '';
-  const id = `subs-${starts[0].id}`;
+  let summary: ReactNode = null;
+  if (finished.length) {
+    const roles = [...new Set(finished.map((s) => s.start.role))];
+    const names = roles.map((r) => labels[r] ?? r);
+    const who =
+      names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+    const first = Math.min(...finished.map((s) => s.start.ts));
+    const lastEnd = Math.max(...finished.map((s) => s.done?.ts ?? s.start.ts));
+    const costs = finished.map(
+      (s) => data.events.find((e): e is Ev<'turn_done'> => e.type === 'turn_done' && e.turnId === s.start.childTurnId)?.usage?.costUsd ?? null,
+    );
+    const spent = showSpend && costs.some((c) => c !== null) ? money(costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)) : '';
+    const id = `subs-${finished[0]!.start.id}`;
+    summary = (
+      <div className="sub-summary">
+        <button type="button" className="sub-summary__toggle cr-focusable" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          <span aria-hidden="true">
+            <RoleFaces roles={roles} size="xs" />
+          </span>
+          <Text as="span" variant="bodySm" tone="secondary" truncate>
+            {who} worked {duration(lastEnd - first)}
+            {spent ? ` · ${spent}` : ''}
+          </Text>
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+        </button>
+        {open ? (
+          <div id={id} className="sub-list">
+            {finished.map((s) => (
+              <SubagentRow key={s.start.id} threadId={threadId} start={s.start} data={data} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   return (
-    <div className="sub-summary">
-      <button type="button" className="sub-summary__toggle cr-focusable" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        <span aria-hidden="true">
-          <RoleFaces roles={roles} size="xs" />
-        </span>
-        <Text as="span" variant="bodySm" tone="secondary" truncate>
-          {who} worked {duration(lastEnd - first)}
-          {spent ? ` · ${spent}` : ''}
-        </Text>
-        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
-      </button>
-      {open ? <div id={id}>{card}</div> : null}
+    <div className="sub-group">
+      {active.length ? (
+        <div className="sub-list">
+          {active.map((s) => (
+            <SubagentRow key={s.start.id} threadId={threadId} start={s.start} data={data} />
+          ))}
+        </div>
+      ) : null}
+      {summary}
     </div>
   );
 }
@@ -456,7 +449,8 @@ function NeedsYouCard({ threadId, event, role, answer }: { threadId: string; eve
 }
 
 // ---------------------------------------------------------------------------
-// Approvals in the thread. The Inbox has the same items; deciding in either place settles both.
+// What waits on the owner in this thread. The sidebar lists the thread under "Needs you";
+// this is where each item is handled.
 
 /** Where the agent asked: the card while it waits; afterwards the approval_done line says how it went. */
 function InlineApproval({ inboxId }: { inboxId: string }) {
@@ -465,34 +459,161 @@ function InlineApproval({ inboxId }: { inboxId: string }) {
 }
 
 /**
- * Approvals other agents in this thread are waiting on (a specialist the GM
- * asked, like the Developer), above the composer, so you see them without
- * stepping in or opening the Inbox.
+ * Above the composer: everything in this thread that waits on you and is not already a card in
+ * the chat on screen. An approval or a question from another agent (a specialist the lead asked,
+ * like the Developer), a pull request to merge, a run that stopped. So nothing needs stepping in
+ * to be found.
  */
-function OtherApprovals({ threadId, session, rootId }: { threadId: string; session: Session; rootId: string }) {
+function ThreadWaiting({ threadId, session, rootId }: { threadId: string; session: Session; rootId: string }) {
   const inbox = useApp((s) => s.inbox);
+  const me = useApp((s) => s.me);
   const items = useMemo(
     () =>
       Object.values(inbox)
-        .filter((i) => i.kind === 'approval' && i.threadId === threadId && i.sessionId !== session.id)
+        .filter((i) => i.threadId === threadId && forMe(i, me))
+        // This agent's own approvals and questions are cards in its chat, and its own stop is the line under the composer.
+        .filter((i) => i.kind === 'pull_request' || i.kind === 'mention' || i.kind === 'draft' || i.sessionId !== session.id)
         .sort((a, b) => a.createdAt - b.createdAt),
-    [inbox, threadId, session.id],
+    [inbox, threadId, session.id, me],
   );
-  if (!items.length) return null;
+  // Being tagged asks you to look at the thread: seeing it is the answer. Only while you can see it
+  // (the window in front, not in the background), so a tag that comes in meanwhile still waits.
+  const mentions = items.filter((i) => i.kind === 'mention');
+  const mentionIds = mentions.map((m) => m.id).join();
+  useEffect(() => {
+    if (!mentionIds) return;
+    const seen = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      for (const id of mentionIds.split(',')) void resolveInbox(id).catch(() => undefined);
+    };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      window.removeEventListener('focus', seen);
+      document.removeEventListener('visibilitychange', seen);
+    };
+  }, [mentionIds]);
+
+  const shown = items.filter((i) => i.kind !== 'mention');
+  if (!shown.length) return null;
+  const stepIn = (item: InboxItem) => (
+    <Button variant="tertiary" onClick={() => navigate({ name: 'thread', threadId, sessionId: item.sessionId === rootId ? undefined : item.sessionId })}>
+      Step in
+    </Button>
+  );
   return (
     <BlockStack gap="200" className="thread-approvals">
-      {items.map((item) => (
-        <ApprovalCard
-          key={item.id}
-          item={item}
-          extra={
-            <Button variant="tertiary" onClick={() => navigate({ name: 'thread', threadId, sessionId: item.sessionId === rootId ? undefined : item.sessionId })}>
-              Step in
-            </Button>
-          }
-        />
-      ))}
+      {shown.map((item) =>
+        item.kind === 'approval' ? <ApprovalCard key={item.id} item={item} extra={stepIn(item)} /> : <WaitingCard key={item.id} item={item} stepIn={item.sessionId !== session.id ? stepIn(item) : null} />,
+      )}
     </BlockStack>
+  );
+}
+
+const WAITING_LABEL: Partial<Record<InboxItem['kind'], (who: string) => string>> = {
+  needs_you: (who) => (who ? `${who} asks` : 'A question for you'),
+  pull_request: (who) => (who ? `${who} opened a pull request` : 'A pull request to review'),
+  interrupted: (who) => (who ? `${who} was interrupted by a restart` : 'Interrupted by a restart'),
+  error: (who) => (who ? `${who}’s last turn failed` : 'Failed'),
+};
+
+/** One waiting item that is not an approval: a question from another agent, a pull request, a run that stopped. */
+function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
+  const who = useRoleLabel(item.role);
+  // A question's title is its first line, cut at 140 characters: drop that line from the body
+  // only when the title shows all of it.
+  const [firstLine, ...rest] = item.body.split('\n');
+  const body = item.kind === 'needs_you' && firstLine?.trim() === item.title.trim() ? rest.join('\n').trim() : item.body;
+  const dismiss = (label = 'Dismiss') => <Button onClick={() => void resolveInbox(item.id)}>{label}</Button>;
+  return (
+    <Card variant="elevated">
+      <BlockStack gap="250">
+        <InlineStack gap="150">
+          {item.role ? <RoleFace role={item.role} size="xs" decorative /> : null}
+          <Text variant="label" tone="secondary">
+            {WAITING_LABEL[item.kind]?.(who) ?? 'Waiting on you'}
+          </Text>
+        </InlineStack>
+        <Text variant="bodyLg" weight="medium">
+          {item.title}
+        </Text>
+        {body && item.kind !== 'pull_request' ? <Markdown text={body} /> : null}
+        {item.kind === 'needs_you' ? (
+          <QuestionAnswer
+            threadId={item.threadId}
+            sessionId={item.sessionId}
+            inboxId={item.id}
+            options={item.options}
+            recommended={item.recommended}
+            multiSelect={item.multiSelect}
+            actions={stepIn}
+          />
+        ) : (
+          <InlineStack gap="200" wrap className="inbox-card-actions">
+            {stepIn}
+            <span className="cr-spacer" />
+            {item.kind === 'pull_request' ? (
+              <PullRequestActions item={item} />
+            ) : item.kind === 'interrupted' ? (
+              <>
+                {dismiss()}
+                <Button variant="primary" icon="play" onClick={() => void resumeThread(item.threadId)}>
+                  Resume
+                </Button>
+              </>
+            ) : (
+              dismiss()
+            )}
+          </InlineStack>
+        )}
+      </BlockStack>
+    </Card>
+  );
+}
+
+/** Done, Review on GitHub, and Merge: a second click confirms, since a merge lands on the base branch. */
+function PullRequestActions({ item }: { item: InboxItem }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!confirming) return;
+    const t = window.setTimeout(() => setConfirming(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [confirming]);
+  const merge = async () => {
+    if (!confirming) return setConfirming(true);
+    setBusy(true);
+    setError('');
+    try {
+      await mergePullRequest(item.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not merge.');
+      setConfirming(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button onClick={() => void resolveInbox(item.id)}>Done</Button>
+      {item.url ? (
+        <>
+          <Button icon="arrowUpRight" onClick={() => openExternal(item.url!)}>
+            Review on GitHub
+          </Button>
+          <Button variant="primary" icon="check" disabled={busy} onClick={() => void merge()}>
+            {busy ? 'Merging…' : confirming ? 'Confirm merge' : 'Merge'}
+          </Button>
+        </>
+      ) : null}
+      {error ? (
+        <Text variant="bodySm" tone="critical" role="alert" className="inbox-card-error">
+          {error}
+        </Text>
+      ) : null}
+    </>
   );
 }
 
@@ -812,14 +933,14 @@ export function resolveMention(
   }
   if (!best) {
     const name = /^@(\S+)/.exec(body)?.[1] ?? '';
-    return { error: `No agent called @${name} in this thread. Pick one with the Talk to menu.` };
+    return { error: `No agent called @${name} in this thread.` };
   }
   const rest = body.slice(1 + best.key.length).trim();
   if (!rest) return { error: 'Write a message after the @ name.' };
   const byLabel = best.matches.filter((m) => [m.label.toLowerCase(), m.label.toLowerCase().replace(/\s+/g, '-')].includes(best!.key));
   const pick =
     best.matches.length === 1 ? best.matches[0] : byLabel.length === 1 ? byLabel[0] : best.matches.find((m) => m.value === currentSessionId);
-  if (!pick) return { error: `There are several ${best.matches[0]!.label} sessions here. Pick one with the Talk to menu.` };
+  if (!pick) return { error: `There are several ${best.matches[0]!.label} sessions here. Use Step in on the one you mean.` };
   return { sessionId: pick.value, rest };
 }
 
@@ -1004,7 +1125,6 @@ function ThreadComposer({ threadId, session, data, rootId }: { threadId: string;
         }
         trailing={
           <>
-            <ChipSelect label="Talk to" value={session.id} options={options} onChange={go} />
             {working && !text.trim() && !images.files.length ? (
               <IconButton tone="primary" icon="stop" label={`Stop ${label}`} disabled={!online} onClick={() => void stopSession(session.id)} />
             ) : (
@@ -1114,7 +1234,18 @@ function WorkingLine({ session, data, writing }: { session: Session; data: Threa
     const t = [...data.events].reverse().find((e) => e.sessionId === session.id && e.type === 'turn_started');
     return t?.ts ?? session.updatedAt;
   }, [data.events, session.id, session.updatedAt]);
-  if (writing || (session.status !== 'running' && session.status !== 'queued')) return null;
+  // Waiting on an agent it asked: that agent's line already shows a spinner.
+  const waitingOnAgent = useMemo(
+    () =>
+      data.events.some(
+        (e) =>
+          e.type === 'subagent_started' &&
+          e.sessionId === session.id &&
+          !data.events.some((d) => d.type === 'subagent_done' && d.childTurnId === e.childTurnId),
+      ),
+    [data.events, session.id],
+  );
+  if (writing || waitingOnAgent || (session.status !== 'running' && session.status !== 'queued')) return null;
   return (
     <InlineStack gap="150" className="working-line">
       <Shimmer>{session.status === 'queued' ? `${label} is queued` : 'Thinking'}</Shimmer>
@@ -1127,20 +1258,29 @@ function WorkingLine({ session, data, writing }: { session: Session; data: Threa
 
 function SessionStatus({ session }: { session: Session }) {
   const label = useRoleLabel(session.role);
-  if (session.status === 'interrupted' || session.status === 'error') {
-    return (
-      <InlineStack gap="150" className={`session-status session-status--${session.status}`}>
-        <Icon name="alert" size={13} />
-        <Text as="span" variant="bodySm" tone={session.status === 'error' ? 'critical' : 'caution'}>
-          {session.status === 'interrupted' ? `${label} was interrupted by a restart.` : `${label}’s last turn failed.`}
-        </Text>
+  // The stop also waits on the owner (the thread is under "Needs you") until it is resumed or dismissed.
+  const waiting = useApp((s) => Object.values(s.inbox).find((i) => i.sessionId === session.id && (i.kind === 'interrupted' || i.kind === 'error')));
+  const stopped = session.status === 'interrupted' || session.status === 'error';
+  if (!stopped && !waiting) return null;
+  const failed = stopped ? session.status === 'error' : waiting!.kind === 'error';
+  return (
+    <InlineStack gap="150" className={`session-status session-status--${failed ? 'error' : 'interrupted'}`}>
+      <Icon name="alert" size={13} />
+      <Text as="span" variant="bodySm" tone={failed ? 'critical' : 'caution'}>
+        {failed ? `${label}’s last turn failed.` : `${label} was interrupted by a restart.`}
+      </Text>
+      {stopped ? (
         <Button size="slim" variant="secondary" icon="play" onClick={() => void resumeSession(session.id)}>
-          {session.status === 'interrupted' ? 'Resume' : 'Retry'}
+          {failed ? 'Retry' : 'Resume'}
         </Button>
-      </InlineStack>
-    );
-  }
-  return null;
+      ) : null}
+      {waiting ? (
+        <Button size="slim" variant="tertiary" onClick={() => void resolveInbox(waiting.id)}>
+          Dismiss
+        </Button>
+      ) : null}
+    </InlineStack>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,11 +1315,10 @@ function readMinutes(content: string, format: string): number {
 }
 
 function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }) {
-  const status = useDocStatus(event.artifactId, false);
   const prose = event.format === 'markdown' || event.format === 'html';
   const excerpt = useMemo(() => (prose ? docExcerpt(event.content, event.format) : ''), [prose, event.content, event.format]);
   const minutes = useMemo(() => (prose ? readMinutes(event.content, event.format) : 0), [prose, event.content, event.format]);
-  const kind = event.format === 'concepts' ? 'Concepts' : status === 'approved' ? 'Approved' : 'Draft';
+  const kind = event.format === 'concepts' ? 'Concepts' : 'Doc';
   return (
     <button type="button" className="doc-card cr-focusable" onClick={() => selectPreview(threadId, event.previewId)}>
       <span className="doc-card__kicker">
@@ -1296,7 +1435,13 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
-      if (document.querySelector('dialog[open], [role="dialog"], .more-menu__list, .select-ask')) return;
+      // An open dialog, menu, list or the ask-about-this bar handles its own Escape.
+      if (
+        document.querySelector(
+          '[role="dialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .select-ask',
+        )
+      )
+        return;
       e.preventDefault();
       togglePreview(false);
     };
@@ -1352,8 +1497,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
               <Text as="p" tone="secondary">
                 {loadError ? `This thread could not be opened: ${loadError}` : 'That agent is not part of this thread.'}
               </Text>
-              <Button variant="secondary" onClick={() => navigate(loadError ? { name: 'threads' } : { name: 'thread', threadId })}>
-                {loadError ? 'Back to Threads' : 'Open the thread'}
+              <Button variant="secondary" onClick={() => navigate(loadError ? { name: 'new' } : { name: 'thread', threadId })}>
+                {loadError ? 'Start a new thread' : 'Open the thread'}
               </Button>
             </BlockStack>
           ) : (
@@ -1410,7 +1555,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       </div>
 
       <div className="composer-dock">
-        <OtherApprovals threadId={threadId} session={session} rootId={rootId} />
+        <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
         {/* Keyed by session: a draft never follows you to another agent. */}
         <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} />
       </div>
@@ -1461,31 +1606,33 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             </BlockStack>
           </InlineStack>
         ) : (
-          <BlockStack className="thread-title thread-title__text">
+          <div className="thread-title thread-title__text">
+            {/* Just the title, as Linear: who is in it shows as faces, the rest is on hover. */}
             <ThreadTitle threadId={threadId} title={thread.title} />
-            <Text variant="caption" tone="secondary" leading="tight" truncate>
-              {starter ? `Started by ${starter} · ` : ''}
-              {thread.roles.map((r) => labels[r] ?? r).join(', ')}
-              {thread.benched?.length ? ` · without ${thread.benched.map((r) => labels[r] ?? r).join(', ')}` : ''} · started {ago(thread.createdAt, now)}
-              {showSpend && usageLabel(thread.usage) ? (
-                <span className="numeric" title={usageTitle(thread.usage)}>
-                  {' · '}
-                  {usageLabel(thread.usage)} spent
-                </span>
-              ) : null}
-            </Text>
-          </BlockStack>
+          </div>
         )}
         <span className="cr-spacer" />
-        <span className="header-faces phone-hide">
-          {me && (thread.people?.length ?? 0) > 1 ? (
-            <span className="list-trailing" aria-label="People in this thread">
-              {thread.people!.map((p) => (
-                <LiveFace key={p} threadId={threadId} email={p} size={20} />
-              ))}
-            </span>
-          ) : null}
-          <RoleFaces roles={thread.roles} size="md" />
+        <span
+          className="header-meta phone-hide numeric"
+          title={[
+            starter ? `Started by ${starter}` : '',
+            `Started ${ago(thread.createdAt, now)}`,
+            thread.benched?.length ? `Without ${thread.benched.map((r) => labels[r] ?? r).join(', ')}` : '',
+            showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
+          ]
+            .filter(Boolean)
+            .join('\n')}
+        >
+          {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
+        </span>
+        {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
+        <span className="header-faces face-pile phone-hide" aria-label="In this thread">
+          {me && (thread.people?.length ?? 0) > 1
+            ? thread.people!.map((p) => <LiveFace key={p} threadId={threadId} email={p} size={24} />)
+            : null}
+          {thread.roles.map((r) => (
+            <RoleFace key={r} role={r} size="md" />
+          ))}
         </span>
         <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
         {cardless ? <IconButton icon="document" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}

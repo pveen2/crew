@@ -2,8 +2,8 @@ import type { PointerEvent } from 'react';
 
 /**
  * A drag handle between two panes, like T3 Code's (col-resize cursor, a 1px
- * line on hover). It sizes the pane before it (`target="before"`, e.g. the
- * Inbox list) or after it (`target="after"`, e.g. the preview).
+ * line on hover). It sizes the pane before it (`target="before"`) or after
+ * it (`target="after"`, e.g. the chat beside a doc).
  * Double-click resets to the default split.
  */
 export function PaneResizer({

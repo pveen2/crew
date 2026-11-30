@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { BlockStack, Button, InlineStack, Spinner, Text } from '@crew/ui';
+import { useEffect, useState } from 'react';
+import { BlockStack, Button, InlineStack, Modal, Spinner, Text } from '@crew/ui';
 import type { DocShare, DocSummary } from '@crew/protocol';
 import { loadDocShare, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
 import { ago, useNow } from './common';
@@ -12,15 +12,10 @@ import { ago, useNow } from './common';
  */
 export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => void }) {
   const share = useApp((s) => s.shares[threadId]);
-  const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const now = useNow(30_000);
-
-  useEffect(() => {
-    if (!ref.current?.open) ref.current?.showModal();
-  }, []);
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -45,9 +40,8 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
   };
 
   return (
-    <dialog ref={ref} className="server-login share-dialog" onCancel={(e) => (e.preventDefault(), onClose())} onClose={onClose}>
+    <Modal open onClose={onClose} title="Share this thread" className="share-dialog">
       <BlockStack gap="400">
-        <Text variant="headingMd">Share this thread</Text>
         {share ? (
           <>
             <Text tone="secondary">
@@ -94,12 +88,12 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
           )}
         </InlineStack>
       </BlockStack>
-    </dialog>
+    </Modal>
   );
 }
 
 /**
- * Share a doc read-only (the Docs tab). One link per doc: it shows the version that was shared,
+ * Share a doc read-only (the doc's page in its thread). One link per doc: it shows the version that was shared,
  * and the owner can point it at the version that is open. Markdown and HTML docs only; only on a
  * team server.
  */
@@ -124,7 +118,7 @@ export function DocShareButton({ summary }: { summary: DocSummary }) {
   if (!sharing || (summary.format !== 'markdown' && summary.format !== 'html')) return null;
   return (
     <>
-      <Button icon="link" aria-pressed={typeof share === 'object' && share !== null} onClick={() => setOpen(true)}>
+      <Button size="slim" icon="link" aria-pressed={typeof share === 'object' && share !== null} onClick={() => setOpen(true)}>
         {typeof share === 'object' && share !== null ? 'Shared' : 'Share'}
       </Button>
       {open && <DocShareDialog summary={summary} share={share} onShare={setShare} onClose={() => setOpen(false)} />}
@@ -143,7 +137,6 @@ function DocShareDialog({
   onShare: (share: DocShare | null) => void;
   onClose: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
@@ -151,10 +144,6 @@ function DocShareDialog({
   const known = share !== undefined && share !== 'failed';
   const link = known ? share : null;
   const other = Boolean(link && link.docId !== summary.id);
-
-  useEffect(() => {
-    if (!ref.current?.open) ref.current?.showModal();
-  }, []);
 
   const copy = async (url: string) => {
     try {
@@ -186,9 +175,8 @@ function DocShareDialog({
     });
 
   return (
-    <dialog ref={ref} className="server-login share-dialog" onCancel={(e) => (e.preventDefault(), onClose())} onClose={onClose}>
+    <Modal open onClose={onClose} title="Share this doc" className="share-dialog">
       <BlockStack gap="400">
-        <Text variant="headingMd">Share this doc</Text>
         {share === undefined ? (
           <Spinner label="Loading" />
         ) : share === 'failed' ? (
@@ -246,6 +234,6 @@ function DocShareDialog({
           ) : null}
         </InlineStack>
       </BlockStack>
-    </dialog>
+    </Modal>
   );
 }

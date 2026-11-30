@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Banner, BlockStack, Button, Card, InlineStack, Panel, SegmentedControl, Text, TextField } from '@crew/ui';
-import { useApp, type TeamInfo, type TeamSource, type WhereInfo } from '../store';
+import { useEffect, useMemo, useState } from 'react';
+import type { AgentActivity, RoleSummary } from '@crew/protocol';
+import { Banner, BlockStack, Button, Card, CardRowButton, InlineStack, Panel, SegmentedControl, Text, TextField } from '@crew/ui';
+import { navigate, useApp, type TeamInfo, type TeamSource, type WhereInfo } from '../store';
+import { RoleFace, engineName } from './common';
 
 /** The team's server. One for now, so choosing Server connects to it straight away. */
 const SERVER = 'crew.paul.studio';
@@ -182,7 +184,7 @@ function WhereCard() {
           {busy
             ? 'Switching…'
             : where.mode === 'server'
-              ? `On the team's server (${(where.url ?? SERVER).replace(/^https:\/\//, '')}): the same agents, threads and Inbox for everyone. You sign in with Google in your browser.`
+              ? `On the team's server (${(where.url ?? SERVER).replace(/^https:\/\//, '')}): the same agents and threads for everyone. You sign in with Google in your browser.`
               : 'Here, on your own engine sign-ins. Choose the team below.'}
         </Text>
         {where.fixed && <Banner tone="info">Set outside the app (a checkout or CREW_CONDUCTOR_URL), so it can't be changed here.</Banner>}
@@ -208,12 +210,83 @@ function Page({ children }: { children: React.ReactNode }) {
           <BlockStack>
             <Text variant="headingLg">Team</Text>
             <Text variant="bodyMd" tone="secondary">
-              Which agents this Crew runs, and where their definition comes from.
+              Your agents, and where their definition comes from.
             </Text>
           </BlockStack>
-          {children}
+          <Agents />
+          <BlockStack as="section" gap="200" aria-label="Where the team comes from">
+            <Text variant="headingMd">Where the team comes from</Text>
+            {children}
+          </BlockStack>
         </BlockStack>
       </div>
     </Panel>
+  );
+}
+
+/** Everyone on the team, and what each is doing right now. A card opens the thread they work in, or a new one to them. */
+function Agents() {
+  const roles = useApp((s) => s.roles);
+  const activity = useApp((s) => s.activity);
+  const byRole = useMemo(() => {
+    const m = new Map<string, AgentActivity[]>();
+    for (const a of activity) m.set(a.role, [...(m.get(a.role) ?? []), a]);
+    return m;
+  }, [activity]);
+  const working = new Set(activity.filter((a) => a.status === 'running' || a.status === 'queued').map((a) => a.role)).size;
+  if (!roles.length) return null;
+  return (
+    <BlockStack as="section" gap="200" aria-label="Agents">
+      <InlineStack gap="200">
+        <Text variant="headingMd">Agents</Text>
+        <Text variant="bodySm" tone="secondary">
+          {roles.length} · {working ? `${working} working now` : 'nobody working right now'}
+        </Text>
+      </InlineStack>
+      <div className="role-grid">
+        {roles.map((r) => (
+          <RoleCard key={r.name} role={r} activity={byRole.get(r.name) ?? []} />
+        ))}
+      </div>
+    </BlockStack>
+  );
+}
+
+function RoleCard({ role, activity }: { role: RoleSummary; activity: AgentActivity[] }) {
+  const working = activity.find((a) => a.status === 'running') ?? activity.find((a) => a.status === 'queued');
+  const attention = activity.find((a) => a.status === 'interrupted' || a.status === 'error');
+  const state = working
+    ? { label: working.status === 'queued' ? 'Queued' : 'Working', tone: 'info' as const }
+    : attention
+      ? { label: attention.status === 'error' ? 'Failed' : 'Interrupted', tone: 'caution' as const }
+      : { label: 'Idle', tone: 'secondary' as const };
+  const target = working ?? attention;
+  return (
+    <Card>
+      <CardRowButton
+        spacious
+        className="role-card"
+        title={target ? `${role.description}\nIn: ${target.threadTitle}` : role.description}
+        onClick={() =>
+          target ? navigate({ name: 'thread', threadId: target.threadId, sessionId: target.sessionId }) : navigate({ name: 'new', role: role.name })
+        }
+      >
+        <RoleFace role={role.name} size="2xl" decorative />
+        <BlockStack className="grow">
+          <Text as="span" variant="bodyLg" weight="semibold" leading="snug" truncate>
+            {role.label}
+          </Text>
+          <Text as="span" variant="caption" tone="secondary" leading="snug" truncate>
+            {working ? working.threadTitle : role.description}
+          </Text>
+          <Text as="span" variant="micro" tone="tertiary" leading="snug" truncate>
+            {engineName(role.engine)} · {role.model} · {role.permissions === 'draft' ? 'drafts' : role.permissions === 'code' ? 'code, pull requests' : 'read only'}
+          </Text>
+        </BlockStack>
+        <Text as="span" variant="caption" tone={state.tone} className="no-shrink">
+          {state.label}
+        </Text>
+      </CardRowButton>
+    </Card>
   );
 }

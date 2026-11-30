@@ -1,39 +1,96 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { ConnectionStatus, Thread } from '@crew/protocol';
-import { Button, IconButton, Icon, ListItem, NavItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, forMe, inScope, isNewDoc, navigate, personName, startConductor, signInConnection, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
-import { offerMacApp } from '../macApp';
-import { OnlineFace, PersonFace, RoleFaces, ScopeToggle, age, usageLabel, usageTitle, useNow } from './common';
+import { useEffect, useMemo } from 'react';
+import type { InboxItem, Thread } from '@crew/protocol';
+import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
+import { dmName, dmUnread, ensureThreads, forMe, isMine, navigate, personName, startConductor, togglePreview, useApp } from '../store';
+import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
-export function Sidebar() {
+/** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
+const askedForThread = new Set<string>();
+
+/** What one waiting item asks of the owner, in a line. */
+function waitingLine(item: InboxItem, roles: Record<string, string>, by: string): string {
+  const who = roles[item.role] ?? item.role;
+  switch (item.kind) {
+    case 'approval':
+      return who ? `${who}: ${item.title}` : item.title;
+    case 'pull_request':
+      return `Pull request to review: ${item.title}`;
+    case 'mention':
+      return by ? `${by} tagged you` : 'You were tagged';
+    case 'interrupted':
+      return who ? `${who} was interrupted` : 'Interrupted';
+    case 'error':
+      return who ? `${who} failed` : 'Failed';
+    default:
+      return who ? `${who} asks: ${item.title}` : item.title;
+  }
+}
+
+/**
+ * The whole app in one list: what waits on you first, then the other threads, then people.
+ * Everything else (docs, closed threads, the agents) is found with search, ⌘K.
+ */
+export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
-  const showSpend = useApp((s) => s.showSpend);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const threads = useApp((s) => s.threads);
+  const details = useApp((s) => s.details);
   const me = useApp((s) => s.me);
-  const scope = useApp((s) => s.scope);
-  const doneCount = useApp((s) => Object.keys(s.done).length);
+  const people = useApp((s) => s.people);
+  const showSpend = useApp((s) => s.showSpend);
+  const done = useApp((s) => s.done);
+  const doneCount = Object.keys(done).length;
   const inbox = useApp((s) => s.inbox);
   const inboxRead = useApp((s) => s.inboxRead);
-  // Docs lists one row per thread, so count threads with a new draft.
-  const newDocs = useApp((s) => (s.docs ? new Set(Object.values(s.docs).filter((d) => isNewDoc(d, s.docsSeen)).map((d) => d.threadId)).size : 0));
   const activity = useApp((s) => s.activity);
   const connection = useApp((s) => s.connection);
   const starting = useApp((s) => s.conductorStarting);
   const canStart = connection === 'offline' && Boolean(window.crewHost?.startConductor);
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
+  const labels = useRoleLabels();
   const now = useNow(1000);
+  const appUpdate = useUpdateWaiting(window.crewHost?.updateCheck);
+  const teamUpdate = useUpdateWaiting(window.crewHost?.teamCheck);
+  const update = appUpdate ?? teamUpdate;
 
-  const sorted = useMemo(
-    () => Object.values(threads).filter((t) => inScope(t, { me, scope })).sort((a, b) => b.updatedAt - a.updatedAt),
-    [threads, me, scope],
+  /**
+   * What waits on me, newest first, by thread. A closed thread still counts. On a team server a
+   * thread we know nothing about yet waits until it is loaded (it may be someone else's); a tag is
+   * always for me.
+   */
+  const { waiting, unknown } = useMemo(() => {
+    const byThread = new Map<string, InboxItem[]>();
+    const unknown = new Set<string>();
+    for (const i of Object.values(inbox)) {
+      if (!forMe(i, me)) continue;
+      const t = threads[i.threadId] ?? done[i.threadId] ?? details[i.threadId]?.thread;
+      if (!t) unknown.add(i.threadId);
+      if (t ? !isMine(t, me) : me && i.kind !== 'mention') continue;
+      byThread.set(i.threadId, [...(byThread.get(i.threadId) ?? []), i]);
+    }
+    const waiting = [...byThread.entries()]
+      .map(([threadId, items]) => ({ threadId, items: items.sort((a, b) => b.createdAt - a.createdAt) }))
+      .sort((a, b) => b.items[0]!.createdAt - a.items[0]!.createdAt);
+    return { waiting, unknown: [...unknown] };
+  }, [inbox, threads, done, details, me]);
+  const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
+  // A thread we know nothing about (closed, older than the Done list) is loaded once, for its
+  // title and whose it is. Once only: the thread cache is small, so asking again whenever it was
+  // dropped would load the same histories over and over.
+  useEffect(() => {
+    const ids = unknown.filter((id) => !askedForThread.has(id));
+    for (const id of ids) askedForThread.add(id);
+    if (ids.length) ensureThreads(ids);
+  }, [unknown.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rest = useMemo(
+    () =>
+      Object.values(threads)
+        .filter((t) => isMine(t, me) && !waitingIds.has(t.id))
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    [threads, me, waitingIds],
   );
-  // The Inbox count follows Mine / All too. An item whose thread is not loaded counts.
-  const inboxItems = Object.values(inbox).filter((i) => forMe(i, me) && (!threads[i.threadId] || inScope(threads[i.threadId], { me, scope })));
-  const unreadInbox = inboxItems.filter((i) => !inboxRead[i.id]);
-  const unreadThreads = new Set(unreadInbox.map((i) => i.threadId));
-  const workingCount = activity.filter((a) => a.status === 'running').length;
 
   /** Earliest start of running work per thread, for the "↻ 40s" meta. */
   const runningSince = useMemo(() => {
@@ -42,20 +99,27 @@ export function Sidebar() {
     return m;
   }, [activity]);
 
-  const attention = (t: Thread) => t.status === 'needs_you' || t.status === 'interrupted' || t.status === 'error' || unreadThreads.has(t.id);
+  // From the list you land in the thread's chat, also when a doc of it was open: that is where it waits on you.
+  const openThread = (threadId: string) => {
+    navigate({ name: 'thread', threadId });
+    togglePreview(false);
+  };
+  const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
+  const settingsLabel = me ? personName(me, people) : 'Settings';
+  const settingsTitle = update ? `${update.title.replace(/ Click to.*$/, '')} Open Settings to update.` : 'Settings';
 
   return (
     <nav className={cx('sidebar', collapsed && 'sidebar--collapsed')} aria-label="Main">
-      {/* Folded: an icon rail with the same destinations. */}
+      {/* Folded: an icon rail with the same few actions. */}
       <div className="sidebar-rail" inert={!collapsed}>
-        <IconButton tone="dark" size="md" icon="plus" label="New thread" title="New thread  ⌘N" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
-        <IconButton tone="dark" size="md" icon="threads" label="Threads" pressed={view.name === 'threads'} onClick={() => navigate({ name: 'threads' })} />
-        <span className="sidebar-rail-item">
-          <IconButton tone="dark" size="md" icon="inbox" label="Inbox" pressed={view.name === 'inbox'} onClick={() => navigate({ name: 'inbox' })} />
-          {inboxItems.length > 0 && <span className="cr-dot cr-dot--notification" aria-hidden />}
-        </span>
-        <IconButton tone="dark" size="md" icon="document" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
-        <IconButton tone="dark" size="md" icon="agents" label="Agents" pressed={view.name === 'agents'} onClick={() => navigate({ name: 'agents' })} />
+        <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
+        <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
+        {waiting[0] ? (
+          <span className="sidebar-rail-item">
+            <IconButton tone="dark" size="md" icon="inbox" label={`${waiting.length} waiting on you`} onClick={() => openThread(waiting[0]!.threadId)} />
+            <span className="cr-dot cr-dot--notification" aria-hidden />
+          </span>
+        ) : null}
         {me ? (
           <span className="sidebar-rail-item">
             <IconButton tone="dark" size="md" icon="chats" label="New message" pressed={view.name === 'message' || view.name === 'dm'} onClick={() => navigate({ name: 'message' })} />
@@ -63,8 +127,10 @@ export function Sidebar() {
           </span>
         ) : null}
         <span className="cr-spacer" />
-        <IconButton tone="dark" size="md" icon="checkCircle" label="Done" pressed={view.name === 'done'} onClick={() => navigate({ name: 'done' })} />
-        <IconButton tone="dark" size="md" icon="settings" label="Settings" pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
+        <span className="sidebar-rail-item">
+          <IconButton tone="dark" size="md" icon="settings" label={settingsTitle} pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
+          {update ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}
+        </span>
         {canStart ? (
           <IconButton tone="dark" size="md" icon={starting ? 'clock' : 'play'} label={starting ? 'Starting conductor…' : 'Start conductor'} disabled={starting} onClick={() => void startConductor()} />
         ) : connection !== 'online' && (
@@ -76,236 +142,196 @@ export function Sidebar() {
       </div>
 
       <div className="sidebar-full" inert={collapsed}>
-      <div className="sidebar-top">
-        <button type="button" className="sidebar-brand" title="Team: where the agents come from" onClick={() => navigate({ name: 'team' })}>
-          <span className="brand-tile" aria-hidden>
-            {teamName.slice(0, 1).toUpperCase()}
-          </span>
-          <Text as="span" variant="bodyLg" weight="semibold" tone="sidebar">
-            {teamName}
-          </Text>
-        </button>
-        <span className="cr-spacer" />
-      </div>
+        <div className="sidebar-top">
+          <button type="button" className="sidebar-brand" title="Team: your agents, and where they come from" onClick={() => navigate({ name: 'team' })}>
+            <span className="brand-tile" aria-hidden>
+              {teamName.slice(0, 1).toUpperCase()}
+            </span>
+            <Text as="span" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
+              {teamName}
+            </Text>
+          </button>
+          <span className="cr-spacer" />
+          <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
+          <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
+        </div>
 
-      <NavItem variant="raised" icon="plus" label="New thread" shortcut="⌘N" selected={view.name === 'new'} onClick={() => navigate({ name: 'new' })} className="sidebar-new" />
-      <NavItem icon="threads" label="Threads" selected={view.name === 'threads'} onClick={() => navigate({ name: 'threads' })} />
-      <NavItem
-        icon="inbox"
-        label="Inbox"
-        count={inboxItems.length}
-        // Red dot while anything in the Inbox waits for the owner, as in the design.
-        dot={inboxItems.length > 0}
-        selected={view.name === 'inbox'}
-        onClick={() => navigate({ name: 'inbox' })}
-      />
-      <NavItem icon="document" label="Docs" count={newDocs || undefined} selected={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
-      <NavItem
-        icon="agents"
-        label="Agents"
-        selected={view.name === 'agents'}
-        onClick={() => navigate({ name: 'agents' })}
-        count={workingCount || undefined}
-      />
+        <div className="sidebar-threads">
+          {waiting.length > 0 && (
+            <>
+              <div className="sidebar-section sidebar-section--first">
+                <span>Needs you</span>
+                <span className="numeric">{waiting.length}</span>
+              </div>
+              {waiting.map(({ threadId, items }) => {
+                const first = items[0]!;
+                const thread = threads[threadId] ?? details[threadId]?.thread;
+                const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
+                return (
+                  <ThreadRow
+                    key={threadId}
+                    title={thread?.title ?? first.title}
+                    thread={thread}
+                    status={items.length > 1 ? `${line} · and ${items.length - 1} more` : line}
+                    strong
+                    unread={items.some((i) => !inboxRead[i.id])}
+                    since={runningSince.get(threadId)}
+                    ts={first.createdAt}
+                    now={now}
+                    me={me}
+                    showSpend={showSpend}
+                    selected={selected(threadId)}
+                    onClick={() => openThread(threadId)}
+                  />
+                );
+              })}
+            </>
+          )}
 
-      {me ? <Messages /> : null}
-
-      <div className="sidebar-section">
-        <span>{me ? 'Threads' : 'Active threads'}</span>
-        {me ? <ScopeToggle tone="dark" /> : <span className="numeric">{sorted.length || ''}</span>}
-      </div>
-
-      <div className="sidebar-threads">
-        {sorted.length === 0 && (
-          <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-            {me && scope === 'mine' && Object.keys(threads).length
-              ? 'None of yours. All shows the whole team’s.'
-              : 'No threads yet. Start one with New thread.'}
-          </Text>
-        )}
-        {sorted.map((t) => {
-          const since = runningSince.get(t.id);
-          const strong = attention(t);
-          return (
-            <ListItem
-              key={t.id}
-              surface="dark"
-              title={t.title}
-              tooltip={t.title}
-              unread={strong}
-              selected={view.name === 'thread' && view.threadId === t.id}
-              onClick={() => navigate({ name: 'thread', threadId: t.id })}
-              meta={
-                since !== undefined ? (
-                  <>
-                    <Spinner size={11} label="Working" />
-                    <span>{age(since, now)}</span>
-                  </>
-                ) : (
-                  age(t.updatedAt, now)
-                )
-              }
-              subtitle={
-                <>
-                  <span className={strong ? 'sidebar-status-strong' : undefined}>{t.statusText}</span>
-                  {showSpend && usageLabel(t.usage) ? (
-                    <span className="sidebar-cost numeric" title={usageTitle(t.usage)}>
-                      {' · '}
-                      {usageLabel(t.usage)}
-                    </span>
-                  ) : null}
-                </>
-              }
-              trailing={
-                // Under All, someone else's thread shows who started it.
-                me && t.createdBy && t.createdBy !== me ? (
-                  <span className="list-trailing">
-                    <PersonFace email={t.createdBy} size={14} />
-                    <RoleFaces roles={t.roles} size="xs" />
-                  </span>
-                ) : (
-                  <RoleFaces roles={t.roles} size="xs" />
-                )
-              }
-            />
-          );
-        })}
-      </div>
-
-      <NavItem icon="checkCircle" label="Done" count={doneCount || undefined} selected={view.name === 'done'} onClick={() => navigate({ name: 'done' })} />
-
-      <div className="sidebar-footer">
-        <NavItem icon="settings" label="Settings" selected={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
-        {offerMacApp && <NavItem icon="download" label="Get the Mac app" onClick={() => navigate({ name: 'settings' })} />}
-        <UpdateButton working={workingCount} label="Update team" check={window.crewHost?.teamCheck} apply={window.crewHost?.teamApply} />
-        <UpdateButton working={workingCount} label="Update Crew" check={window.crewHost?.updateCheck} apply={window.crewHost?.updateApply} />
-        <Connections />
-        {/* Only shown when something is off; being connected is the normal state. */}
-        {connection !== 'online' && (
-          <div className={`sidebar-conn sidebar-conn--${connection}`}>
-            <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
-            <span role="status">{connection === 'connecting' ? 'Connecting…' : 'Conductor offline'}</span>
-            {canStart && <Button size="slim" icon="play" disabled={starting} aria-label="Start conductor" onClick={() => void startConductor()}>{starting ? 'Starting…' : 'Start'}</Button>}
+          <div className={cx('sidebar-section', waiting.length === 0 && 'sidebar-section--first')}>
+            <span>Threads</span>
           </div>
-        )}
-      </div>
+          {rest.length === 0 && (
+            <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
+              {waiting.length
+                ? 'Nothing else is open.'
+                : me && Object.keys(threads).length
+                  ? 'None of yours. Search (⌘K) finds the team’s.'
+                  : 'No threads yet. Start one with +.'}
+            </Text>
+          )}
+          {rest.map((t) => (
+            <ThreadRow
+              key={t.id}
+              title={t.title}
+              thread={t}
+              status={t.statusText}
+              since={runningSince.get(t.id)}
+              ts={t.updatedAt}
+              now={now}
+              me={me}
+              showSpend={showSpend}
+              selected={selected(t.id)}
+              onClick={() => openThread(t.id)}
+            />
+          ))}
+          {doneCount > 0 && (
+            <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
+              Show done · {doneCount}
+            </button>
+          )}
+
+          {me ? <People /> : null}
+        </div>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-account cr-focusable"
+            aria-current={view.name === 'settings' ? 'page' : undefined}
+            title={settingsTitle}
+            onClick={() => navigate({ name: 'settings' })}
+          >
+            {me ? <PersonFace email={me} size={18} /> : <Icon name="settings" size={16} />}
+            <span className="sidebar-account__name">{settingsLabel}</span>
+            {update ? <Dot tone="notification" label="An update is waiting" /> : null}
+          </button>
+          {/* Only shown when something is off; being connected is the normal state. */}
+          {connection !== 'online' && (
+            <div className={`sidebar-conn sidebar-conn--${connection}`}>
+              <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
+              <span role="status">{connection === 'connecting' ? 'Connecting…' : 'Conductor offline'}</span>
+              {canStart && (
+                <Button size="slim" icon="play" disabled={starting} aria-label="Start conductor" onClick={() => void startConductor()}>
+                  {starting ? 'Starting…' : 'Start'}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </nav>
   );
 }
 
 /**
- * Shows when an update is waiting. "Update Crew": new commits on main, or a new
- * release of the installed app. "Update team": new commits for a team from GitHub.
+ * A thread in the list: its title and when; under it what is happening (or what it asks of you)
+ * and what it spent; on the right the agents in it, and who started it when that is someone else.
  */
-function UpdateButton({
-  working,
-  label,
-  check,
-  apply,
+function ThreadRow({
+  title,
+  thread,
+  status,
+  strong,
+  unread,
+  since,
+  ts,
+  now,
+  me,
+  showSpend,
+  selected,
+  onClick,
 }: {
-  working: number;
-  label: string;
-  check?: () => Promise<UpdateInfo | null>;
-  apply?: () => Promise<string | null>;
+  title: string;
+  thread?: Thread;
+  status: string;
+  /** What waits on you: the status line in full ink. */
+  strong?: boolean;
+  unread?: boolean;
+  since?: number;
+  ts: number;
+  now: number;
+  me: string | null;
+  showSpend: boolean;
+  selected: boolean;
+  onClick: () => void;
 }) {
-  const [info, setInfo] = useState<UpdateInfo | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!check) return;
-    const run = () => void check().then(setInfo, () => {});
-    run();
-    const timer = setInterval(run, 10 * 60_000);
-    window.addEventListener(UPDATE_FOUND_EVENT, run);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener(UPDATE_FOUND_EVENT, run);
-    };
-  }, [check]);
-  if (!info) return null;
-
-  const update = async () => {
-    if (info.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
-    setBusy(true);
-    const error = await apply!();
-    // A git update of Crew quits the app. Otherwise the app stays: a team update
-    // restarts only the conductor, a release opens its download page.
-    setBusy(false);
-    if (error) window.alert(`Could not update:\n${error}`);
-    else setInfo(null);
-  };
-
+  const theirs = me && thread?.createdBy && thread.createdBy !== me ? thread.createdBy : null;
+  const spent = showSpend && thread ? usageLabel(thread.usage) : '';
   return (
-    <NavItem
-      icon="arrowUp"
-      label={label}
-      className="sidebar-update"
-      title={info.title}
-      disabled={busy}
-      onClick={() => void update()}
-      suffix={<span className="sidebar-tool-action">{busy ? <Spinner size={11} label="Updating" /> : info.badge}</span>}
+    <ListItem
+      surface="dark"
+      className={strong ? 'sidebar-waiting' : undefined}
+      title={title}
+      tooltip={title}
+      unread={unread}
+      selected={selected}
+      onClick={onClick}
+      meta={
+        since !== undefined ? (
+          <>
+            <Spinner size={11} label="Working" />
+            <span>{age(since, now)}</span>
+          </>
+        ) : (
+          age(ts, now)
+        )
+      }
+      subtitle={
+        <>
+          <span className={strong ? 'sidebar-status-strong' : undefined}>{status}</span>
+          {spent ? (
+            <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
+              {status ? ' · ' : ''}
+              {spent}
+            </span>
+          ) : null}
+        </>
+      }
+      trailing={
+        thread ? (
+          <span className="list-trailing">
+            {theirs ? <PersonFace email={theirs} size={14} /> : null}
+            <RoleFaces roles={thread.roles} size="xs" />
+          </span>
+        ) : undefined
+      }
     />
   );
 }
 
-const STATUS_TEXT: Record<ConnectionStatus['status'], string> = {
-  connected: 'Connected',
-  signed_out: 'Not signed in',
-  missing: 'Not installed',
-  unknown: 'Could not check',
-};
-
-function connectionTitle(c: ConnectionStatus, waiting: boolean): string {
-  const lines = [`${c.label}: ${STATUS_TEXT[c.status]}${c.onServer ? ' on the server' : ''}${c.detail ? ` (${c.detail})` : ''}`];
-  lines.push(c.usedBy.length ? `Used by ${c.usedBy.join(', ')}` : 'Not used by the team right now');
-  if (waiting) lines.push('Finish in Terminal. This updates when it is done.');
-  else if (c.onServer) lines.push('The server admin signs it in, once, for the whole team.');
-  else if (c.canSignIn) lines.push(c.status === 'missing' ? 'Click to install and sign in, in Terminal' : 'Click to sign in, in Terminal');
-  return lines.join('\n');
-}
-
-/** The engine CLIs and services the team uses. Click one that is not connected to sign in. */
-function Connections() {
-  const connections = useApp((s) => s.connections);
-  const signingIn = useApp((s) => s.signingIn);
-  // Connected tools drop out of the list; with everything connected there is no section.
-  // On a server only what the team uses: nobody can act on the rest from here.
-  const shown = connections.filter(
-    (c) => c.status !== 'connected' && (c.id !== 'shopify' || c.usedBy.length > 0) && (!c.onServer || c.usedBy.length > 0),
-  );
-  if (!shown.length) return null;
-
-  return (
-    <div className="sidebar-tools" role="group" aria-label="Connected tools">
-      <span className="cr-visually-hidden" role="status" aria-live="polite">
-        {shown.filter((c) => signingIn[c.id]).map((c) => `${c.label}: finish signing in in Terminal.`).join(' ')}
-      </span>
-      {shown.map((c) => {
-        const waiting = Boolean(signingIn[c.id]);
-        const ok = c.status === 'connected';
-        return (
-          <NavItem
-            key={c.id}
-            icon={ok ? 'checkCircle' : waiting ? 'clock' : c.status === 'unknown' ? 'question' : 'alert'}
-            label={c.label}
-            className={cx('sidebar-tool', `sidebar-tool--${c.status}`, !c.usedBy.length && 'sidebar-tool--unused')}
-            title={connectionTitle(c, waiting)}
-            disabled={ok || waiting || !c.canSignIn}
-            onClick={() => void signInConnection(c.id)}
-            suffix={
-              <span className="sidebar-tool-action">
-                {waiting ? <Spinner size={11} label="Waiting for sign-in" /> : ok ? null : c.canSignIn ? (c.status === 'missing' ? 'Install' : 'Sign in') : STATUS_TEXT[c.status]}
-              </span>
-            }
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-/** Direct messages (team server), like Slack's: one row per conversation, bold while unread. */
-function Messages() {
+/** Direct messages (team server): one row per conversation, laid out like a thread, bold while unread. */
+function People() {
   const view = useApp((s) => s.view);
   const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
@@ -317,29 +343,30 @@ function Messages() {
   return (
     <>
       <div className="sidebar-section">
-        <span>Messages</span>
+        <span>People</span>
         <IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />
       </div>
       {list.map((d) => {
-        const others = d.people.filter((p) => p !== me);
         const open = view.name === 'dm' && view.dmId === d.id;
         // "You: …" for mine; a name only in a group, where it is not obvious who wrote.
+        const others = d.people.filter((p) => p !== me);
         const who = d.last?.by === me ? 'You: ' : others.length > 1 && d.last ? `${personName(d.last.by, people)}: ` : '';
-        const last = d.last ? `${who}${d.last.text || 'Image'}` : '';
         return (
           <ListItem
             key={d.id}
             surface="dark"
             title={dmName(d, me, people)}
+            tooltip={dmName(d, me, people)}
             unread={!open && dmUnread(d, seen, me)}
             selected={open}
             onClick={() => navigate({ name: 'dm', dmId: d.id })}
             meta={age(d.updatedAt, now)}
-            subtitle={last}
+            // The same two lines as a thread: the last message under the name, the faces on the right.
+            subtitle={d.last ? `${who}${d.last.text || 'Image'}` : 'No messages yet'}
             trailing={
-              <span className="list-trailing">
+              <span className="list-trailing face-pile">
                 {others.slice(0, 3).map((p) => (
-                  <OnlineFace key={p} email={p} size={14} />
+                  <OnlineFace key={p} email={p} size={18} />
                 ))}
               </span>
             }

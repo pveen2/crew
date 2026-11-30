@@ -1,5 +1,13 @@
 /* App layout on top of @crew/ui. Every value comes from a token. */
 
+/* UI SDK (the search palette) puts its few behaviour styles in this layer; anything here wins over it. */
+@layer ui-sdk;
+@layer ui-sdk {
+  :where([data-slot][hidden]:not([hidden='until-found'])) {
+    display: none !important;
+  }
+}
+
 html,
 body,
 #root {
@@ -164,9 +172,6 @@ body,
   align-items: center;
   justify-content: center;
 }
-.sidebar-new {
-  margin-bottom: var(--cr-space-150);
-}
 .sidebar-section {
   display: flex;
   align-items: center;
@@ -195,53 +200,83 @@ body,
 .sidebar-empty {
   padding: var(--cr-space-200) var(--cr-space-300);
 }
+/* What a waiting thread asks of you: in full ink. */
 .sidebar-status-strong {
   color: var(--cr-color-text-sidebar-strong);
 }
+.sidebar-section--first {
+  margin-top: 0;
+}
+/* What waits on you: the thread, and under it what is asked. */
+.sidebar-waiting .cr-list-item__title {
+  color: var(--cr-color-text-sidebar-strong);
+  font-weight: var(--cr-font-weight-semibold);
+}
+/* Someone else's thread (under All): their face before the title. */
+.sidebar-thread-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  min-width: 0;
+  max-width: 100%;
+}
+.sidebar-thread-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* "Show done · 12": a quiet last row of the thread list. */
+.sidebar-more {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-sidebar-secondary);
+  padding: var(--cr-space-150) var(--cr-space-250);
+  border-radius: var(--cr-radius-200);
+  cursor: pointer;
+}
+.sidebar-more:hover,
+.sidebar-more[aria-current='page'] {
+  color: var(--cr-color-text-sidebar-strong);
+}
 .sidebar-footer {
-  border-top: 1px solid var(--cr-color-border-sidebar-divider);
   padding-top: var(--cr-space-150);
   margin-top: var(--cr-space-150);
 }
-/* Update button: shown only when main on GitHub is ahead. */
-.sidebar-update {
-  margin-bottom: var(--cr-space-150);
-}
-.sidebar-update .cr-nav-item__icon {
-  color: var(--cr-color-dot-notification);
-}
-/* Connected tools: engine sign-ins and services, above the conductor status. */
-.sidebar-tools {
+/* Your name (or Settings on a Mac with nobody signed in): opens Settings. A dot while an update waits. */
+.sidebar-account {
   display: flex;
-  flex-direction: column;
-  padding-bottom: var(--cr-space-150);
-  margin-bottom: var(--cr-space-150);
-  border-bottom: 1px solid var(--cr-color-border-sidebar-divider);
-}
-.sidebar-tool:disabled {
-  cursor: default;
-}
-.sidebar-tool:disabled:hover {
-  background: none;
-}
-.sidebar-tool--connected .cr-nav-item__icon {
-  color: var(--cr-color-text-sidebar-secondary);
-}
-.sidebar-tool--signed_out .cr-nav-item__icon,
-.sidebar-tool--missing .cr-nav-item__icon {
-  color: var(--cr-color-dot-notification);
-}
-.sidebar-tool--unused:not(.sidebar-tool--connected) .cr-nav-item__icon {
-  color: var(--cr-color-text-sidebar-secondary);
-}
-.sidebar-tool-action {
-  display: inline-flex;
   align-items: center;
-  font-size: var(--cr-font-size-288);
-  color: var(--cr-color-text-sidebar-secondary);
+  gap: var(--cr-space-250);
+  width: 100%;
+  height: var(--cr-height-nav);
+  padding: 0 var(--cr-space-250);
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: none;
+  color: var(--cr-color-text-sidebar);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-.sidebar-tool:not(:disabled):hover .sidebar-tool-action {
+.sidebar-account:hover {
+  background: var(--cr-color-bg-sidebar-hover);
+}
+.sidebar-account[aria-current='page'] {
+  background: var(--cr-color-bg-sidebar-selected);
   color: var(--cr-color-text-sidebar-strong);
+}
+.sidebar-account__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account .cr-dot {
+  position: static;
 }
 .sidebar-conn {
   display: flex;
@@ -347,10 +382,6 @@ body,
 .is-resizing iframe {
   pointer-events: none;
 }
-.pane-list {
-  flex: 0 1 var(--cr-width-inbox-list);
-  min-width: var(--cr-width-inbox-list-min);
-}
 .pane-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -424,6 +455,26 @@ body,
   display: inline-flex;
   margin-right: var(--cr-space-150);
   --cr-face-ring: var(--cr-color-bg-surface);
+}
+/* Faces that overlap, each with a ring in the background colour, people and agents alike. */
+.face-pile {
+  align-items: center;
+}
+.face-pile > * + * {
+  margin-left: calc(-1 * var(--cr-space-150));
+}
+/* Each face on top of the one before it, so the agents (last) sit in front of the people. */
+.face-pile > * {
+  position: relative;
+}
+.face-pile > .cr-face {
+  background: var(--cr-face-ring);
+}
+.face-pile > .cr-face,
+.face-pile .person-face {
+  border-radius: 50%;
+  background-clip: padding-box;
+  box-shadow: 0 0 0 var(--cr-space-050) var(--cr-face-ring);
 }
 
 .chat {
@@ -860,24 +911,6 @@ body,
   font-size: 1.12em;
   letter-spacing: 0;
 }
-
-/* ------------------------------------------------------------------ inbox cards */
-
-.inbox-cards {
-  max-width: var(--cr-width-reading);
-  margin: 0 auto;
-  padding: var(--cr-space-500) var(--cr-space-400);
-}
-.inbox-card {
-  scroll-margin: var(--cr-space-400);
-}
-.inbox-card--focused {
-  box-shadow: 0 0 0 2px var(--cr-color-border-focus);
-}
-.inbox-card-meta {
-  min-width: 0;
-  color: var(--cr-color-text-secondary);
-}
 .inbox-card-actions {
   padding-top: var(--cr-space-100);
 }
@@ -889,26 +922,9 @@ body,
   flex-basis: 100%;
   text-align: right;
 }
-.inbox-empty {
-  min-height: 60vh;
-}
 
-/* ------------------------------------------------------------------ inbox */
+/* ------------------------------------------------------------------ answers */
 
-.inbox-kind-strong {
-  color: var(--cr-color-text);
-}
-.detail-title {
-  min-width: 0;
-  flex: 0 1 auto;
-}
-.detail-title h1 {
-  min-width: 5em;
-}
-.doc-age {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
 .reading {
   max-width: var(--cr-width-reading);
   padding: var(--cr-space-700);
@@ -938,11 +954,6 @@ body,
   min-height: var(--cr-height-header);
   height: 100%;
 }
-.working-time {
-  flex: 0 0 auto;
-  min-width: var(--cr-width-time);
-  text-align: right;
-}
 .card-empty {
   padding: var(--cr-space-300) var(--cr-space-350);
 }
@@ -951,6 +962,38 @@ body,
   max-width: var(--cr-width-reading);
   margin: 0 auto;
   padding: clamp(var(--cr-space-800), 14vh, calc(var(--cr-space-1000) * 4)) var(--cr-space-600) var(--cr-space-1000);
+}
+/* Suggestions under the box: quiet lines, as Linear's empty states. */
+.suggestions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cr-space-050);
+}
+.suggestion {
+  max-width: 100%;
+  padding: var(--cr-space-150) var(--cr-space-250);
+  margin-left: calc(-1 * var(--cr-space-250));
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: none;
+  color: var(--cr-color-text-secondary);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.suggestion:hover {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+/* The thread header's quiet meta: spend (or age), the details on hover. */
+.header-meta {
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+  white-space: nowrap;
 }
 .to-label {
   padding-left: var(--cr-space-150);
@@ -965,7 +1008,7 @@ body,
   gap: var(--cr-space-100);
   height: var(--cr-height-control-sm);
   padding: 0 var(--cr-space-150) 0 var(--cr-space-100);
-  border: 1px solid var(--cr-color-border);
+  border: 1px solid transparent;
   border-radius: var(--cr-radius-250);
   background: transparent;
   color: var(--cr-color-text);
@@ -981,7 +1024,7 @@ body,
   box-shadow: var(--cr-focus-ring);
 }
 .team-toggle--off {
-  border-style: dashed;
+  border: 1px dashed var(--cr-color-border);
   color: var(--cr-color-text-tertiary);
   text-decoration: line-through;
 }
@@ -1358,12 +1401,6 @@ body,
   border-radius: var(--cr-radius-300);
 }
 
-/* Face tooltips in the dark sidebar: light, so they stand out. */
-:root:not([data-sidebar='light']) .sidebar .cr-tip {
-  background: var(--cr-color-bg-surface);
-  color: var(--cr-color-text);
-}
-
 .working-line {
   min-height: 24px;
 }
@@ -1409,6 +1446,10 @@ body,
 .settings-row {
   align-items: center;
   padding: var(--cr-space-400);
+}
+/* A card laid out top to bottom (Crew for Mac, spend): everything starts at the left. */
+.settings-row.cr-stack--block {
+  align-items: stretch;
 }
 .settings-row__text {
   flex: 1 1 auto;
@@ -1564,19 +1605,7 @@ body,
   user-select: all;
 }
 
-/* A tool signing in on the team's server (ServerLoginDialog). */
-.server-login {
-  width: min(440px, calc(100vw - 48px));
-  padding: 24px;
-  border: 1px solid var(--cr-color-border-elevated);
-  border-radius: 14px;
-  background: var(--cr-color-bg-surface);
-  color: inherit;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-}
-.server-login::backdrop {
-  background: rgba(0, 0, 0, 0.35);
-}
+/* A tool signing in on the team's server (ServerLoginDialog, a .cr-modal). */
 .server-login-code {
   font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
   letter-spacing: 0.08em;
@@ -1602,14 +1631,10 @@ body,
 
 /* ------------------------------------------------------------------ phone (the web app) */
 
-/* Only on a phone: the top bar's team name and New thread, the Inbox's back button. */
+/* Only on a phone: the top bar's team name and New thread. */
 .titlebar-team,
-.titlebar-new,
-.phone-only {
+.titlebar-new {
   display: none !important;
-}
-.inbox-detail-actions {
-  display: contents;
 }
 .nav-backdrop {
   display: none;
@@ -1646,9 +1671,6 @@ body,
     font-weight: var(--cr-font-weight-semibold);
   }
   .titlebar-new {
-    display: inline-flex !important;
-  }
-  .phone-only {
     display: inline-flex !important;
   }
   .phone-hide {
@@ -1726,10 +1748,6 @@ body,
   .pane-resizer {
     display: none;
   }
-  .pane-list {
-    flex: 1 1 auto !important;
-    min-width: 0;
-  }
   .pane-main--chat {
     min-width: 0;
   }
@@ -1771,28 +1789,6 @@ body,
   }
   .answer-form {
     flex-wrap: wrap;
-  }
-
-  /* Inbox item: title on the first row, the actions under it. */
-  .inbox-detail-header {
-    flex-wrap: wrap;
-    height: auto;
-    padding-block: var(--cr-space-150);
-    row-gap: var(--cr-space-150);
-  }
-  .inbox-detail-header .detail-title {
-    flex: 1 1 0;
-  }
-  .inbox-detail-header .cr-spacer,
-  .inbox-detail-header .header-gap {
-    display: none;
-  }
-  .inbox-detail-actions {
-    display: flex;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--cr-space-150);
   }
 
   /* ---- Made for a finger, as in the ChatGPT and Claude apps. ---- */
@@ -1854,8 +1850,7 @@ body,
   .threads-list {
     padding: var(--cr-space-200) var(--cr-space-150);
   }
-  .threads-list .cr-list-item,
-  .pane-list .cr-list-item {
+  .threads-list .cr-list-item {
     padding-block: var(--cr-space-300);
   }
 
@@ -2080,8 +2075,8 @@ body,
 .md mark {
   padding: 0 3px;
   border-radius: 4px;
-  background: #fde7f0;
-  color: #b8306b;
+  background: var(--cr-color-bg-mention);
+  color: var(--cr-color-text-mention);
   font-weight: 500;
 }
 .held-line {
@@ -2089,10 +2084,6 @@ body,
 }
 
 /* A DM: the thread's chat bubbles. A quick run of messages from one person sits closer together. */
-.dm-header-faces {
-  display: inline-flex;
-  gap: 4px;
-}
 .dm-older {
   align-self: center;
 }
@@ -2160,6 +2151,7 @@ body,
   border-radius: 4px;
 }
 .dm-chip__remove {
+  display: inline-flex;
   border: 0;
   background: none;
   padding: 0 4px;
@@ -2173,38 +2165,17 @@ body,
   color: var(--cr-color-text);
 }
 .dm-to__list {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% - 4px);
-  left: var(--cr-space-400);
-  right: var(--cr-space-400);
+  /* A .cr-pop under the To: field, as wide as it. */
+  width: min(var(--anchor-width, 600px), calc(100vw - 32px));
   max-height: 320px;
-  overflow-y: auto;
-  padding: 6px;
-  border: 1px solid var(--cr-color-border);
-  border-radius: 10px;
-  background: var(--cr-color-bg-surface);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
 }
-.dm-to__option {
-  display: flex;
-  align-items: center;
+.dm-to__option.cr-menu__item {
   gap: 10px;
-  width: 100%;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--cr-color-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  height: auto;
+  min-height: 38px;
 }
 .dm-to__option .person-face {
   border-radius: 6px;
-}
-.dm-to__option--active {
-  background: var(--cr-color-bg-fill-selected);
 }
 .dm-to__name {
   font-weight: 600;
@@ -2223,7 +2194,7 @@ body,
   color: var(--cr-color-text-secondary);
 }
 .dm-to__status--on {
-  color: #16a34a;
+  color: var(--cr-color-text-success);
 }
 .dm-to__empty {
   margin: 0;
@@ -2329,7 +2300,101 @@ body,
   }
 }
 
-/* Finished subagents: one quiet line that opens the card. */
+/* The agents the lead asked: one line each, actions on hover (Linear's sub-issues). */
+.sub-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+  min-width: 0;
+}
+.sub-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sub-line__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  min-height: 32px;
+  padding: 0 var(--cr-space-150);
+  margin: 0 calc(-1 * var(--cr-space-150));
+  border-radius: var(--cr-radius-250);
+}
+.sub-line__row:hover,
+.sub-line__row:focus-within {
+  background: var(--cr-color-bg-fill-hover);
+}
+.sub-line__face {
+  flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sub-line__toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-200);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sub-line__name {
+  flex: 0 0 auto;
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text);
+}
+.sub-line__what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cr-color-text-secondary);
+}
+.sub-line__meta {
+  flex: 0 0 auto;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.sub-line__meta--caution {
+  color: var(--cr-color-text-caution, #8a6116);
+}
+.sub-line__meta--critical {
+  color: var(--cr-color-text-critical);
+}
+/* Actions show on hover or focus, so the list stays calm. */
+.sub-line__actions {
+  flex: 0 0 auto;
+  display: none;
+  align-items: center;
+  gap: var(--cr-space-050);
+}
+.sub-line__row:hover .sub-line__actions,
+.sub-line__row:focus-within .sub-line__actions,
+.sub-line--interrupted .sub-line__actions,
+.sub-line--error .sub-line__actions {
+  display: inline-flex;
+}
+.sub-line__row:hover .sub-line__meta,
+.sub-line__row:focus-within .sub-line__meta {
+  display: none;
+}
+.sub-line__details {
+  padding: var(--cr-space-200) 0 var(--cr-space-300) calc(16px + var(--cr-space-250));
+}
+@media (hover: none) {
+  .sub-line__actions {
+    display: inline-flex;
+  }
+}
+
+/* Finished subagents: one quiet line that opens their lines. */
 .sub-summary {
   display: flex;
   flex-direction: column;
@@ -2416,49 +2481,9 @@ body,
   font-weight: var(--cr-font-weight-medium);
 }
 
-/* The ··· menu. */
-.more-menu {
-  position: relative;
-  display: inline-flex;
-}
-.more-menu__list {
-  position: fixed;
-  z-index: 30;
-  max-height: min(360px, 60vh);
-  overflow-y: auto;
-  min-width: 168px;
-  padding: var(--cr-space-100);
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--cr-radius-400);
-  background: var(--cr-color-bg-surface);
-  box-shadow: var(--cr-shadow-card-elevated);
-}
-.more-menu__item {
-  padding: var(--cr-space-150) var(--cr-space-250);
-  border: 0;
-  border-radius: var(--cr-radius-250);
-  background: transparent;
-  color: var(--cr-color-text);
-  font: inherit;
-  font-size: var(--cr-font-size-338);
-  text-align: left;
-  cursor: pointer;
-}
-.more-menu__item:hover,
-.more-menu__item:focus-visible {
-  background: var(--cr-color-bg-fill-hover);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .more-menu__list {
-    transition: opacity 120ms ease-out, transform 120ms ease-out;
-  }
-  @starting-style {
-    .more-menu__list {
-      opacity: 0;
-      transform: translateY(-2px);
-    }
-  }
+/* The ··· menu's button; the menu itself is .cr-menu (@crew/ui). */
+.more-menu__button {
+  flex: 0 0 auto;
 }
 
 /* A doc as a page: "Thread / Doc" in the header, the thread part goes back. */
@@ -2502,6 +2527,18 @@ body,
   font-weight: var(--cr-font-weight-semibold);
 }
 
+/* A doc page with the chat beside it is narrow: the doc's name gets the room, the thread's
+   name goes (the back arrow still leads there). */
+.pane-doc {
+  container-type: inline-size;
+}
+@container (max-width: 760px) {
+  .doc-crumbs__thread,
+  .doc-crumbs__sep {
+    display: none;
+  }
+}
+
 /* The chat beside a doc: narrower than the page, so less padding. */
 .pane-chat-beside {
   flex: 0 1 400px;
@@ -2520,7 +2557,8 @@ body,
 /* The doc's source line sits in the page column, above the title. */
 .doc-page-meta {
   flex: 0 0 auto;
-  padding: var(--cr-space-500) var(--cr-space-700) 0;
+  /* Room under the source line, so a doc that opens with a table does not touch it. */
+  padding: var(--cr-space-500) var(--cr-space-700) var(--cr-space-400);
 }
 .doc-page-meta > .preview-bar {
   max-width: 68ch;
@@ -2529,7 +2567,8 @@ body,
   padding: 0 !important;
   font-size: var(--cr-font-size-400);
 }
-.doc-page-meta + .doc-frame--page .doc-scroll {
+.doc-page-meta + .doc-frame--page .doc-scroll,
+.doc-page-meta + .select-ask-area .doc-scroll {
   padding-top: var(--cr-space-400);
 }
 @media (max-width: 760px) {
@@ -2604,4 +2643,190 @@ body,
       transform: translateY(2px);
     }
   }
+}
+
+/* ------------------------------------------------------------------ search (⌘K) */
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.18);
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.palette-backdrop:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+.palette {
+  position: fixed;
+  top: 18vh;
+  left: 50%;
+  translate: -50% 0;
+  width: min(560px, calc(100vw - 2 * var(--cr-space-400)));
+  max-height: min(440px, 64vh);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface);
+  color: var(--cr-color-text);
+  box-shadow:
+    0 0 0 1px var(--cr-color-border-elevated),
+    0 16px 48px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+  transition:
+    opacity var(--cr-duration-fast) var(--cr-easing),
+    scale var(--cr-duration-fast) var(--cr-easing);
+}
+.palette:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.98;
+}
+.palette [data-slot='command'] {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+}
+.palette__field {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  padding: 0 var(--cr-space-400);
+  height: 48px;
+  border-bottom: 1px solid var(--cr-color-border-subtle);
+  color: var(--cr-color-text-secondary);
+}
+.palette__field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--cr-font-size-350);
+  color: var(--cr-color-text);
+}
+.palette__field input::placeholder {
+  color: var(--cr-color-text-tertiary);
+}
+.palette__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--cr-space-150);
+  scrollbar-width: thin;
+}
+.palette__label {
+  padding: var(--cr-space-200) var(--cr-space-250) var(--cr-space-050);
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+}
+.palette__item {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  height: 34px;
+  padding: 0 var(--cr-space-250);
+  border-radius: var(--cr-radius-250);
+  cursor: default;
+}
+.palette__item[data-highlighted] {
+  background: var(--cr-color-bg-fill-selected);
+}
+.palette__icon {
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cr-color-text-secondary);
+}
+.palette__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette__meta {
+  flex: 0 0 auto;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+/* Always in the page; shown only while nothing matches. */
+.palette__empty:not([data-empty]) {
+  display: none;
+}
+.palette__empty {
+  padding: var(--cr-space-500) var(--cr-space-400);
+  text-align: center;
+  color: var(--cr-color-text-secondary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .palette,
+  .palette-backdrop {
+    transition: none;
+  }
+}
+
+/* Settings → Connections: a heading, then one row per tool, as Linear's integration lists. */
+.settings-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-050);
+  padding: var(--cr-space-400);
+}
+.connection-row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-300);
+  padding: var(--cr-space-300) var(--cr-space-400);
+  border-top: 1px solid var(--cr-color-border-subtle);
+}
+.connection-row__dot {
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cr-color-text-caution);
+}
+.connection-row__dot--ok {
+  background: #22c55e;
+}
+.connection-row__dot--waiting {
+  background: var(--cr-color-text-tertiary);
+}
+.connection-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* An approval in the thread: who asks what on one line, then Details and the decision. */
+.approval {
+  padding: var(--cr-space-350) var(--cr-space-400);
+}
+.approval__ask {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cr-space-200);
+}
+.approval__ask > .cr-face {
+  margin-top: 1px;
+}
+.approval__who {
+  color: var(--cr-color-text-secondary);
+  font-weight: var(--cr-font-weight-regular);
+}
+.approval__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  margin-top: var(--cr-space-250);
+}
+.approval__details {
+  font-size: var(--cr-font-size-313);
+}
+.approval__body {
+  padding-top: var(--cr-space-300);
 }
