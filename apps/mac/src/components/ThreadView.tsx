@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CrewEvent, Session, TurnStatus } from '@crew/protocol';
 import {
   Badge,
@@ -1211,6 +1211,44 @@ function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolea
   );
 }
 
+// Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
+// Kept outside the view, which is made fresh when you switch agents with the doc open. The place is
+// the first message whose top is in view and how far it sits from the top, so a section that opens or
+// closes above does not move it. Its first words find it again if a row above it went away meanwhile.
+type ChatPlace = { index: number; offset: number; text: string; stick: boolean };
+const chatPlaces = new Map<string, ChatPlace>();
+
+function chatPlace(el: HTMLElement, stick: boolean): ChatPlace {
+  const kids = el.firstElementChild?.children;
+  const box = el.getBoundingClientRect();
+  if (!kids?.length) return { index: 0, offset: 0, text: '', stick };
+  // The first one whose bottom is below the top edge (they are in order, so a binary search).
+  let lo = 0;
+  let hi = kids.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kids[mid]!.getBoundingClientRect().bottom > box.top) hi = mid;
+    else lo = mid + 1;
+  }
+  // Cut off at the top: the next one, if it starts in view (the cut one may open or close).
+  const next = kids[lo + 1];
+  if (kids[lo]!.getBoundingClientRect().top < box.top && next && next.getBoundingClientRect().top < box.bottom) lo += 1;
+  const kid = kids[lo]!;
+  return { index: lo, offset: kid.getBoundingClientRect().top - box.top, text: (kid.textContent ?? '').slice(0, 80), stick };
+}
+
+/** The row a place points at: the same first words near where it was, else the same position. */
+function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
+  const kids = el.firstElementChild?.children;
+  if (!kids) return undefined;
+  for (let d = 0; d <= 5 && p.text; d++) {
+    for (const i of d ? [p.index - d, p.index + d] : [p.index]) {
+      if ((kids[i]?.textContent ?? '').slice(0, 80) === p.text) return kids[i];
+    }
+  }
+  return kids[p.index];
+}
+
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   const loadError = useApp((s) => s.loadErrors[threadId]);
@@ -1222,6 +1260,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // The lead's chat is the same with or without its id in the route.
+  const placeKey = `${threadId}:${sessionId && sessionId !== thread?.rootSessionId ? sessionId : ''}`;
   const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
@@ -1241,7 +1281,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (!reading) setChatBeside(false);
   }, [reading]);
-  // ⌘J: the chat beside the page. Esc: close the chat, then the page.
+  // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
     if (!reading) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1256,18 +1296,35 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
-      if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
-      if (chatBeside) setChatBeside(false);
-      else togglePreview(false);
+      if (document.querySelector('dialog[open], [role="dialog"], .more-menu__list, .select-ask')) return;
+      e.preventDefault();
+      togglePreview(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [reading, chatBeside]);
+  }, [reading]);
 
+  // Back from a doc: the chat at its place. Before the effects below, so they follow the restored stick.
+  const wasReading = useRef(reading);
+  // Opened fresh (not from a doc): places from an earlier visit do not count, for any agent.
+  useEffect(() => {
+    if (!wasReading.current) chatPlaces.clear();
+  }, [placeKey]);
+  useLayoutEffect(() => {
+    const left = wasReading.current && !reading;
+    wasReading.current = reading;
+    const el = scroller.current;
+    if (!left || !el) return;
+    const p = chatPlaces.get(placeKey);
+    // Never scrolled: it was at the bottom, following along.
+    stick.current = p?.stick ?? true;
+    const kid = p && !p.stick ? placeRow(el, p) : undefined;
+    if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
+  }, [reading, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, data?.events.length, chatShown]);
+  }, [items.length, data?.events.length, chatShown, reading]);
   // A message that grows while it is written: stay at the bottom, unless scrolled up.
   const hasData = Boolean(data && session);
   useEffect(() => {
@@ -1279,7 +1336,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [hasData, chatShown]);
+  }, [hasData, chatShown, reading]);
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
@@ -1319,6 +1376,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          // The chat beside a doc is narrower: only the full chat's place counts.
+          if (!reading) chatPlaces.set(placeKey, chatPlace(el, stick.current));
         }}
       >
         <div className="chat">
