@@ -23,6 +23,7 @@ import type {
   Thread,
   ThreadDetailResponse,
   ThreadShare,
+  DocShare,
   ClientMessage,
   Person,
   Turn,
@@ -1306,6 +1307,21 @@ export async function shareThread(threadId: string): Promise<ThreadShare> {
   const { share } = await api<{ share: ThreadShare }>('POST', `/api/threads/${threadId}/share`);
   set((s) => ({ shares: { ...s.shares, [threadId]: share } }));
   return share;
+}
+
+/** A doc's share link (every version of the doc shares one), or null when it is not shared. Not cached. */
+export async function loadDocShare(docId: string): Promise<DocShare | null> {
+  return (await api<{ share: DocShare | null }>('GET', `/api/docs/${encodeURIComponent(docId)}/share`)).share;
+}
+
+/** Shares this version of a doc read-only, or points the doc's link at it. */
+export async function shareDoc(docId: string): Promise<DocShare> {
+  return (await api<{ share: DocShare }>('POST', `/api/docs/${encodeURIComponent(docId)}/share`)).share;
+}
+
+/** Stops sharing the doc: its link stops working. */
+export async function unshareDoc(docId: string): Promise<void> {
+  await api('POST', `/api/docs/${encodeURIComponent(docId)}/unshare`);
 }
 
 /** Stops sharing: the link stops working. */

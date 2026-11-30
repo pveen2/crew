@@ -1935,6 +1935,18 @@ body,
   max-height: 320px;
   border-radius: var(--cr-radius-400, 8px);
 }
+/* A shared HTML doc fills the page under the header. */
+.share-page--doc {
+  display: flex;
+  flex-direction: column;
+}
+.share-doc-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--cr-space-400);
+}
 @media (max-width: 640px) {
   .share-header__inner {
     padding: var(--cr-space-300) var(--cr-space-400);

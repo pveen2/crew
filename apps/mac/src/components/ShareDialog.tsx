@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BlockStack, Button, IconButton, InlineStack, Text } from '@crew/ui';
-import { shareThread, unshareThread, useApp } from '../store';
+import type { DocShare, DocSummary } from '@crew/protocol';
+import { loadDocShare, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
 import { ago, useNow } from './common';
 
 /**
@@ -107,6 +108,150 @@ function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => v
               Create link
             </Button>
           )}
+        </InlineStack>
+      </BlockStack>
+    </dialog>
+  );
+}
+
+/**
+ * Share a doc read-only (the Docs tab). One link per doc: it shows the version that was shared,
+ * and the owner can point it at the version that is open. Markdown and HTML docs only; only on a
+ * team server.
+ */
+export function DocShareButton({ summary }: { summary: DocSummary }) {
+  const sharing = useApp((s) => s.sharing);
+  const [open, setOpen] = useState(false);
+  const [share, setShare] = useState<DocShare | null | undefined>(undefined);
+  useEffect(() => {
+    if (!sharing) return;
+    let live = true;
+    setShare(undefined);
+    loadDocShare(summary.id).then(
+      (s) => live && setShare(s),
+      () => live && setShare(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [sharing, summary.id]);
+  if (!sharing || (summary.format !== 'markdown' && summary.format !== 'html')) return null;
+  return (
+    <>
+      <Button icon="link" aria-pressed={Boolean(share)} onClick={() => setOpen(true)}>
+        {share ? 'Shared' : 'Share'}
+      </Button>
+      {open && <DocShareDialog summary={summary} share={share ?? null} onShare={setShare} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function DocShareDialog({
+  summary,
+  share,
+  onShare,
+  onClose,
+}: {
+  summary: DocSummary;
+  share: DocShare | null;
+  onShare: (share: DocShare | null) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const now = useNow(30_000);
+  const other = Boolean(share && share.docId !== summary.id);
+
+  useEffect(() => {
+    if (!ref.current?.open) ref.current?.showModal();
+  }, []);
+
+  const copy = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setError('Could not copy. Select the link and copy it.');
+    }
+  };
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError('');
+    try {
+      await fn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shareThis = () =>
+    act(async () => {
+      const next = await shareDoc(summary.id);
+      onShare(next);
+      if (!share) await copy(next.url);
+    });
+
+  return (
+    <dialog ref={ref} className="server-login share-dialog" onCancel={(e) => (e.preventDefault(), onClose())} onClose={onClose}>
+      <BlockStack gap="400">
+        <Text variant="headingMd">Share this doc</Text>
+        {share ? (
+          <>
+            <Text tone="secondary">
+              {other
+                ? `The link shows another version of this doc, shared ${ago(share.sharedAt, now)}. `
+                : `Anyone with the link can read this version, shared ${ago(share.sharedAt, now)}, without signing in. `}
+              Newer versions are not shared until you share them here; the link stays the same.
+            </Text>
+            <InlineStack gap="200" blockAlign="center">
+              <input className="share-url grow" readOnly value={share.url} onFocus={(e) => e.currentTarget.select()} aria-label="Share link" />
+              <Button variant="primary" icon={copied ? 'check' : 'copy'} onClick={() => void copy(share.url)}>
+                {copied ? 'Copied' : 'Copy'}
+              </Button>
+            </InlineStack>
+          </>
+        ) : (
+          <Text tone="secondary">
+            Makes a read-only link to this version of the doc. Anyone with the link can read it, without signing in. The thread it came from
+            is not shared.
+          </Text>
+        )}
+        {error && <Text tone="critical">{error}</Text>}
+        <InlineStack gap="200" align="end">
+          {share && (
+            <Button
+              variant="tertiary"
+              className="share-stop"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await unshareDoc(summary.id);
+                  onShare(null);
+                })
+              }
+            >
+              Stop sharing
+            </Button>
+          )}
+          <span className="cr-spacer" />
+          <Button variant="secondary" onClick={onClose}>
+            Done
+          </Button>
+          {!share ? (
+            <Button variant="primary" icon="link" disabled={busy} onClick={() => void shareThis()}>
+              Create link
+            </Button>
+          ) : other ? (
+            <Button icon="reload" disabled={busy} onClick={() => void shareThis()}>
+              Show this version
+            </Button>
+          ) : null}
         </InlineStack>
       </BlockStack>
     </dialog>

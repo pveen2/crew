@@ -27,6 +27,7 @@ import type {
   QuestionOption,
   RoleSummary,
   ServerMessage,
+  SharedDoc,
   SharedItem,
   SharedThread,
   StateResponse,
@@ -663,9 +664,35 @@ export class Runtime {
     this.store.deleteShare(threadId);
   }
 
-  sharedSnapshot(token: string): SharedThread | undefined {
+  /** What a link shows: a thread's snapshot, or a doc's. */
+  sharedSnapshot(token: string): SharedThread | SharedDoc | undefined {
     const share = this.store.shareByToken(token);
-    return share && (JSON.parse(share.snapshot) as SharedThread);
+    if (share) return JSON.parse(share.snapshot) as SharedThread;
+    const doc = this.store.docShareByToken(token);
+    return doc && (JSON.parse(doc.snapshot) as SharedDoc);
+  }
+
+  /** A doc's link (one per doc: every version in its thread), if it is shared. */
+  docShareOf(docId: string): { token: string; docId: string; sharedAt: number } | undefined {
+    const a = this.store.artifact(docId);
+    return a?.shownAt ? this.store.docShareOfThread(a.threadId) : undefined;
+  }
+
+  /** Shares this version of a doc, or points the doc's link at it. Markdown and HTML only. */
+  async shareDoc(docId: string, by: string | null): Promise<{ token: string; docId: string; sharedAt: number }> {
+    const a = this.store.artifact(docId);
+    if (!a?.shownAt) throw new Error('No such doc');
+    if (a.format !== 'markdown' && a.format !== 'html') throw new Error('Only Markdown and HTML docs can be shared.');
+    const crew = await loadCrew();
+    const agent = crew.agents[a.agent]?.label || a.agent;
+    const snapshot: SharedDoc = { kind: 'doc', team: crew.config.name, title: a.title, agent, format: a.format, content: a.content, status: a.status ?? 'draft', sharedAt: Date.now() };
+    const token = this.store.saveDocShare(a.threadId, docId, randomBytes(32).toString('base64url'), JSON.stringify(snapshot), snapshot.sharedAt, by);
+    return { token, docId, sharedAt: snapshot.sharedAt };
+  }
+
+  unshareDoc(docId: string): void {
+    const a = this.store.artifact(docId);
+    if (a) this.store.deleteDocShare(a.threadId);
   }
 
   /** An image a shared message carries; nothing else in the thread's folder. */

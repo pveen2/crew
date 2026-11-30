@@ -155,6 +155,17 @@ CREATE TABLE IF NOT EXISTS shares (
   shared_by TEXT
 );
 
+-- A doc's read-only share link (team server): one per doc (its thread's versions),
+-- pointing at the version shared, with a snapshot of it. Stopping deletes the row.
+CREATE TABLE IF NOT EXISTS doc_shares (
+  token TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL UNIQUE,
+  doc_id TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  shared_at INTEGER NOT NULL,
+  shared_by TEXT
+);
+
 -- Direct messages (team server): plain chats between people, apart from threads.
 -- No agent takes part. key is the sorted, comma-joined emails: one DM per group.
 CREATE TABLE IF NOT EXISTS dms (
@@ -567,6 +578,28 @@ export class Store {
   }
   deleteShare(threadId: string): void {
     this.run('DELETE FROM shares WHERE thread_id = ?', threadId);
+  }
+
+  /** The link of a doc (all versions in its thread share one), if it is shared. */
+  docShareOfThread(threadId: string): { token: string; docId: string; sharedAt: number } | undefined {
+    const r = this.get('SELECT token, doc_id, shared_at FROM doc_shares WHERE thread_id = ?', threadId);
+    return r && { token: r.token as string, docId: r.doc_id as string, sharedAt: Number(r.shared_at) };
+  }
+  docShareByToken(token: string): { snapshot: string } | undefined {
+    const r = this.get('SELECT snapshot FROM doc_shares WHERE token = ?', token);
+    return r && { snapshot: r.snapshot as string };
+  }
+  /** Creates the doc's link, or points the link it has (same token) at this version. */
+  saveDocShare(threadId: string, docId: string, newToken: string, snapshot: string, sharedAt: number, sharedBy: string | null): string {
+    const token = this.docShareOfThread(threadId)?.token ?? newToken;
+    this.run(
+      'INSERT INTO doc_shares (token, thread_id, doc_id, snapshot, shared_at, shared_by) VALUES (?,?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET doc_id = excluded.doc_id, snapshot = excluded.snapshot, shared_at = excluded.shared_at, shared_by = excluded.shared_by',
+      token, threadId, docId, snapshot, sharedAt, sharedBy,
+    );
+    return token;
+  }
+  deleteDocShare(threadId: string): void {
+    this.run('DELETE FROM doc_shares WHERE thread_id = ?', threadId);
   }
 
   // People (team server) -----------------------------------------------------

@@ -385,6 +385,7 @@ export type SharedItem =
 
 /** What a share link shows: the conversation with the lead, without tool calls or internals. */
 export interface SharedThread {
+  kind?: 'thread';
   team: string;
   title: string;
   createdAt: number;
@@ -524,6 +525,29 @@ export interface DocSummary {
 
 export interface DocResponse extends DocSummary {
   content: string;
+}
+
+/**
+ * A doc's share link (team server). One link per doc: it shows one version, and the owner
+ * can point it at another version later. Only Markdown and HTML docs can be shared.
+ */
+export interface DocShare {
+  url: string;
+  sharedAt: number;
+  /** The version the link shows. */
+  docId: string;
+}
+
+/** What a doc's share link shows: that one version, read-only. */
+export interface SharedDoc {
+  kind: 'doc';
+  team: string;
+  title: string;
+  agent: string;
+  format: 'markdown' | 'html';
+  content: string;
+  status: DocStatus;
+  sharedAt: number;
 }
 
 /**
