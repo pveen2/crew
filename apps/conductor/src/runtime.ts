@@ -944,12 +944,13 @@ export class Runtime {
       const open = this.store.openInboxOfThread(threadId, ['needs_you']).filter((i) => i.sessionId === session.id);
       if (open.length === 1 && !(session.depth === 0 && mentionsSpecialist(text))) question = open[0];
     }
+    // Saved first: a refused upload must leave the question open for a retry.
+    const attachments = saveAttachments(threadId, uploads);
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
     const answered = Boolean(question);
     if (session.depth === 0) this.resolveInboxOf(threadId, ['error']);
 
-    const attachments = saveAttachments(threadId, uploads);
     text = text.trim() || attachedText(attachments) || text;
     // An answer names its question: with several open, a bare "Yes" is ambiguous.
     // With several people in the thread the agent is told who wrote, and what it held off on.

@@ -1975,6 +1975,8 @@ body,
 }
 .share-file {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: var(--cr-space-150) var(--cr-space-200);
   border: 1px solid var(--cr-color-border-subtle);
   border-radius: var(--cr-radius-300);

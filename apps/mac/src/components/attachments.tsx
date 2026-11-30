@@ -10,8 +10,9 @@ const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'applicati
 const isPdf = (mime: string) => mime === 'application/pdf';
 const MAX_FILES = 8;
 const MAX_BYTES = 10 * 1024 * 1024;
-/** All files of one message together: sent as base64 JSON, which the conductor caps at 60 MB. */
-const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
+/** All files of one message together: sent as base64 JSON (a third larger), which the conductor caps at 60 MB. */
+const MAX_TOTAL_BYTES = 36 * 1024 * 1024;
+const TOO_MUCH = 'At most 36 MB of files per message; some were skipped.';
 
 /** A PDF whose type the browser could not tell (an empty File.type) is still a PDF. */
 const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.name, { type: 'application/pdf' }) : f);
@@ -28,8 +29,10 @@ export function useAttachments(initial?: File[]) {
     const accepted = picked.filter((f) => ACCEPT.includes(f.type));
     const problems: string[] = [];
     if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
-    const small = accepted.filter((f) => f.size <= MAX_BYTES);
-    if (small.length < accepted.length) problems.push('Files larger than 10 MB were skipped.');
+    const empty = accepted.filter((f) => !f.size);
+    if (empty.length) problems.push('Empty files were skipped.');
+    const small = accepted.filter((f) => f.size && f.size <= MAX_BYTES);
+    if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
     // Checked against the files already picked, so the error is known before it is shown.
     const next = [...files, ...small];
     if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
@@ -37,8 +40,8 @@ export function useAttachments(initial?: File[]) {
     let total = 0;
     for (const f of next.slice(0, MAX_FILES)) {
       if (total + f.size > MAX_TOTAL_BYTES) {
-        problems.push('At most 40 MB of files per message; the rest were skipped.');
-        break;
+        if (!problems.includes(TOO_MUCH)) problems.push(TOO_MUCH);
+        continue;
       }
       total += f.size;
       kept.push(f);
