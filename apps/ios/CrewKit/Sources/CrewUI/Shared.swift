@@ -243,7 +243,9 @@ private struct MarkdownTable: View {
   @State private var width: CGFloat = 0
 
   var body: some View {
-    let columns = max(header.count, rows.map(\.count).max() ?? 0)
+    // As in GitHub Markdown, the header sets the columns: a row with more cells
+    // drops the extra ones (padding every row to the widest would multiply views).
+    let columns = header.isEmpty ? (rows.first?.count ?? 0) : header.count
     ScrollView(.horizontal, showsIndicators: false) {
       TableLayout(columns: columns, available: width) {
         ForEach(0..<columns, id: \.self) { c in
@@ -278,8 +280,10 @@ private struct MarkdownTable: View {
 private struct TableLayout: Layout {
   var columns: Int
   var available: CGFloat
-  /// A column narrower than this would wrap a word or two per line.
-  var floor: CGFloat = 110
+  /// What a column keeps before spare width is shared out: enough for a few words
+  /// a line, less when that is what it takes to fit the screen, but never so
+  /// little that words break apart (then the table scrolls instead).
+  private var floor: CGFloat { max(72, min(110, available / CGFloat(max(columns, 1)))) }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let (widths, heights) = measure(subviews)

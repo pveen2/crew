@@ -1097,15 +1097,19 @@ body,
 .md th,
 .md td {
   /* Wrap between words only: `anywhere` (inherited from .md) let a narrow
-     pane squeeze columns until words split mid-word ("owners|hip"). Only a
-     word longer than the column (a URL) still breaks; a table that can't fit
-     scrolls inside .md-table instead. */
+     pane squeeze columns until words split mid-word ("owners|hip"). A table
+     that can't fit scrolls inside .md-table instead. */
   overflow-wrap: break-word;
-  min-width: 6em;
   padding: var(--cr-space-150) var(--cr-space-200);
   border-bottom: 1px solid var(--cr-color-border-subtle);
   text-align: left;
   vertical-align: top;
+}
+/* Links and code (URLs, IDs) may still break anywhere, so one long one
+   doesn't push the rest of the table out of view. */
+.md td :is(a, code),
+.md th :is(a, code) {
+  overflow-wrap: anywhere;
 }
 .md th {
   font-weight: var(--cr-font-weight-semibold);
