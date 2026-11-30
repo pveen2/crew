@@ -16,7 +16,7 @@ struct InboxView: View {
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
           if item.kind == .approval {
             Button("Approve", systemImage: "checkmark") {
-              action.run { try await model.decideApproval(item.id, approved: true) }
+              action.run { try await model.approve(item) }
             }
             .tint(.green)
           }
@@ -60,11 +60,13 @@ struct InboxMenu: View {
   var body: some View {
     switch item.kind {
     case .approval:
-      Button("Approve", systemImage: "checkmark") { action.run { try await model.decideApproval(item.id, approved: true) } }
-      Button("Always allow this tool", systemImage: "checkmark.seal") { action.run { try await model.decideApproval(item.id, approved: true, always: "tool") } }
-      // A tool that asks every time is only covered by "always allow this tool".
-      if item.askEveryTime != true {
-        Button("Approve all in this thread", systemImage: "checkmark.circle.badge.questionmark") { action.run { try await model.decideApproval(item.id, approved: true, always: "all") } }
+      if item.askEveryTime == true {
+        Button("Approve", systemImage: "checkmark") { action.run { try await model.approve(item) } }
+        Button("Always allow in this thread", systemImage: "checkmark.seal") { action.run { try await model.decideApproval(item.id, approved: true, always: "tool") } }
+      } else {
+        Button("Approve for this thread", systemImage: "checkmark") { action.run { try await model.approve(item) } }
+        Button("Only this once", systemImage: "checkmark.circle") { action.run { try await model.decideApproval(item.id, approved: true) } }
+        Button("Approve everything in this thread", systemImage: "checkmark.circle.badge.questionmark") { action.run { try await model.decideApproval(item.id, approved: true, always: "all") } }
       }
       Button("Deny", systemImage: "xmark", role: .destructive) { action.run { try await model.decideApproval(item.id, approved: false) } }
     case .pullRequest:

@@ -438,29 +438,35 @@ struct ApprovalCard: View {
         Text("\(model.label(item.role)) needs your approval").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
       }
       Text(item.title).font(.body.weight(.semibold))
+      if item.askEveryTime != true {
+        Text("Approve also covers this tool’s next calls in this thread.")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+      }
       DisclosureGroup("What it wants to run", isExpanded: $showDetails) {
         MarkdownView(text: item.body, font: .footnote).padding(.top, 6)
       }
       .font(.subheadline)
       .tint(.secondary)
       HStack(spacing: 10) {
-        Menu {
-          Button("Always allow this tool", systemImage: "checkmark.seal") { action.run { try await model.decideApproval(item.id, approved: true, always: "tool") } }
-          // A tool that asks every time is only covered by "always allow this tool".
-          if item.askEveryTime != true {
-            Button("Approve all in this thread", systemImage: "checkmark.circle") { action.run { try await model.decideApproval(item.id, approved: true, always: "all") } }
-          }
-          Button("Deny", systemImage: "xmark", role: .destructive) { action.run { try await model.decideApproval(item.id, approved: false) } }
+        Button {
+          action.run { try await model.decideApproval(item.id, approved: false) }
         } label: {
           Text("Deny").frame(maxWidth: .infinity)
-        } primaryAction: {
-          action.run { try await model.decideApproval(item.id, approved: false) }
         }
         .buttonStyle(.glass)
-        Button {
-          action.run { try await model.decideApproval(item.id, approved: true) }
+        // Approve covers this tool for the rest of the thread; hold for the other choices.
+        Menu {
+          if item.askEveryTime == true {
+            Button("Always allow in this thread", systemImage: "checkmark.seal") { action.run { try await model.decideApproval(item.id, approved: true, always: "tool") } }
+          } else {
+            Button("Only this once", systemImage: "checkmark") { action.run { try await model.decideApproval(item.id, approved: true) } }
+            Button("Approve everything in this thread", systemImage: "checkmark.circle") { action.run { try await model.decideApproval(item.id, approved: true, always: "all") } }
+          }
         } label: {
           Text("Approve").bold().frame(maxWidth: .infinity)
+        } primaryAction: {
+          action.run { try await model.approve(item) }
         }
         .buttonStyle(.glassProminent)
         .tint(.primary)
