@@ -85,7 +85,7 @@ function SharedDocPage({ doc }: { doc: SharedDoc }) {
         </main>
       ) : (
         <main className="share-doc-frame">
-          <DocView doc={{ id: 'shared', title: doc.title, format: 'html', content: doc.content, from: doc.agent, ts: doc.sharedAt }} />
+          <DocView doc={{ id: 'shared', title: doc.title, format: 'html', content: doc.content, from: doc.agent, ts: doc.sharedAt }} offline />
         </main>
       )}
     </div>

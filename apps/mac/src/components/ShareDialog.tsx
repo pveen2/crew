@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BlockStack, Button, IconButton, InlineStack, Text } from '@crew/ui';
+import { BlockStack, Button, IconButton, InlineStack, Spinner, Text } from '@crew/ui';
 import type { DocShare, DocSummary } from '@crew/protocol';
 import { loadDocShare, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
 import { ago, useNow } from './common';
@@ -122,14 +122,16 @@ function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => v
 export function DocShareButton({ summary }: { summary: DocSummary }) {
   const sharing = useApp((s) => s.sharing);
   const [open, setOpen] = useState(false);
-  const [share, setShare] = useState<DocShare | null | undefined>(undefined);
+  // undefined while loading; 'failed' when it could not be loaded. Until it is known, the dialog
+  // offers no Create link: the doc may already have a link, and that would point it here.
+  const [share, setShare] = useState<DocShare | null | undefined | 'failed'>(undefined);
   useEffect(() => {
     if (!sharing) return;
     let live = true;
     setShare(undefined);
     loadDocShare(summary.id).then(
       (s) => live && setShare(s),
-      () => live && setShare(null),
+      () => live && setShare('failed'),
     );
     return () => {
       live = false;
@@ -138,10 +140,10 @@ export function DocShareButton({ summary }: { summary: DocSummary }) {
   if (!sharing || (summary.format !== 'markdown' && summary.format !== 'html')) return null;
   return (
     <>
-      <Button icon="link" aria-pressed={Boolean(share)} onClick={() => setOpen(true)}>
-        {share ? 'Shared' : 'Share'}
+      <Button icon="link" aria-pressed={typeof share === 'object' && share !== null} onClick={() => setOpen(true)}>
+        {typeof share === 'object' && share !== null ? 'Shared' : 'Share'}
       </Button>
-      {open && <DocShareDialog summary={summary} share={share ?? null} onShare={setShare} onClose={() => setOpen(false)} />}
+      {open && <DocShareDialog summary={summary} share={share} onShare={setShare} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -153,7 +155,7 @@ function DocShareDialog({
   onClose,
 }: {
   summary: DocSummary;
-  share: DocShare | null;
+  share: DocShare | null | undefined | 'failed';
   onShare: (share: DocShare | null) => void;
   onClose: () => void;
 }) {
@@ -162,7 +164,9 @@ function DocShareDialog({
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const now = useNow(30_000);
-  const other = Boolean(share && share.docId !== summary.id);
+  const known = share !== undefined && share !== 'failed';
+  const link = known ? share : null;
+  const other = Boolean(link && link.docId !== summary.id);
 
   useEffect(() => {
     if (!ref.current?.open) ref.current?.showModal();
@@ -194,24 +198,28 @@ function DocShareDialog({
     act(async () => {
       const next = await shareDoc(summary.id);
       onShare(next);
-      if (!share) await copy(next.url);
+      if (!link) await copy(next.url);
     });
 
   return (
     <dialog ref={ref} className="server-login share-dialog" onCancel={(e) => (e.preventDefault(), onClose())} onClose={onClose}>
       <BlockStack gap="400">
         <Text variant="headingMd">Share this doc</Text>
-        {share ? (
+        {share === undefined ? (
+          <Spinner label="Loading" />
+        ) : share === 'failed' ? (
+          <Text tone="critical">Could not check whether this doc is shared. Close and try again.</Text>
+        ) : link ? (
           <>
             <Text tone="secondary">
               {other
-                ? `The link shows another version of this doc, shared ${ago(share.sharedAt, now)}. `
-                : `Anyone with the link can read this version, shared ${ago(share.sharedAt, now)}, without signing in. `}
+                ? `The link shows another version of this doc, shared ${ago(link.sharedAt, now)}. `
+                : `Anyone with the link can read this version, shared ${ago(link.sharedAt, now)}, without signing in. `}
               Newer versions are not shared until you share them here; the link stays the same.
             </Text>
             <InlineStack gap="200" blockAlign="center">
-              <input className="share-url grow" readOnly value={share.url} onFocus={(e) => e.currentTarget.select()} aria-label="Share link" />
-              <Button variant="primary" icon={copied ? 'check' : 'copy'} onClick={() => void copy(share.url)}>
+              <input className="share-url grow" readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} aria-label="Share link" />
+              <Button variant="primary" icon={copied ? 'check' : 'copy'} onClick={() => void copy(link.url)}>
                 {copied ? 'Copied' : 'Copy'}
               </Button>
             </InlineStack>
@@ -224,7 +232,7 @@ function DocShareDialog({
         )}
         {error && <Text tone="critical">{error}</Text>}
         <InlineStack gap="200" align="end">
-          {share && (
+          {link && (
             <Button
               variant="tertiary"
               className="share-stop"
@@ -243,7 +251,7 @@ function DocShareDialog({
           <Button variant="secondary" onClick={onClose}>
             Done
           </Button>
-          {!share ? (
+          {!known ? null : !link ? (
             <Button variant="primary" icon="link" disabled={busy} onClick={() => void shareThis()}>
               Create link
             </Button>

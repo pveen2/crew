@@ -177,8 +177,16 @@ const ATTACHMENT_SRC = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/;
  * - Web links open as new tabs (the browser tab in the panel), never inside the frame: most sites
  *   refuse to be framed and the preview would go blank. Links within the report (#section) stay.
  */
-async function prepareHtml(html: string, threadId: string | undefined): Promise<string> {
+async function prepareHtml(html: string, threadId: string | undefined, offline = false): Promise<string> {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
+  if (offline) {
+    // A shared doc on the public page: it loads nothing from the network (no tracking pixels, and
+    // no Crew URLs a signed-in reader's browser would fetch with their login). Inline images still show.
+    const csp = parsed.createElement('meta');
+    csp.setAttribute('http-equiv', 'Content-Security-Policy');
+    csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:");
+    parsed.head.prepend(csp);
+  }
   for (const a of parsed.querySelectorAll('a[href], area[href]')) {
     if (/^https?:\/\//i.test(a.getAttribute('href') ?? '')) a.setAttribute('target', '_blank');
   }
@@ -222,16 +230,16 @@ async function prepareHtml(html: string, threadId: string | undefined): Promise<
 }
 
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */
-export function DocView({ doc, device = 'desktop', threadId }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string }) {
+export function DocView({ doc, device = 'desktop', threadId, offline = false }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string; offline?: boolean }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
   useEffect(() => {
     if (doc.format !== 'html') return;
     let live = true;
-    void prepareHtml(doc.content, threadId).then((ready) => live && setHtml({ id: doc.id, source: doc.content, ready }));
+    void prepareHtml(doc.content, threadId, offline).then((ready) => live && setHtml({ id: doc.id, source: doc.content, ready }));
     return () => {
       live = false;
     };
-  }, [doc.id, doc.format, doc.content, threadId]);
+  }, [doc.id, doc.format, doc.content, threadId, offline]);
 
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
