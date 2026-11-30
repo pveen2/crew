@@ -103,12 +103,10 @@ struct ThreadView: View {
             ForEach(options) { o in Text(o.label).tag(o.value) }
           }
         } label: {
-          // One face, the agent you're talking to. Flattened so the toolbar's
-          // glass doesn't make it see-through.
-          RoleFace(role: session.role, size: 28)
-            .compositingGroup()
+          // One image, so the toolbar's glass doesn't make the faces see-through:
+          // they overlap solidly, as on the Mac.
+          SolidRoleFaces(roles: thread.roles, size: 24)
         }
-        .accessibilityLabel("Talk to \(model.label(session.role))")
       }
       // Its own button, not squeezed into the same capsule as "More".
       ToolbarSpacer(.fixed, placement: .primaryAction)

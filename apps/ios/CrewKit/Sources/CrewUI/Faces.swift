@@ -198,3 +198,35 @@ struct RoleFaces: View {
     }
   }
 }
+
+/// `RoleFaces` drawn into one bitmap. Toolbar glass blends each layer of a label
+/// on its own, so overlapping faces show through each other; a single image
+/// can't be split up and stays solid.
+struct SolidRoleFaces: View {
+  @Environment(AppModel.self) private var model
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.displayScale) private var scale
+  var roles: [String]
+  var size: CGFloat = 24
+  var max = 3
+
+  var body: some View {
+    let renderer = ImageRenderer(content:
+      RoleFaces(roles: roles, size: size, max: max)
+        // Room for the ring, which is stroked half outside each face.
+        .padding(1)
+        .environment(model)
+        .environment(\.colorScheme, scheme)
+    )
+    renderer.scale = scale
+    return Group {
+      if let cg = renderer.cgImage {
+        Image(decorative: cg, scale: scale).renderingMode(.original)
+      } else {
+        RoleFaces(roles: roles, size: size, max: max)
+      }
+    }
+    .accessibilityElement()
+    .accessibilityLabel(roles.prefix(max).map(model.label).joined(separator: ", "))
+  }
+}
