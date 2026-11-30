@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import CrewKit
+@testable import CrewUI
 
 private func decode<T: Decodable>(_ json: String, as: T.Type = T.self) throws -> T {
   try CrewJSON.decoder.decode(T.self, from: Data(json.utf8))
@@ -264,5 +265,63 @@ private let session = try! decode(#"{"id":"s1","threadId":"th","role":"gm","engi
     let m = try decode(#"{"kind":"draft","threadId":"t","sessionId":"s","text":"Hel"}"#, as: ServerMessage.self)
     guard case .draft(_, let session, let text) = m else { Issue.record("expected draft"); return }
     #expect(session == "s" && text == "Hel")
+  }
+}
+
+@MainActor @Suite struct DraftHTMLTests {
+  let style = "<style data-crew>\nX\n</style>"
+  let viewport = #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
+
+  @Test func goesFirstInHead() {
+    #expect(styledHTML(#"<!DOCTYPE html><html><head title="a>b"><title>T</title></head></html>"#, css: "X")
+      == #"<!DOCTYPE html><html><head title="a>b">"# + viewport + style + "<title>T</title></head></html>")
+  }
+
+  @Test func skipsCommentsAndKeepsTheirViewport() {
+    let html = #"<!-- <head> <meta name="viewport" content="x"> --><html><head></head></html>"#
+    #expect(styledHTML(html, css: "X") == #"<!-- <head> <meta name="viewport" content="x"> --><html><head>"# + viewport + style + "</head></html>")
+  }
+
+  @Test func keepsTheDraftsOwnViewport() {
+    let html = #"<head><meta name="viewport" content="width=500"></head>"#
+    #expect(styledHTML(html, css: "X") == "<head>" + style + #"<meta name="viewport" content="width=500"></head>"#)
+    #expect(styledHTML(#"<head><meta name="viewport-extra"></head>"#, css: "X").contains(viewport))
+  }
+
+  @Test func withoutHeadOrHtml() {
+    #expect(styledHTML("<!doctype html><p>Hi", css: "X") == "<!doctype html>" + viewport + style + "<p>Hi")
+    #expect(styledHTML("<p>Hi", css: "X") == viewport + style + "<p>Hi")
+    #expect(!styledHTML("<header>x</header>", css: "X").hasPrefix("<header>"))
+  }
+
+  @Test func attachmentPaths() {
+    #expect(attachmentFile("/attachments/a.png") == "a.png")
+    #expect(attachmentFile("/attachments/../x") == nil)
+    #expect(attachmentFile("/attachments/a/b.png") == nil)
+    #expect(attachmentFile("/other/a.png") == nil)
+  }
+
+  @Test func byteRanges() {
+    #expect(byteRange("bytes=0-1", total: 10) == .part(0..<2))
+    #expect(byteRange("bytes=4-", total: 10) == .part(4..<10))
+    #expect(byteRange("bytes=-3", total: 10) == .part(7..<10))
+    #expect(byteRange("bytes=5-99", total: 10) == .part(5..<10))
+    #expect(byteRange("bytes=10-", total: 10) == .unsatisfiable)
+    #expect(byteRange("bytes=18446744073709551615-5", total: 10) == .whole)
+    #expect(byteRange("bytes=5-2", total: 10) == .whole)
+    #expect(byteRange(nil, total: 10) == .whole)
+  }
+
+  @Test func ignoresHeadInTitleAndOddViewports() {
+    let out = styledHTML("<html><title>Example <head></title><p>Hello", css: "X")
+    #expect(out == "<html>" + viewport + style + "<title>Example <head></title><p>Hello")
+    #expect(styledHTML("<head><meta data-name=viewport></head>", css: "X").contains(viewport))
+    #expect(styledHTML(#"<head><meta name="viewport wide"></head>"#, css: "X").contains(viewport))
+    #expect(!styledHTML("<head><meta name=viewport content=x></head>", css: "X").contains(viewport))
+  }
+
+  /// The CSS symlinks must arrive as files (SwiftPM's older native build system copies them as links).
+  @Test func bundlesTheCSS() {
+    #expect(documentCSS.contains("--cr-font-family") && documentCSS.contains(":where(html)"))
   }
 }
