@@ -1211,6 +1211,28 @@ function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolea
   );
 }
 
+// Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
+// Kept outside the view, which is made fresh when you switch agents with the doc open. The place is
+// the first message in view and how far it sits from the top, so a section that opens or closes above
+// does not move it.
+type ChatPlace = { index: number; offset: number; stick: boolean };
+const chatPlaces = new Map<string, ChatPlace>();
+
+function chatPlace(el: HTMLElement, stick: boolean): ChatPlace {
+  const kids = el.firstElementChild?.children;
+  const top = el.getBoundingClientRect().top;
+  if (!kids?.length) return { index: 0, offset: 0, stick };
+  // The first one whose bottom is below the top edge (they are in order, so a binary search).
+  let lo = 0;
+  let hi = kids.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kids[mid]!.getBoundingClientRect().bottom > top) hi = mid;
+    else lo = mid + 1;
+  }
+  return { index: lo, offset: kids[lo]!.getBoundingClientRect().top - top, stick };
+}
+
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   const loadError = useApp((s) => s.loadErrors[threadId]);
@@ -1222,8 +1244,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  // Where the chat was when a doc opened over it: back from the doc, it opens there again.
-  const place = useRef<{ top: number; stick: boolean } | null>(null);
+  const placeKey = `${threadId}:${sessionId ?? ''}`;
   const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
@@ -1258,7 +1279,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
-      if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
+      if (document.querySelector('dialog[open], [role="dialog"], .more-menu__list, .select-ask')) return;
       e.preventDefault();
       togglePreview(false);
     };
@@ -1266,17 +1287,27 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     return () => document.removeEventListener('keydown', onKey);
   }, [reading]);
 
-  // Before the effects below, so they see the restored place.
+  // Back from a doc: the chat at its place. Before the effects below, so they follow the restored stick.
+  const wasReading = useRef(reading);
+  // Opened fresh (not from a doc): an old place from an earlier visit does not count.
+  useEffect(() => {
+    if (!wasReading.current) chatPlaces.delete(placeKey);
+  }, [placeKey]);
   useLayoutEffect(() => {
+    const left = wasReading.current && !reading;
+    wasReading.current = reading;
     const el = scroller.current;
-    if (reading || !el || !place.current) return;
-    stick.current = place.current.stick;
-    if (!stick.current) el.scrollTop = place.current.top;
-  }, [reading]);
+    if (!left || !el) return;
+    const p = chatPlaces.get(placeKey);
+    // Never scrolled: it was at the bottom, following along.
+    stick.current = p?.stick ?? true;
+    const kid = p && !p.stick ? el.firstElementChild?.children[p.index] : undefined;
+    if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
+  }, [reading, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, data?.events.length, chatShown]);
+  }, [items.length, data?.events.length, chatShown, reading]);
   // A message that grows while it is written: stay at the bottom, unless scrolled up.
   const hasData = Boolean(data && session);
   useEffect(() => {
@@ -1288,10 +1319,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [hasData, chatShown]);
+  }, [hasData, chatShown, reading]);
   useEffect(() => {
     stick.current = true;
-    place.current = null;
   }, [sessionId]);
 
   if (!thread || !data || !session) {
@@ -1330,7 +1360,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           // The chat beside a doc is narrower: only the full chat's place counts.
-          if (!reading) place.current = { top: el.scrollTop, stick: stick.current };
+          if (!reading) chatPlaces.set(placeKey, chatPlace(el, stick.current));
         }}
       >
         <div className="chat">
