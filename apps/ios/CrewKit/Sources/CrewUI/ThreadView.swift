@@ -255,7 +255,7 @@ private struct UserMessage: View {
       }
       if let attachments = message.attachments, !attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack { ForEach(attachments, id: \.file) { AttachmentImage(threadId: threadId, attachment: $0) } }
+          HStack { ForEach(attachments, id: \.file) { AttachmentView(threadId: threadId, attachment: $0) } }
         }
         .defaultScrollAnchor(colleague == nil ? .trailing : .leading)
       }

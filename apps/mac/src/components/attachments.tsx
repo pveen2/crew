@@ -1,17 +1,18 @@
-// Images in messages: the attach button, paste and drop handling, the tray of
-// picked images under construction, and the images shown in a thread.
+// Images and PDFs in messages: the attach button, paste and drop handling, the tray of
+// picked files under construction, and the attachments shown in a thread.
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import type { Attachment } from '@crew/protocol';
 import { IconButton } from '@crew/ui';
 import { attachmentUrl } from '../store';
 
-const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
+const isPdf = (mime: string) => mime === 'application/pdf';
 const MAX_FILES = 8;
 const MAX_BYTES = 10 * 1024 * 1024;
 
-/** State and handlers for images attached to a message that is being written. */
-/** `initial`: images already picked, e.g. a draft kept while the composer was not on screen. */
+/** State and handlers for images and PDFs attached to a message that is being written. */
+/** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
 export function useAttachments(initial?: File[]) {
   const [files, setFiles] = useState<File[]>(initial ?? []);
   const [error, setError] = useState('');
@@ -19,14 +20,14 @@ export function useAttachments(initial?: File[]) {
 
   const add = (list: Iterable<File>) => {
     const picked = [...list];
-    const images = picked.filter((f) => ACCEPT.includes(f.type));
+    const accepted = picked.filter((f) => ACCEPT.includes(f.type));
     const problems: string[] = [];
-    if (images.length < picked.length) problems.push('Only PNG, JPEG, GIF and WebP images can be attached.');
-    const small = images.filter((f) => f.size <= MAX_BYTES);
-    if (small.length < images.length) problems.push('Images larger than 10 MB were skipped.');
+    if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
+    const small = accepted.filter((f) => f.size <= MAX_BYTES);
+    if (small.length < accepted.length) problems.push('Files larger than 10 MB were skipped.');
     setFiles((cur) => {
       const next = [...cur, ...small];
-      if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} images per message.`);
+      if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
       return next.slice(0, MAX_FILES);
     });
     setError(problems.join(' '));
@@ -63,7 +64,7 @@ export function useAttachments(initial?: File[]) {
           e.target.value = '';
         }}
       />
-      <IconButton icon="attach" label="Attach images" title="Attach images (or paste / drop them)" onClick={() => input.current?.click()} />
+      <IconButton icon="attach" label="Attach images or PDFs" title="Attach images or PDFs (or paste / drop them)" onClick={() => input.current?.click()} />
     </>
   );
 
@@ -81,7 +82,7 @@ export function useAttachments(initial?: File[]) {
   };
 }
 
-/** Thumbnails of the images about to be sent, each with a remove button. */
+/** Thumbnails of the files about to be sent, each with a remove button. */
 export function AttachmentTray({ files, onRemove }: { files: File[]; onRemove: (i: number) => void }) {
   const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
   useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
@@ -90,7 +91,7 @@ export function AttachmentTray({ files, onRemove }: { files: File[]; onRemove: (
     <div className="attach-tray">
       {files.map((f, i) => (
         <span key={urls[i]} className="attach-thumb" title={f.name}>
-          <img src={urls[i]} alt={f.name} />
+          {isPdf(f.type) ? <span className="attach-pdf">PDF</span> : <img src={urls[i]} alt={f.name} />}
           <IconButton icon="close" label={`Remove ${f.name}`} className="attach-remove" onClick={() => onRemove(i)} />
         </span>
       ))}
@@ -98,14 +99,34 @@ export function AttachmentTray({ files, onRemove }: { files: File[]; onRemove: (
   );
 }
 
-/** Images attached to a message in a thread. Click to open full size. */
+/** Images and PDFs attached to a message in a thread. Click an image to open it full size, a PDF to save it. */
 export function MessageImages({ threadId, attachments }: { threadId: string; attachments: Attachment[] }) {
   return (
     <div className="message-images">
       {attachments.map((a) => (
-        <MessageImage key={a.file} threadId={threadId} attachment={a} />
+        isPdf(a.mime) ? <MessagePdf key={a.file} threadId={threadId} attachment={a} /> : <MessageImage key={a.file} threadId={threadId} attachment={a} />
       ))}
     </div>
+  );
+}
+
+function MessagePdf({ threadId, attachment }: { threadId: string; attachment: Attachment }) {
+  const [failed, setFailed] = useState(false);
+  const save = () =>
+    attachmentUrl(threadId, attachment.file).then(
+      (url) => {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = attachment.name;
+        a.click();
+      },
+      () => setFailed(true),
+    );
+  return (
+    <button type="button" className="message-file" title={failed ? `${attachment.name} could not be loaded` : `Save ${attachment.name}`} onClick={() => void save()}>
+      <span className="message-file-kind">PDF</span>
+      <span className="message-file-name">{attachment.name}</span>
+    </button>
   );
 }
 

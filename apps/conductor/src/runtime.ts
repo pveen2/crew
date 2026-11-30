@@ -94,38 +94,41 @@ interface QueuedMessage {
   held?: number[];
 }
 
-const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-/** What the app may fetch from a thread's folder: images, and videos kept from a page (agent_browser_keep_media). */
-const ATTACHMENT_TYPES: Record<string, string> = { ...IMAGE_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
+/** What the owner may attach to a message: images and PDFs. */
+const UPLOAD_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+/** What the app may fetch from a thread's folder: attachments, and videos kept from a page (agent_browser_keep_media). */
+const ATTACHMENT_TYPES: Record<string, string> = { ...UPLOAD_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
 const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
-/** Store uploaded images in the thread's attachments folder. */
+/** Store uploaded images and PDFs in the thread's attachments folder. */
 function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefined): Attachment[] {
   if (!uploads?.length) return [];
-  if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} images per message.`);
+  if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
   const dir = join(paths.attachments, threadId);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return uploads.map((u) => {
-    const ext = IMAGE_TYPES[u.mime];
-    if (!ext) throw new Error(`${u.name}: only PNG, JPEG, GIF and WebP images can be attached.`);
+    const ext = UPLOAD_TYPES[u.mime];
+    if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.`);
     const data = Buffer.from(u.data, 'base64');
     if (!data.length) throw new Error(`${u.name} is empty.`);
     if (data.length > MAX_IMAGE_BYTES) throw new Error(`${u.name} is larger than 10 MB.`);
-    const base = u.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'image';
+    const base = u.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || (ext === 'pdf' ? 'document' : 'image');
     const file = `${randomBytes(3).toString('hex')}-${base}.${ext}`;
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     return { file, name: u.name || file, mime: u.mime, size: data.length };
   });
 }
 
-/** What the agent reads about the images that came with a message. */
+/** What the agent reads about the images and PDFs that came with a message. */
 function attachmentNote(atts: Attachment[]): string {
   if (!atts.length) return '';
+  const pdfs = atts.filter((a) => a.mime === 'application/pdf').length;
+  const what = pdfs === 0 ? 'image' : pdfs === atts.length ? 'PDF' : 'file';
   return (
-    `\n\n[The owner attached ${atts.length === 1 ? 'an image' : `${atts.length} images`}: ` +
+    `\n\n[The owner attached ${atts.length === 1 ? (what === 'image' ? 'an image' : `a ${what}`) : `${atts.length} ${what}s`}: ` +
     atts.map((a) => `attachments/${a.file}`).join(', ') +
     '. They are in your attachments/ folder; look at them before you answer. ' +
     'To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
