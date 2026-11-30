@@ -480,8 +480,9 @@ const updateFromGit = {
       const branch = await git('rev-parse', '--abbrev-ref', 'HEAD');
       if (branch !== 'main') return { version, update: null, note: `The checkout is on ${branch}. Crew only updates itself on main.` };
       if (await git('status', '--porcelain')) return { version, update: null, note: 'The checkout has changes that are not committed. Commit or discard them to update.' };
+      await git('fetch', '--quiet', 'origin', 'main');
     } catch (err) {
-      return { version, update: null, note: String(err.message || err) };
+      return { version, update: null, note: `Could not check: ${String(err.message || err).split('\n')[0]}` };
     }
     const update = await this.check();
     return { version, update, note: null };
@@ -536,14 +537,20 @@ const releaseUpdates = (() => {
     updater.on('update-not-available', () => {
       available = null;
     });
-    const check = () => updater.checkForUpdates().catch(() => {});
+    // A signed build downloads in the background; its failure is reported by the 'error' handler.
+    const check = () =>
+      updater.checkForUpdates().then(
+        (r) => r?.downloadPromise?.catch(() => {}),
+        () => {},
+      );
     check();
     setInterval(check, 4 * 60 * 60_000);
   }
 
-  // A newer release than this one: one Apple's updater has downloaded, or one GitHub lists.
+  // A newer release than this one: signed builds offer it once Apple's updater has
+  // downloaded it, unsigned builds as soon as GitHub lists it.
   function waiting() {
-    const version = ready ?? available?.version;
+    const version = signed ? ready : available?.version;
     if (!version) return null;
     return { badge: version, title: `Crew ${version} is out. Click to install it and restart.`, stopsAgents: ownsConductor() };
   }
@@ -558,7 +565,8 @@ const releaseUpdates = (() => {
       if (!updater) return { version, update: null, note: 'Updates are not running in this copy of Crew.' };
       try {
         // Sets or clears `available` through the events above.
-        await updater.checkForUpdates();
+        const result = await updater.checkForUpdates();
+        result?.downloadPromise?.catch(() => {});
         return { version, update: waiting(), note: null };
       } catch (err) {
         return { version, update: waiting(), note: `Could not reach GitHub: ${err.message || err}` };
@@ -566,9 +574,7 @@ const releaseUpdates = (() => {
     },
     async apply() {
       try {
-        if (signed && (ready || available)) {
-          // Usually downloaded in the background already; otherwise fetch it now.
-          if (!ready) await updater.downloadUpdate();
+        if (signed && ready) {
           await stopConductor();
           setImmediate(() => updater.quitAndInstall());
           return null;
@@ -597,7 +603,13 @@ const releaseUpdates = (() => {
 const updates = app.isPackaged ? releaseUpdates : updateFromGit;
 ipcMain.handle('crew:update-check', () => updates.check());
 ipcMain.handle('crew:update-check-now', () => updates.checkNow());
-ipcMain.handle('crew:update-apply', () => updates.apply());
+let applying = null;
+ipcMain.handle('crew:update-apply', () => {
+  applying ??= updates.apply().finally(() => {
+    applying = null;
+  });
+  return applying;
+});
 
 // The conductor token is handed only to the app's own top-level document.
 ipcMain.handle('crew:info', async (event) => {

@@ -142,7 +142,8 @@ function UpdatesCard() {
     );
     setResult(next);
     setChecking(false);
-    if (next.update) window.dispatchEvent(new Event(UPDATE_FOUND_EVENT));
+    // The sidebar button checks again too, to show a new update or drop a withdrawn one.
+    window.dispatchEvent(new Event(UPDATE_FOUND_EVENT));
   };
   useEffect(() => void check(), []);
 

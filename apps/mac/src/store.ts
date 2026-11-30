@@ -50,7 +50,7 @@ export interface UpdateCheck {
   note: string | null;
 }
 
-/** Fired on window when Settings finds an update, so the sidebar button shows it right away. */
+/** Fired on window after Settings checks, so the sidebar button follows its result right away. */
 export const UPDATE_FOUND_EVENT = 'crew:update-found';
 
 /** Where the team comes from (installed app only). */
