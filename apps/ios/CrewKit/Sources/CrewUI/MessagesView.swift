@@ -260,7 +260,7 @@ private struct DmBubble: View {
           .padding(.top, 8)
       }
       if let attachments = message.attachments, !attachments.isEmpty {
-        HStack { ForEach(attachments, id: \.file) { AttachmentImage(threadId: message.dmId, attachment: $0) } }
+        HStack { ForEach(attachments, id: \.file) { AttachmentView(threadId: message.dmId, attachment: $0) } }
       }
       if !message.text.isEmpty {
         Text(inline(message.text))
