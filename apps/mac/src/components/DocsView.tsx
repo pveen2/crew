@@ -5,6 +5,7 @@ import { ensureDoc, isNewDoc, isPhone, loadDoc, loadDocs, navigate, setDocArchiv
 import { PaneResizer } from './PaneResizer';
 import { RoleFace, age, useNow, useRoleLabel } from './common';
 import { ApproveButton, DocView } from './PreviewPanel';
+import { DocShareButton } from './ShareDialog';
 
 /**
  * Docs: what agents put in front of the owner, one row per thread: an agent's new version of a doc
@@ -253,6 +254,7 @@ function DocDetail({ summary, onArchived }: { summary: DocSummary; onArchived: (
         <span className="cr-spacer" />
         <span className="inbox-detail-actions">
           <ArchiveButton key={summary.id} summary={summary} onArchived={onArchived} />
+          <DocShareButton summary={summary} />
           <Button onClick={openThread}>Open thread</Button>
           {/* Only what the owner can see can be approved. */}
           {preview ? <ApproveButton id={summary.id} status={summary.status} size="medium" /> : null}

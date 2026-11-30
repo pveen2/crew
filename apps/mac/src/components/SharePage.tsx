@@ -1,28 +1,32 @@
 import { useEffect, useState } from 'react';
-import type { SharedItem, SharedThread } from '@crew/protocol';
+import type { SharedDoc, SharedItem, SharedThread } from '@crew/protocol';
 import { BlockStack, Card, Icon, InlineStack, Shimmer, Text } from '@crew/ui';
 import { Markdown } from './common';
+import { DocView } from './PreviewPanel';
 
 /**
- * A shared thread (/s/<token>): read-only, without signing in. The conductor
+ * A shared thread or doc (/s/<token>): read-only, without signing in. The conductor
  * serves this page outside Cloudflare Access; it only ever reads the snapshot
  * the link points at, never the API.
  */
 export function SharePage({ token }: { token: string }) {
   const [thread, setThread] = useState<SharedThread | null>(null);
+  const [doc, setDoc] = useState<SharedDoc | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     fetch(`/s/${token}/data`, { cache: 'no-store' })
       .then(async (res) => {
-        const body = (await res.json()) as SharedThread & { error?: string };
+        const body = (await res.json()) as (SharedThread | SharedDoc) & { error?: string };
         if (!res.ok || body.error) throw new Error(body.error ?? 'This link does not work any more.');
-        setThread(body);
+        if (body.kind === 'doc') setDoc(body);
+        else setThread(body);
         document.title = `${body.title} · ${body.team}`;
       })
-      .catch((err: Error) => setError(err.message === 'Failed to fetch' ? 'Could not load this thread.' : err.message));
+      .catch((err: Error) => setError(err.message === 'Failed to fetch' ? 'Could not load this page.' : err.message));
   }, [token]);
 
+  if (doc) return <SharedDocPage doc={doc} />;
   return (
     <div className="share-page cr-root">
       <header className="share-header">
@@ -30,7 +34,7 @@ export function SharePage({ token }: { token: string }) {
           {thread ? (
             <BlockStack gap="050">
               <Text variant="caption" tone="secondary">
-                {thread.team} · shared {new Date(thread.sharedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })} · read-only
+                {thread.team} · shared {longDate(thread.sharedAt)} · read-only
               </Text>
               <Text as="h1" variant="headingLg" leading="tight">
                 {thread.title}
@@ -53,6 +57,37 @@ export function SharePage({ token }: { token: string }) {
           thread?.items.map((item, i) => <SharedRow key={i} token={token} item={item} previous={thread.items[i - 1]} />)
         )}
       </main>
+    </div>
+  );
+}
+
+const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+
+/** A shared doc: the one version the link points at. */
+function SharedDocPage({ doc }: { doc: SharedDoc }) {
+  return (
+    <div className="share-page share-page--doc cr-root">
+      <header className="share-header">
+        <div className="share-header__inner">
+          <BlockStack gap="050">
+            <Text variant="caption" tone="secondary">
+              {doc.team} · {doc.agent} · {doc.status === 'approved' ? 'approved' : 'draft'} · shared {longDate(doc.sharedAt)} · read-only
+            </Text>
+            <Text as="h1" variant="headingLg" leading="tight">
+              {doc.title}
+            </Text>
+          </BlockStack>
+        </div>
+      </header>
+      {doc.format === 'markdown' ? (
+        <main className="chat share-chat">
+          <Markdown text={doc.content} className="md--doc" />
+        </main>
+      ) : (
+        <main className="share-doc-frame">
+          <DocView doc={{ id: 'shared', title: doc.title, format: 'html', content: doc.content, from: doc.agent, ts: doc.sharedAt }} offline />
+        </main>
+      )}
     </div>
   );
 }

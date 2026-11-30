@@ -89,8 +89,8 @@ something here can't be done, stop and ask instead of loosening it.
   `<app hostname>/s/*`, with one policy: action **Bypass**, include Everyone.
   Do **not** add a Bypass policy to the main app: a policy applies to its whole
   application, so that would switch off the login for the entire hostname.
-  `/s/*` is where a thread's read-only share link lives (`/s/<token>`, the
-  page's code under `/s/assets/`); the conductor serves only the shared snapshot
+  `/s/*` is where a thread's or doc's read-only share link lives (`/s/<token>`,
+  the page's code under `/s/assets/`); the conductor serves only the shared snapshot
   there, and only for a token someone created. Without this application share
   links still work, but only for people who can sign in.
 - Bypass skips Cloudflare's HTTPS handling, and the token is in the link: turn

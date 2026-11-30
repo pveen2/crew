@@ -361,7 +361,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         return;
       }
 
-      // Docs (the Docs tab): GET /api/docs, GET /api/docs/<id>, POST /api/docs/<id>/status, POST /api/docs/<id>/archive
+      // Docs (the Docs tab): GET /api/docs, GET /api/docs/<id>, POST /api/docs/<id>/status, POST /api/docs/<id>/archive,
+      // GET|POST /api/docs/<id>/share, POST /api/docs/<id>/unshare
       if (a === 'docs') {
         if (req.method === 'GET' && !id) return send(res, 200, runtime.docs().filter((d) => runtime.canSee(d.threadId, email)));
         if (req.method === 'GET' && id && !action) {
@@ -374,6 +375,23 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (status !== 'draft' && status !== 'approved') return send(res, 400, { error: 'status must be draft or approved' });
           if (!runtime.doc(id)) return send(res, 404, { error: 'No such doc' });
           return send(res, 200, runtime.setDocStatus(id, status));
+        }
+        // A doc's share link, on a team server only: GET it, share this version (or point the link at it), stop sharing.
+        if (id && action === 'share' && req.method === 'GET') {
+          if (!runtime.doc(id)) return send(res, 404, { error: 'No such doc' });
+          const share = accessEnabled && PUBLIC_ORIGIN ? runtime.docShareOf(id) : undefined;
+          return send(res, 200, { share: share ? { url: shareUrl(share.token), sharedAt: share.sharedAt, docId: share.docId } : null });
+        }
+        if (req.method === 'POST' && id && (action === 'share' || action === 'unshare')) {
+          if (!accessEnabled) return send(res, 404, { error: 'Share links need a team server.' });
+          if (!runtime.doc(id)) return send(res, 404, { error: 'No such doc' });
+          if (action === 'unshare') {
+            runtime.unshareDoc(id);
+            return send(res, 200, { share: null });
+          }
+          if (!PUBLIC_ORIGIN) return send(res, 400, { error: 'Share links need CREW_PUBLIC_URL (the app’s https address) in the server’s .env.local.' });
+          const share = await runtime.shareDoc(id, email);
+          return send(res, 200, { share: { url: shareUrl(share.token), sharedAt: share.sharedAt, docId: share.docId } });
         }
         if (req.method === 'POST' && id && action === 'archive') {
           const body = await readJson<unknown>(req);
