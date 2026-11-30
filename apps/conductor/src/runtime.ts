@@ -1852,7 +1852,7 @@ export class Runtime {
     // still says it is waiting.
     return session.depth === 0
       ? `Your question is on the owner's screen as a card. ${next}`
-      : `Your question is in the owner's Inbox. ${next}`;
+      : `Your question is waiting for the owner in the thread. ${next}`;
   }
 
   private showPreview(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {

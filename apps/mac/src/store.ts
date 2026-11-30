@@ -251,6 +251,8 @@ function hashOf(view: View): string {
 
 /** The hash the app was opened with, when it is an old link to a doc. Used once, after connecting. */
 let linkedDocHash = location.hash.startsWith('#docs/') ? location.hash : '';
+/** Where the app started (set once the state exists), to tell whether the owner moved before the link opened. */
+let linkedDocSince = '';
 
 const READ_KEY = 'crew.inbox.read';
 function loadRead(): Record<string, true> {
@@ -394,6 +396,7 @@ let state: AppState = {
   inboxRead: loadRead(),
   loadErrors: {},
 };
+if (linkedDocHash) linkedDocSince = place();
 
 const listeners = new Set<() => void>();
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): void {
@@ -712,7 +715,7 @@ export async function connect(): Promise<void> {
   set({ connection: 'online', conductorStarting: false, conductorStartError: null });
   // The app was opened with an old link to a doc: open it now that docs can be loaded.
   if (linkedDocHash) {
-    void openLinkedDoc(linkedDocHash);
+    void openLinkedDoc(linkedDocHash, linkedDocSince);
     linkedDocHash = '';
   }
   navigate(state.view);
@@ -1290,15 +1293,21 @@ export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise
   if (shown?.type === 'preview' && state.view.name === 'thread' && state.view.threadId === doc.threadId) selectPreview(doc.threadId, shown.previewId);
 }
 
-/** An old link to the Docs screen (#docs/<id>): the doc now opens in its thread. */
-export async function openLinkedDoc(hash = location.hash): Promise<void> {
+/** Where the owner is: the route, and which doc (if any) is open in it. */
+function place(): string {
+  return JSON.stringify([state.view, state.previewOpen, state.view.name === 'thread' ? state.preview[state.view.threadId] : null]);
+}
+
+/**
+ * An old link to the Docs screen (#docs/<id>): the doc now opens in its thread. `since`: where the
+ * owner was when the link came in; if they went anywhere else before it loaded, they stay there.
+ */
+export async function openLinkedDoc(hash = location.hash, since = place()): Promise<void> {
   const [name, id] = hash.replace(/^#\/?/, '').split('/');
   if (name !== 'docs' || !id) return;
-  const before = JSON.stringify(state.view);
   try {
     const doc = await loadDoc(decodeURIComponent(id));
-    // Gone somewhere else while it loaded: stay there.
-    if (JSON.stringify(state.view) !== before) return;
+    if (place() !== since) return;
     await openDoc(doc);
   } catch {
     /* the doc is gone, or the link is malformed: stay on New thread */

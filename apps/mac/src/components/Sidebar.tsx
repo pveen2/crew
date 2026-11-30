@@ -4,6 +4,9 @@ import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@cre
 import { dmName, dmUnread, ensureThreads, forMe, isMine, navigate, personName, startConductor, togglePreview, useApp } from '../store';
 import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
+/** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
+const askedForThread = new Set<string>();
+
 /** What one waiting item asks of the owner, in a line. */
 function waitingLine(item: InboxItem, roles: Record<string, string>, by: string): string {
   const who = roles[item.role] ?? item.role;
@@ -51,22 +54,35 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const teamUpdate = useUpdateWaiting(window.crewHost?.teamCheck);
   const update = appUpdate ?? teamUpdate;
 
-  /** What waits on me, newest first, by thread. A thread that is not loaded (a closed one) still counts. */
-  const waiting = useMemo(() => {
+  /**
+   * What waits on me, newest first, by thread. A closed thread still counts. On a team server a
+   * thread we know nothing about yet waits until it is loaded (it may be someone else's); a tag is
+   * always for me.
+   */
+  const { waiting, unknown } = useMemo(() => {
     const byThread = new Map<string, InboxItem[]>();
+    const unknown = new Set<string>();
     for (const i of Object.values(inbox)) {
-      // Whose thread it is, also once it is closed: someone else's closed thread is not mine.
+      if (!forMe(i, me)) continue;
       const t = threads[i.threadId] ?? done[i.threadId] ?? details[i.threadId]?.thread;
-      if (!forMe(i, me) || (t && !isMine(t, me))) continue;
+      if (!t) unknown.add(i.threadId);
+      if (t ? !isMine(t, me) : me && i.kind !== 'mention') continue;
       byThread.set(i.threadId, [...(byThread.get(i.threadId) ?? []), i]);
     }
-    return [...byThread.entries()]
+    const waiting = [...byThread.entries()]
       .map(([threadId, items]) => ({ threadId, items: items.sort((a, b) => b.createdAt - a.createdAt) }))
       .sort((a, b) => b.items[0]!.createdAt - a.items[0]!.createdAt);
+    return { waiting, unknown: [...unknown] };
   }, [inbox, threads, done, details, me]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
-  // A waiting thread that is not in the list (closed since) gets its title from its details.
-  useEffect(() => ensureThreads(waiting.filter((w) => !threads[w.threadId]).map((w) => w.threadId)), [waiting, threads]);
+  // A thread we know nothing about (closed, older than the Done list) is loaded once, for its
+  // title and whose it is. Once only: the thread cache is small, so asking again whenever it was
+  // dropped would load the same histories over and over.
+  useEffect(() => {
+    const ids = unknown.filter((id) => !askedForThread.has(id));
+    for (const id of ids) askedForThread.add(id);
+    if (ids.length) ensureThreads(ids);
+  }, [unknown.join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rest = useMemo(
     () =>

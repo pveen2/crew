@@ -162,15 +162,18 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       loop
       onSelect={() => {
         // Picked with the caret inside the name ("@dev|eloper"): the menu replaces up to the caret,
-        // so drop the rest of the old word after it, as one change.
+        // so drop the rest of the old word after it. The text after the caret does not change, so
+        // the inserted name ends where that text starts, wherever the caret is by then.
         const el = inner.current;
-        const rest = el ? /^[\w-]+/.exec(el.value.slice(el.selectionEnd))?.[0] : undefined;
-        if (!el || !rest) return;
+        if (!el) return;
+        const after = el.value.slice(el.selectionEnd);
+        const rest = /^[\w-]+/.exec(after)?.[0];
+        if (!rest) return;
         requestAnimationFrame(() => {
-          const at = el.selectionStart;
-          if (el.value.slice(at, at + rest.length) !== rest) return;
-          const next = el.value.slice(0, at) + el.value.slice(at + rest.length).replace(/^ /, '');
-          onChange(next);
+          const value = el.value;
+          const at = value.length - after.length;
+          if (at < 0 || value.slice(at) !== after) return;
+          onChange(value.slice(0, at) + value.slice(at + rest.length).replace(/^ /, ''));
           requestAnimationFrame(() => el.setSelectionRange(at, at));
         });
       }}
