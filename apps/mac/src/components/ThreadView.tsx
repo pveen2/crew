@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CrewEvent, Session, TurnStatus } from '@crew/protocol';
 import {
   Badge,
@@ -1222,6 +1222,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // Where the chat was when a doc opened over it: back from the doc, it opens there again.
+  const place = useRef<{ top: number; stick: boolean } | null>(null);
   const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
@@ -1241,7 +1243,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (!reading) setChatBeside(false);
   }, [reading]);
-  // ⌘J: the chat beside the page. Esc: close the chat, then the page.
+  // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
     if (!reading) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1257,13 +1259,20 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
       if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
-      if (chatBeside) setChatBeside(false);
-      else togglePreview(false);
+      e.preventDefault();
+      togglePreview(false);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [reading, chatBeside]);
+  }, [reading]);
 
+  // Before the effects below, so they see the restored place.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (reading || !el || !place.current) return;
+    stick.current = place.current.stick;
+    if (!stick.current) el.scrollTop = place.current.top;
+  }, [reading]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -1282,6 +1291,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   }, [hasData, chatShown]);
   useEffect(() => {
     stick.current = true;
+    place.current = null;
   }, [sessionId]);
 
   if (!thread || !data || !session) {
@@ -1319,6 +1329,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         onScroll={(e) => {
           const el = e.currentTarget;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          // The chat beside a doc is narrower: only the full chat's place counts.
+          if (!reading) place.current = { top: el.scrollTop, stick: stick.current };
         }}
       >
         <div className="chat">
