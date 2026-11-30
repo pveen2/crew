@@ -171,7 +171,7 @@ server.registerTool(
   'ask_owner',
   {
     description:
-      "Ask the owner one question only they can answer (a decision, missing information, permission). It shows as a card in the thread and in the owner's Inbox. " +
+      "Ask the owner one question only they can answer (a decision, missing information, permission). It shows as a card in the thread, and the thread is marked as waiting on the owner. " +
       'Ask only when the likely readings lead to different work, or the choice costs money or cannot be undone; otherwise act on the likeliest reading and state the assumption. ' +
       'One question per call, one short sentence (under 240 characters, one question mark); a question with choices written into its text, or a second question, is refused. When the answer is one of a few choices, pass them as options: the owner answers with one click, and can still type something else, so never add an "Other" option. ' +
       'Put the option you would pick in recommended. Set multiSelect when more than one option can apply. After calling this, end your turn without restating the question; the answer arrives as a new message.',
@@ -289,7 +289,7 @@ if (CAN_CODE) {
     {
       description:
         'Commit all your changes in repo/, push your branch and open a pull request into the base branch, or update the one already open for this branch. ' +
-        "A new pull request also goes into the owner's Inbox. The owner reviews and merges; you cannot merge. Returns the link.",
+        "The owner sees the new pull request in the thread, reviews it and merges it; you cannot merge. Returns the link.",
       inputSchema: {
         title: z.string().min(5).max(120).describe('What the change does, in plain words. Example: "Show free-shipping threshold per market".'),
         body: z

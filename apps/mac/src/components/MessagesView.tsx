@@ -103,11 +103,11 @@ export function DmView({ dmId }: { dmId: string }) {
 }
 
 /** New message: To: picks the people (as in Slack), and the DM you already have with them shows below. */
-export function NewMessageView() {
+export function NewMessageView({ initialTo }: { initialTo?: string }) {
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
   const dms = useApp((s) => s.dms);
-  const [to, setTo] = useState<string[]>([]);
+  const [to, setTo] = useState<string[]>(initialTo ? [initialTo] : []);
   const [query, setQuery] = useState('');
   const composer = useRef<HTMLTextAreaElement>(null);
 

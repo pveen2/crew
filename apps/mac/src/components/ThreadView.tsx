@@ -476,11 +476,24 @@ function ThreadWaiting({ threadId, session, rootId }: { threadId: string; sessio
         .sort((a, b) => a.createdAt - b.createdAt),
     [inbox, threadId, session.id, me],
   );
-  // Being tagged asks you to look at the thread: opening it is the answer.
+  // Being tagged asks you to look at the thread: seeing it is the answer. Only while you can see it
+  // (the window in front, not in the background), so a tag that comes in meanwhile still waits.
   const mentions = items.filter((i) => i.kind === 'mention');
+  const mentionIds = mentions.map((m) => m.id).join();
   useEffect(() => {
-    for (const m of mentions) void resolveInbox(m.id).catch(() => undefined);
-  }, [mentions.map((m) => m.id).join()]);
+    if (!mentionIds) return;
+    const seen = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      for (const id of mentionIds.split(',')) void resolveInbox(id).catch(() => undefined);
+    };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      window.removeEventListener('focus', seen);
+      document.removeEventListener('visibilitychange', seen);
+    };
+  }, [mentionIds]);
 
   const shown = items.filter((i) => i.kind !== 'mention');
   if (!shown.length) return null;

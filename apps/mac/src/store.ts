@@ -127,8 +127,8 @@ export type View =
   | { name: 'thread'; threadId: string; sessionId?: string }
   /** A direct message: a plain chat with colleagues. */
   | { name: 'dm'; dmId: string }
-  /** New message: pick who it goes to, then write. */
-  | { name: 'message' };
+  /** New message: pick who it goes to, then write. `to`: someone picked already (from search). */
+  | { name: 'message'; to?: string };
 
 export interface PreviewDoc {
   id: string;
@@ -738,7 +738,10 @@ export async function loadThread(threadId: string): Promise<void> {
     const lastId = d.events.at(-1)?.id ?? 0;
     const newer = (s.details[threadId]?.events ?? []).filter((e) => e.id > lastId);
     // Bound the cache: keep the most recently loaded threads only.
-    const kept = Object.keys(s.details).filter((id) => id !== threadId).slice(-(MAX_CACHED_THREADS - 1));
+    // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
+    const open = s.view.name === 'thread' ? s.view.threadId : null;
+    const others = Object.keys(s.details).filter((id) => id !== threadId && id !== open);
+    const kept = [...others.slice(-(MAX_CACHED_THREADS - (open && open !== threadId ? 2 : 1))), ...(open && open !== threadId && s.details[open] ? [open] : [])];
     const details = Object.fromEntries(kept.map((id) => [id, s.details[id]!]));
     const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
     return {
@@ -768,7 +771,9 @@ window.addEventListener('hashchange', () => {
 
 export function navigate(view: View): void {
   // Another thread (or page) starts in its chat, not in the doc the last one had open.
-  const sameThread = view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId;
+  // Stepping in (another session of the same thread) shows that agent's chat too.
+  const sameThread =
+    view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId && state.view.sessionId === view.sessionId;
   set({ view, navOpen: false, ...(sameThread ? {} : { previewOpen: false }) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
@@ -1289,8 +1294,12 @@ export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise
 export async function openLinkedDoc(hash = location.hash): Promise<void> {
   const [name, id] = hash.replace(/^#\/?/, '').split('/');
   if (name !== 'docs' || !id) return;
+  const before = JSON.stringify(state.view);
   try {
-    await openDoc(await loadDoc(decodeURIComponent(id)));
+    const doc = await loadDoc(decodeURIComponent(id));
+    // Gone somewhere else while it loaded: stay there.
+    if (JSON.stringify(state.view) !== before) return;
+    await openDoc(doc);
   } catch {
     /* the doc is gone, or the link is malformed: stay on New thread */
   }

@@ -117,7 +117,7 @@ export function App() {
           {view.name === 'settings' && <SettingsView />}
           {view.name === 'thread' && <ThreadView key={view.threadId} threadId={view.threadId} sessionId={view.sessionId} />}
           {view.name === 'dm' && <DmView key={view.dmId} dmId={view.dmId} />}
-          {view.name === 'message' && <NewMessageView />}
+          {view.name === 'message' && <NewMessageView initialTo={view.to} />}
           </PaneErrorBoundary>
         </div>
       </div>

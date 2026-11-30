@@ -391,7 +391,7 @@ export class Runtime {
     return item;
   }
 
-  /** The owner merges a Developer's pull request from the Inbox. The item leaves the Inbox and the thread says so. */
+  /** The owner merges a Developer's pull request from its thread. The item is resolved and the thread says so. */
   async mergePullRequest(id: string): Promise<InboxItem> {
     const item = this.store.inboxItem(id);
     if (!item) throw new Error('No such item');
@@ -431,9 +431,7 @@ export class Runtime {
       const waiting = this.waitingFor(t.id, t.rootSessionId);
       statusText = waiting.length
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
-        : this.store.latestDocStatusOfThread(t.id) === 'draft'
-          ? 'Draft to review'
-          : 'Done';
+        : 'Done';
     }
     return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id) };
   }

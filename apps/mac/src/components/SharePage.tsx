@@ -71,7 +71,7 @@ function SharedDocPage({ doc }: { doc: SharedDoc }) {
         <div className="share-header__inner">
           <BlockStack gap="050">
             <Text variant="caption" tone="secondary">
-              {doc.team} · {doc.agent} · {doc.status === 'approved' ? 'approved' : 'draft'} · shared {longDate(doc.sharedAt)} · read-only
+              {doc.team} · {doc.agent} · shared {longDate(doc.sharedAt)} · read-only
             </Text>
             <Text as="h1" variant="headingLg" leading="tight">
               {doc.title}

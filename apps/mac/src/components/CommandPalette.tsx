@@ -54,9 +54,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       run: () => navigate({ name: 'thread', threadId: t.id }),
     }));
     const docEntries: Entry[] = cut(
-      Object.values(docs ?? {})
-        .filter((d) => !d.archivedAt)
-        .sort((a, b) => b.shownAt - a.shownAt),
+      // Archived ones too (from the old Docs screen): they still open in their thread.
+      Object.values(docs ?? {}).sort((a, b) => b.shownAt - a.shownAt),
       RECENT.docs,
     ).map((d) => ({
       value: `doc:${d.id}`,
@@ -80,14 +79,29 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       icon: <RoleFace role={r.name} size="xs" decorative />,
       run: () => navigate({ name: 'new', role: r.name }),
     }));
+    // Everyone you can message: an existing chat opens, anyone else starts a new message to them.
+    const chats = byRecent(Object.values(dms));
+    const solo = new Map(chats.filter((d) => d.people.filter((p) => p !== me).length === 1).map((d) => [d.people.find((p) => p !== me)!, d]));
     const peopleEntries: Entry[] = me
-      ? byRecent(Object.values(dms)).map((d) => ({
-          value: `dm:${d.id}`,
-          label: dmName(d, me, people),
-          keywords: ['message'],
-          icon: icon('chats'),
-          run: () => navigate({ name: 'dm', dmId: d.id }),
-        }))
+      ? [
+          ...chats.map((d) => ({
+            value: `dm:${d.id}`,
+            label: dmName(d, me, people),
+            keywords: ['message'],
+            icon: icon('chats'),
+            run: () => navigate({ name: 'dm', dmId: d.id }),
+          })),
+          ...people
+            .filter((p) => p.email !== me && !solo.has(p.email))
+            .map((p) => ({
+              value: `person:${p.email}`,
+              label: p.name,
+              keywords: [p.email, 'message'],
+              icon: icon('chats'),
+              meta: 'New message',
+              run: () => navigate({ name: 'message', to: p.email }),
+            })),
+        ]
       : [];
     const goEntries: Entry[] = [
       { value: 'go:new', label: 'New thread', icon: icon('plus'), meta: '⌘N', run: () => navigate({ name: 'new' }) },

@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, ensureThreads, forMe, isMine, navigate, personName, startConductor, useApp } from '../store';
+import { dmName, dmUnread, ensureThreads, forMe, isMine, navigate, personName, startConductor, togglePreview, useApp } from '../store';
 import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** What one waiting item asks of the owner, in a line. */
@@ -35,7 +35,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
   const showSpend = useApp((s) => s.showSpend);
-  const doneCount = useApp((s) => Object.keys(s.done).length);
+  const done = useApp((s) => s.done);
+  const doneCount = Object.keys(done).length;
   const inbox = useApp((s) => s.inbox);
   const inboxRead = useApp((s) => s.inboxRead);
   const activity = useApp((s) => s.activity);
@@ -54,13 +55,15 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const waiting = useMemo(() => {
     const byThread = new Map<string, InboxItem[]>();
     for (const i of Object.values(inbox)) {
-      if (!forMe(i, me) || (threads[i.threadId] && !isMine(threads[i.threadId], me))) continue;
+      // Whose thread it is, also once it is closed: someone else's closed thread is not mine.
+      const t = threads[i.threadId] ?? done[i.threadId] ?? details[i.threadId]?.thread;
+      if (!forMe(i, me) || (t && !isMine(t, me))) continue;
       byThread.set(i.threadId, [...(byThread.get(i.threadId) ?? []), i]);
     }
     return [...byThread.entries()]
       .map(([threadId, items]) => ({ threadId, items: items.sort((a, b) => b.createdAt - a.createdAt) }))
       .sort((a, b) => b.items[0]!.createdAt - a.items[0]!.createdAt);
-  }, [inbox, threads, me]);
+  }, [inbox, threads, done, details, me]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
   // A waiting thread that is not in the list (closed since) gets its title from its details.
   useEffect(() => ensureThreads(waiting.filter((w) => !threads[w.threadId]).map((w) => w.threadId)), [waiting, threads]);
@@ -80,7 +83,11 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     return m;
   }, [activity]);
 
-  const openThread = (threadId: string) => navigate({ name: 'thread', threadId });
+  // From the list you land in the thread's chat, also when a doc of it was open: that is where it waits on you.
+  const openThread = (threadId: string) => {
+    navigate({ name: 'thread', threadId });
+    togglePreview(false);
+  };
   const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
   const settingsLabel = me ? personName(me, people) : 'Settings';
   const settingsTitle = update ? `${update.title.replace(/ Click to.*$/, '')} Open Settings to update.` : 'Settings';

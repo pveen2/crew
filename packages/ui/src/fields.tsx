@@ -155,7 +155,26 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   );
 
   const menu = mentions ? (
-    <TriggerMenu editor={editor} triggers={triggers} autoHighlight loop>
+    <TriggerMenu
+      editor={editor}
+      triggers={triggers}
+      autoHighlight
+      loop
+      onSelect={() => {
+        // Picked with the caret inside the name ("@dev|eloper"): the menu replaces up to the caret,
+        // so drop the rest of the old word after it, as one change.
+        const el = inner.current;
+        const rest = el ? /^[\w-]+/.exec(el.value.slice(el.selectionEnd))?.[0] : undefined;
+        if (!el || !rest) return;
+        requestAnimationFrame(() => {
+          const at = el.selectionStart;
+          if (el.value.slice(at, at + rest.length) !== rest) return;
+          const next = el.value.slice(0, at) + el.value.slice(at + rest.length).replace(/^ /, '');
+          onChange(next);
+          requestAnimationFrame(() => el.setSelectionRange(at, at));
+        });
+      }}
+    >
       <TriggerMenuContent side={size === 'tall' ? 'bottom' : 'top'} align="start" sideOffset={6} className="cr-pop cr-menu cr-mention-menu">
         <TriggerMenuList aria-label="Agents">
           {(state) =>
