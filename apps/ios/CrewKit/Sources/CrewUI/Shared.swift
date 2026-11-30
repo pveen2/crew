@@ -224,21 +224,111 @@ private struct BlockView: View {
         Text(inline(s)).font(font).foregroundStyle(.secondary)
       }
     case .table(let header, let rows):
-      ScrollView(.horizontal, showsIndicators: false) {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-          GridRow { ForEach(Array(header.enumerated()), id: \.offset) { _, h in Text(inline(h)).bold() } }
-          Divider()
-          ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-            GridRow { ForEach(Array(row.enumerated()), id: \.offset) { _, c in Text(inline(c)) } }
-          }
-        }
-        .font(.subheadline)
-        .padding(12)
-      }
-      .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
+      MarkdownTable(header: header, rows: rows)
     case .rule:
       Divider()
     }
+  }
+}
+
+// MARK: - Tables
+
+/// A Markdown table, laid out like a web page's: each column as wide as its text,
+/// and when that is too wide for the screen, the text wraps and the columns with
+/// more to say get more of the width. Only a table that still doesn't fit (many
+/// columns) scrolls sideways.
+private struct MarkdownTable: View {
+  var header: [String]
+  var rows: [[String]]
+  @State private var width: CGFloat = 0
+
+  var body: some View {
+    // As in GitHub Markdown, the header sets the columns: a row with more cells
+    // drops the extra ones (padding every row to the widest would multiply views).
+    let columns = header.isEmpty ? (rows.first?.count ?? 0) : header.count
+    ScrollView(.horizontal, showsIndicators: false) {
+      TableLayout(columns: columns, available: width) {
+        ForEach(0..<columns, id: \.self) { c in
+          cell(c < header.count ? header[c] : "", isHeader: true, line: !rows.isEmpty)
+        }
+        ForEach(rows.indices, id: \.self) { r in
+          ForEach(0..<columns, id: \.self) { c in
+            cell(c < rows[r].count ? rows[r][c] : "", isHeader: false, line: r < rows.count - 1)
+          }
+        }
+      }
+    }
+    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+  }
+
+  private func cell(_ text: String, isHeader: Bool, line: Bool) -> some View {
+    Text(inline(text))
+      .font(.subheadline)
+      .fontWeight(isHeader ? .semibold : nil)
+      .foregroundStyle(isHeader ? .secondary : .primary)
+      .padding(.vertical, 8)
+      .padding(.trailing, 14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .overlay(alignment: .bottom) { if line { Divider() } }
+  }
+}
+
+/// Cells in row order, `columns` to a row. Columns get their natural width when the
+/// table fits `available`; otherwise each keeps up to `floor` and the rest of the
+/// width goes to the columns that want more, in proportion to how much more.
+private struct TableLayout: Layout {
+  var columns: Int
+  var available: CGFloat
+  /// What a column keeps before spare width is shared out: enough for a few words
+  /// a line, less when that is what it takes to fit the screen, but never so
+  /// little that words break apart (then the table scrolls instead).
+  private var floor: CGFloat { max(72, min(110, available / CGFloat(max(columns, 1)))) }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let (widths, heights) = measure(subviews)
+    return CGSize(width: widths.reduce(0, +), height: heights.reduce(0, +))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let (widths, heights) = measure(subviews)
+    var y = bounds.minY
+    for r in heights.indices {
+      var x = bounds.minX
+      for c in 0..<columns {
+        let i = r * columns + c
+        guard i < subviews.count else { break }
+        subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: widths[c], height: heights[r]))
+        x += widths[c]
+      }
+      y += heights[r]
+    }
+  }
+
+  private func measure(_ subviews: Subviews) -> (widths: [CGFloat], heights: [CGFloat]) {
+    guard columns > 0 else { return ([], []) }
+    var ideal = [CGFloat](repeating: 0, count: columns)
+    for (i, v) in subviews.enumerated() {
+      ideal[i % columns] = max(ideal[i % columns], v.sizeThatFits(.unspecified).width)
+    }
+    let widths = fit(ideal)
+    let rowCount = (subviews.count + columns - 1) / columns
+    var heights = [CGFloat](repeating: 0, count: rowCount)
+    for (i, v) in subviews.enumerated() {
+      let h = v.sizeThatFits(ProposedViewSize(width: widths[i % columns], height: nil)).height
+      heights[i / columns] = max(heights[i / columns], h)
+    }
+    return (widths, heights)
+  }
+
+  private func fit(_ ideal: [CGFloat]) -> [CGFloat] {
+    guard available > 0, ideal.reduce(0, +) > available else { return ideal }
+    let floors = ideal.map { min($0, floor) }
+    let spare = available - floors.reduce(0, +)
+    guard spare > 0 else { return floors }
+    let wants = zip(ideal, floors).map { $0 - $1 }
+    let wanted = wants.reduce(0, +)
+    return zip(floors, wants).map { $0 + $1 * spare / wanted }
   }
 }
 
