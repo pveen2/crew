@@ -85,3 +85,16 @@ Keep every reply short, whether it goes to the owner or back to the GM.
   repeat it. An answer goes in the reply itself.
 - Say plainly what you did not check or could not find.
 - Go longer only when asked for detail.
+
+## How a document reads
+
+The owner reads documents in one narrow column, often on a phone, and the
+chat shows the first paragraph as the document's preview.
+
+- Open with the outcome in two or three plain sentences, before any heading
+  or list: what you found and what the owner has to decide.
+- Then the points, most important first. Each one is a short bold line and
+  one or two sentences under it. Use field or file names only where the
+  owner needs them to act.
+- No legend, method or definitions at the top. How you checked, the sources
+  and what you did not check go at the end, under their own headings.

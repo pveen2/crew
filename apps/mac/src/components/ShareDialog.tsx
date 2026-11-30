@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BlockStack, Button, IconButton, InlineStack, Spinner, Text } from '@crew/ui';
+import { BlockStack, Button, InlineStack, Spinner, Text } from '@crew/ui';
 import type { DocShare, DocSummary } from '@crew/protocol';
 import { loadDocShare, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
 import { ago, useNow } from './common';
@@ -10,23 +10,7 @@ import { ago, useNow } from './common';
  * without signing in. Update takes a new snapshot, Stop sharing ends the link.
  * Only on a team server.
  */
-export function ShareButton({ threadId }: { threadId: string }) {
-  const sharing = useApp((s) => s.sharing);
-  const shared = useApp((s) => Boolean(s.shares[threadId]));
-  const [open, setOpen] = useState(false);
-  if (!sharing) return null;
-  return (
-    <>
-      <Button size="slim" icon="link" className="phone-hide" aria-pressed={shared} onClick={() => setOpen(true)}>
-        {shared ? 'Shared' : 'Share'}
-      </Button>
-      <IconButton icon="link" label="Share" className="phone-only" onClick={() => setOpen(true)} />
-      {open && <ShareDialog threadId={threadId} onClose={() => setOpen(false)} />}
-    </>
-  );
-}
-
-function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => void }) {
+export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => void }) {
   const share = useApp((s) => s.shares[threadId]);
   const ref = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);

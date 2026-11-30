@@ -55,6 +55,9 @@ import {
   Elapsed,
   Markdown,
   AgentMarkdown,
+  MoreMenu,
+  money,
+  type MenuItem,
   PersonFace,
   markMentions,
   RoleFace,
@@ -72,9 +75,9 @@ import {
   useRoleLabels,
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
-import { PreviewPanel, usePreviewDocs } from './PreviewPanel';
+import { ChatBeside, DocPage, useDocStatus, usePreviewDocs } from './PreviewPanel';
 import { QuestionAnswer } from './QuestionAnswer';
-import { ShareButton } from './ShareDialog';
+import { ShareDialog } from './ShareDialog';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
 
@@ -362,7 +365,10 @@ function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: E
   const first = Math.min(...starts.map((s) => s.ts));
   const lastEnd = Math.max(...states.map((s) => s.done?.ts ?? s.start.ts));
   const now = useNow(1000, working > 0);
-  return (
+  const labels = useRoleLabels();
+  const showSpend = useApp((s) => s.showSpend);
+  const [open, setOpen] = useState(false);
+  const card = (
     <Card>
       <CardHeader>
         <Text as="span" variant="bodySm" weight="semibold">
@@ -380,6 +386,33 @@ function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: E
         <SubagentRow key={s.id} threadId={threadId} start={s} data={data} />
       ))}
     </Card>
+  );
+  // While they work or need a restart, the card matters. Once all are done it folds into one line.
+  if (working || stalled) return card;
+
+  const roles = [...new Set(starts.map((s) => s.role))];
+  const names = roles.map((r) => labels[r] ?? r);
+  const who =
+    names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+  const costs = starts.map(
+    (s) => data.events.find((e): e is Ev<'turn_done'> => e.type === 'turn_done' && e.turnId === s.childTurnId)?.usage?.costUsd ?? null,
+  );
+  const spent = showSpend && costs.some((c) => c !== null) ? money(costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)) : '';
+  const id = `subs-${starts[0].id}`;
+  return (
+    <div className="sub-summary">
+      <button type="button" className="sub-summary__toggle cr-focusable" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <span aria-hidden="true">
+          <RoleFaces roles={roles} size="xs" />
+        </span>
+        <Text as="span" variant="bodySm" tone="secondary" truncate>
+          {who} worked {duration(lastEnd - first)}
+          {spent ? ` · ${spent}` : ''}
+        </Text>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+      </button>
+      {open ? <div id={id}>{card}</div> : null}
+    </div>
   );
 }
 
@@ -685,7 +718,6 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
 
 function EventRow({ threadId, event, session, answer }: { threadId: string; event: CrewEvent; session: Session; answer?: string }) {
   const callerLabel = useRoleLabel(event.type === 'turn_started' ? (event.callerRole ?? '') : '');
-  const selectedPreview = useApp((s) => s.preview[threadId]);
   switch (event.type) {
     case 'message':
       if (event.role === 'user') return <OwnerMessage threadId={threadId} event={event} session={session} />;
@@ -701,26 +733,7 @@ function EventRow({ threadId, event, session, answer }: { threadId: string; even
         </StatusLine>
       );
     case 'preview':
-      return (
-        <Card>
-          <CardRow>
-            <span className="doc-icon">
-              <Icon name="document" size={14} />
-            </span>
-            <BlockStack className="grow">
-              <Text as="span" variant="bodyLg" weight="medium" leading="snug" truncate>
-                {event.title}
-              </Text>
-              <Text as="span" variant="bodySm" tone="secondary" leading="snug">
-                Draft in the preview · not published
-              </Text>
-            </BlockStack>
-            <Button size="slim" onClick={() => selectPreview(threadId, event.previewId)} aria-pressed={selectedPreview === event.previewId}>
-              Open
-            </Button>
-          </CardRow>
-        </Card>
-      );
+      return <DocCard threadId={threadId} event={event} />;
     case 'turn_started':
       if (event.callerRole) {
         return (
@@ -1120,6 +1133,72 @@ function SessionStatus({ session }: { session: Session }) {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// A document in the chat: a page preview with its title and first lines. Click to read it.
+
+/** The first real paragraph of a document, as plain text: what it is about, in a line or two. */
+export function docExcerpt(content: string, format: string): string {
+  let text = '';
+  if (format === 'markdown') {
+    const blocks = content.replace(/```[\s\S]*?```/g, '').split(/\n\s*\n/);
+    text =
+      blocks.find((b) => {
+        const t = b.trim();
+        return t && !/^(#|[-*+] |\d+[.)] |\||>|<|!\[|---|===)/.test(t);
+      }) ?? '';
+    text = text
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`~]+/g, '');
+  } else if (format === 'html') {
+    const doc = new DOMParser().parseFromString(content, 'text/html');
+    text = [...doc.querySelectorAll('p')].map((p) => p.textContent ?? '').find((t) => t.trim().length > 40) ?? '';
+  }
+  return oneLine(text, 240);
+}
+
+function readMinutes(content: string, format: string): number {
+  const text = format === 'html' ? (new DOMParser().parseFromString(content, 'text/html').body.textContent ?? '') : content;
+  return Math.max(1, Math.round(text.split(/\s+/).filter(Boolean).length / 220));
+}
+
+function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }) {
+  const status = useDocStatus(event.artifactId);
+  const prose = event.format === 'markdown' || event.format === 'html';
+  const excerpt = useMemo(() => (prose ? docExcerpt(event.content, event.format) : ''), [prose, event.content, event.format]);
+  const minutes = useMemo(() => (prose ? readMinutes(event.content, event.format) : 0), [prose, event.content, event.format]);
+  const kind = event.format === 'concepts' ? 'Concepts' : status === 'approved' ? 'Approved' : 'Draft';
+  return (
+    <button type="button" className="doc-card cr-focusable" onClick={() => selectPreview(threadId, event.previewId)}>
+      <span className="doc-card__kicker">
+        <Icon name="document" size={12} />
+        {kind}
+        {minutes ? ` · ${minutes} min read` : ''}
+      </span>
+      <span className="doc-card__title">{event.title}</span>
+      {excerpt ? <span className="doc-card__excerpt">{excerpt}</span> : null}
+      <span className="doc-card__read">Read</span>
+    </button>
+  );
+}
+
+/** The thread's quiet actions, share and close, behind ···. A link icon shows while it is shared. */
+function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolean }) {
+  const sharing = useApp((s) => s.sharing);
+  const shared = useApp((s) => Boolean(s.shares[threadId]));
+  const [shareOpen, setShareOpen] = useState(false);
+  const items: MenuItem[] = [];
+  if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => setShareOpen(true) });
+  items.push({ label: 'Close thread', onSelect: () => void archiveThread(threadId) });
+  return (
+    <>
+      {canShare && sharing && shared ? <IconButton icon="link" label="Shared with a link" iconSize={14} onClick={() => setShareOpen(true)} /> : null}
+      <MoreMenu label="Thread actions" items={items} />
+      {shareOpen && <ShareDialog threadId={threadId} onClose={() => setShareOpen(false)} />}
+    </>
+  );
+}
+
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   const loadError = useApp((s) => s.loadErrors[threadId]);
@@ -1140,11 +1219,38 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const streamKeys = useApp((s) => s.streamKeys);
   const draft = useVisibleDraft(session, data?.events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
+  // A doc opens as a page in place of the chat. The chat can come back beside it (⌘J).
+  const reading = previewOpen && docs.length > 0;
+  const [chatBeside, setChatBeside] = useState(false);
+  const chatShown = !reading || chatBeside;
+
+  useEffect(() => {
+    if (!reading) setChatBeside(false);
+  }, [reading]);
+  // ⌘J: the chat beside the page. Esc: close the chat, then the page.
+  useEffect(() => {
+    if (!reading) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setChatBeside((v) => !v);
+        return;
+      }
+      if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('input, textarea, [contenteditable="true"]')) return;
+      if (document.querySelector('dialog[open], .more-menu__list, .select-ask')) return;
+      if (chatBeside) setChatBeside(false);
+      else togglePreview(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [reading, chatBeside]);
 
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, data?.events.length]);
+  }, [items.length, data?.events.length, chatShown]);
   // A message that grows while it is written: stay at the bottom, unless scrolled up.
   const hasData = Boolean(data && session);
   useEffect(() => {
@@ -1156,7 +1262,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [hasData]);
+  }, [hasData, chatShown]);
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
@@ -1185,114 +1291,130 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   }
 
   const label = labels[session.role] ?? session.role;
-  const showPreview = previewOpen && docs.length > 0;
   const lastIndex = items.length - 1;
   const sessionRunning = session.status === 'running';
 
-  return (
+  const conversation = (
     <>
-      <Panel as="main" className="pane-main pane-main--chat">
-        <PanelHeader size="lg">
-          {session.depth > 0 ? (
-            <InlineStack gap="200" className="thread-title">
-              <IconButton
-                icon="chevronLeft"
-                label={`Back to ${labels[parent?.role ?? ''] ?? 'the thread'}`}
-                onClick={() => navigate({ name: 'thread', threadId, sessionId: !parent || parent.depth === 0 ? undefined : parent.id })}
-              />
-              <RoleFace role={session.role} size="md" />
-              <BlockStack className="thread-title__text">
-                <Text variant="headingMd" as="span" leading="tight" truncate>
-                  {label}
-                </Text>
-                <Text variant="caption" tone="secondary" leading="tight" truncate>
-                  Stepped in · {engineName(session.engine)} · {session.model} · {thread.title}
-                </Text>
-              </BlockStack>
-            </InlineStack>
+      <div
+        className="pane-scroll"
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
+        <div className="chat">
+          {items.length === 0 && !draft ? (
+            <Text tone="secondary">{session.depth > 0 ? `Nothing from ${label} yet.` : 'Nothing here yet.'}</Text>
           ) : (
-            <BlockStack className="thread-title thread-title__text">
-              <ThreadTitle threadId={threadId} title={thread.title} />
+            [
+              ...items.map((item, i) =>
+                item.kind === 'event' && item.event.type === 'message' && item.event.role === 'assistant' ? (
+                  // A streamed message keeps its draft's key: the same element, so nothing jumps.
+                  <AgentMarkdown
+                    key={streamKeys[item.event.id] ?? item.event.id}
+                    text={item.event.text}
+                    streamKey={streamKeys[item.event.id]}
+                  />
+                ) : item.kind === 'work' ? (
+                  <WorkGroup key={item.id} events={item.events} data={data} sessionRunning={sessionRunning} isLast={i === lastIndex} />
+                ) : item.kind === 'subagents' ? (
+                  <SubagentGroup key={item.id} threadId={threadId} starts={item.starts} data={data} />
+                ) : (
+                  <EventRow key={item.event.id} threadId={threadId} event={item.event} session={session} answer={item.answer} />
+                ),
+              ),
+              // The message being written, in the same list, so the finished one takes its place.
+              draft ? <AgentMarkdown key={draft.key} text={draft.text} streamKey={draft.key} streaming /> : null,
+            ]
+          )}
+          <WorkingLine session={session} data={data} writing={Boolean(draft)} />
+        </div>
+      </div>
+
+      <div className="composer-dock">
+        <OtherApprovals threadId={threadId} session={session} rootId={rootId} />
+        {/* Keyed by session: a draft never follows you to another agent. */}
+        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} />
+      </div>
+    </>
+  );
+
+  if (reading) {
+    return (
+      <>
+        <DocPage
+          threadId={threadId}
+          threadTitle={thread.title}
+          docs={docs}
+          chatShown={chatBeside}
+          onToggleChat={() => setChatBeside(!chatBeside)}
+          lead={labels[data.sessions[rootId]?.role ?? ''] ?? 'the lead'}
+          onAsked={() => setChatBeside(true)}
+        />
+        {chatBeside ? (
+          <>
+            <PaneResizer target="after" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            <ChatBeside onClose={() => setChatBeside(false)}>{conversation}</ChatBeside>
+          </>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <Panel as="main" className="pane-main pane-main--chat">
+      <PanelHeader size="lg">
+        {session.depth > 0 ? (
+          <InlineStack gap="200" className="thread-title">
+            <IconButton
+              icon="chevronLeft"
+              label={`Back to ${labels[parent?.role ?? ''] ?? 'the thread'}`}
+              onClick={() => navigate({ name: 'thread', threadId, sessionId: !parent || parent.depth === 0 ? undefined : parent.id })}
+            />
+            <RoleFace role={session.role} size="md" />
+            <BlockStack className="thread-title__text">
+              <Text variant="headingMd" as="span" leading="tight" truncate>
+                {label}
+              </Text>
               <Text variant="caption" tone="secondary" leading="tight" truncate>
-                {starter ? `Started by ${starter} · ` : ''}
-                {thread.roles.map((r) => labels[r] ?? r).join(', ')}
-                {thread.benched?.length ? ` · without ${thread.benched.map((r) => labels[r] ?? r).join(', ')}` : ''} · started {ago(thread.createdAt, now)}
-                {showSpend && usageLabel(thread.usage) ? (
-                  <span className="numeric" title={usageTitle(thread.usage)}>
-                    {' · '}
-                    {usageLabel(thread.usage)} spent
-                  </span>
-                ) : null}
+                Stepped in · {engineName(session.engine)} · {session.model} · {thread.title}
               </Text>
             </BlockStack>
-          )}
-          <span className="cr-spacer" />
-          <span className="header-faces phone-hide">
-            {me && (thread.people?.length ?? 0) > 1 ? (
-              <span className="list-trailing" aria-label="People in this thread">
-                {thread.people!.map((p) => (
-                  <LiveFace key={p} threadId={threadId} email={p} size={20} />
-                ))}
-              </span>
-            ) : null}
-            <RoleFaces roles={thread.roles} size="md" />
-          </span>
-          {session.depth === 0 && <ShareButton threadId={threadId} />}
-          <Button size="slim" icon="checkCircle" className="header-close phone-hide" onClick={() => void archiveThread(threadId)}>
-            Close thread
-          </Button>
-          <IconButton icon="checkCircle" label="Close thread" className="phone-only" onClick={() => void archiveThread(threadId)} />
-          {docs.length > 0 && !showPreview ? <IconButton icon="sidebar" label="Show preview" onClick={() => togglePreview(true)} /> : null}
-        </PanelHeader>
+          </InlineStack>
+        ) : (
+          <BlockStack className="thread-title thread-title__text">
+            <ThreadTitle threadId={threadId} title={thread.title} />
+            <Text variant="caption" tone="secondary" leading="tight" truncate>
+              {starter ? `Started by ${starter} · ` : ''}
+              {thread.roles.map((r) => labels[r] ?? r).join(', ')}
+              {thread.benched?.length ? ` · without ${thread.benched.map((r) => labels[r] ?? r).join(', ')}` : ''} · started {ago(thread.createdAt, now)}
+              {showSpend && usageLabel(thread.usage) ? (
+                <span className="numeric" title={usageTitle(thread.usage)}>
+                  {' · '}
+                  {usageLabel(thread.usage)} spent
+                </span>
+              ) : null}
+            </Text>
+          </BlockStack>
+        )}
+        <span className="cr-spacer" />
+        <span className="header-faces phone-hide">
+          {me && (thread.people?.length ?? 0) > 1 ? (
+            <span className="list-trailing" aria-label="People in this thread">
+              {thread.people!.map((p) => (
+                <LiveFace key={p} threadId={threadId} email={p} size={20} />
+              ))}
+            </span>
+          ) : null}
+          <RoleFaces roles={thread.roles} size="md" />
+        </span>
+        <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
+      </PanelHeader>
 
-        <div
-          className="pane-scroll"
-          ref={scroller}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          }}
-        >
-          <div className="chat">
-            {items.length === 0 && !draft ? (
-              <Text tone="secondary">{session.depth > 0 ? `Nothing from ${label} yet.` : 'Nothing here yet.'}</Text>
-            ) : (
-              [
-                ...items.map((item, i) =>
-                  item.kind === 'event' && item.event.type === 'message' && item.event.role === 'assistant' ? (
-                    // A streamed message keeps its draft's key: the same element, so nothing jumps.
-                    <AgentMarkdown
-                      key={streamKeys[item.event.id] ?? item.event.id}
-                      text={item.event.text}
-                      streamKey={streamKeys[item.event.id]}
-                    />
-                  ) : item.kind === 'work' ? (
-                    <WorkGroup key={item.id} events={item.events} data={data} sessionRunning={sessionRunning} isLast={i === lastIndex} />
-                  ) : item.kind === 'subagents' ? (
-                    <SubagentGroup key={item.id} threadId={threadId} starts={item.starts} data={data} />
-                  ) : (
-                    <EventRow key={item.event.id} threadId={threadId} event={item.event} session={session} answer={item.answer} />
-                  ),
-                ),
-                // The message being written, in the same list, so the finished one takes its place.
-                draft ? <AgentMarkdown key={draft.key} text={draft.text} streamKey={draft.key} streaming /> : null,
-              ]
-            )}
-            <WorkingLine session={session} data={data} writing={Boolean(draft)} />
-          </div>
-        </div>
-
-        <div className="composer-dock">
-          <OtherApprovals threadId={threadId} session={session} rootId={rootId} />
-          {/* Keyed by session: a draft never follows you to another agent. */}
-          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} />
-        </div>
-      </Panel>
-      {showPreview && (
-        <PaneResizer target="after" label="Resize preview" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
-      )}
-      {showPreview && <PreviewPanel threadId={threadId} docs={docs} />}
-    </>
+      {conversation}
+    </Panel>
   );
 }
 

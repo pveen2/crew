@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { InboxItem } from '@crew/protocol';
 import { BlockStack, Button, Card, Disclosure, InlineStack, Text } from '@crew/ui';
 import { decideApproval } from '../store';
-import { Markdown, RoleFace, useRoleLabel } from './common';
+import { Markdown, MoreMenu, RoleFace, useRoleLabel } from './common';
 
 /** Deny and Approve. Approve covers this tool for the rest of the thread, except for a tool that asks every time. Shared by the Inbox and the thread. */
 export function ApprovalActions({ item }: { item: InboxItem }) {
@@ -29,27 +29,32 @@ export function ApprovalActions({ item }: { item: InboxItem }) {
       <Button disabled={busy} onClick={() => void decide(false)}>
         Deny
       </Button>
+      {/* The usual choice is a button; the rarer ones sit behind the chevron, so the row never wraps. */}
       {item.askEveryTime ? (
         <>
-          <Button disabled={busy} onClick={() => void decide(true, 'tool')}>
-            Always allow in this thread
-          </Button>
           <Button variant="primary" disabled={busy} onClick={() => void decide(true)}>
             Approve
           </Button>
+          <MoreMenu
+            label="More ways to approve"
+            icon="chevronDown"
+            items={[{ label: 'Always allow in this thread', onSelect: () => void decide(true, 'tool') }]}
+          />
         </>
       ) : (
         <>
-          <Button disabled={busy} onClick={() => void decide(true)}>
-            Only this once
-          </Button>
-          <Button disabled={busy} onClick={() => void decide(true, 'all')}>
-            Approve everything in this thread
-          </Button>
           {/* Approve covers this tool's next calls in the thread too, so a task asks once. */}
-          <Button variant="primary" disabled={busy} onClick={() => void decide(true, 'tool')}>
-            Approve for this thread
+          <Button variant="primary" disabled={busy} onClick={() => void decide(true, 'tool')} title="Approve this, and the same kind of action again in this thread">
+            Approve
           </Button>
+          <MoreMenu
+            label="More ways to approve"
+            icon="chevronDown"
+            items={[
+              { label: 'Only this once', onSelect: () => void decide(true) },
+              { label: 'Approve everything in this thread', onSelect: () => void decide(true, 'all') },
+            ]}
+          />
         </>
       )}
     </>

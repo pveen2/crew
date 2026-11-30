@@ -425,9 +425,6 @@ body,
   margin-right: var(--cr-space-150);
   --cr-face-ring: var(--cr-color-bg-surface);
 }
-.header-close {
-  margin: 0 var(--cr-space-100);
-}
 
 .chat {
   width: 100%;
@@ -2244,5 +2241,322 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .md--streaming *::after {
     animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ reading */
+
+/* A Markdown document reads as a page: no frame around it, one centred column
+   of about 70 characters, a little larger than chat text. */
+.doc-frame--page {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.doc-frame--page .doc-scroll {
+  padding: var(--cr-space-600) var(--cr-space-700) var(--cr-space-1000);
+}
+.doc-page {
+  max-width: 68ch;
+  margin: 0 auto;
+  font-size: var(--cr-font-size-400);
+  line-height: 1.7;
+}
+.doc-page h1 {
+  font-size: 26px;
+  line-height: var(--cr-line-height-tight);
+  letter-spacing: -0.02em;
+  margin-bottom: 0.6em;
+}
+.doc-page h2 {
+  font-size: var(--cr-font-size-500);
+  letter-spacing: -0.01em;
+  margin-top: 1.8em;
+}
+.doc-page h3 {
+  font-size: 17px;
+  margin-top: 1.6em;
+}
+.doc-page li + li {
+  margin-top: 0.6em;
+}
+@media (max-width: 760px) {
+  .doc-frame--page .doc-scroll {
+    padding: var(--cr-space-400) var(--cr-space-400) var(--cr-space-800);
+  }
+}
+
+/* Finished subagents: one quiet line that opens the card. */
+.sub-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-200);
+  min-width: 0;
+}
+.sub-summary__toggle {
+  align-self: flex-start;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-100) var(--cr-space-200) var(--cr-space-100) var(--cr-space-150);
+  margin-left: calc(-1 * var(--cr-space-150));
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: transparent;
+  color: var(--cr-color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.sub-summary__toggle:hover {
+  background: var(--cr-color-bg-fill-hover);
+}
+
+/* A document in the chat: a page preview. */
+.doc-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+  width: 100%;
+  padding: var(--cr-space-400) var(--cr-space-450);
+  border: 0;
+  border-radius: var(--cr-radius-500);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-card-elevated);
+  color: var(--cr-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: box-shadow 160ms ease-out, transform 160ms ease-out;
+}
+.doc-card:hover {
+  box-shadow: 0 0 0 1px var(--cr-color-border-elevated), 0 10px 28px var(--cr-black-alpha-06);
+}
+.doc-card:active {
+  transform: scale(0.995);
+}
+.doc-card[aria-pressed='true'] {
+  box-shadow: 0 0 0 1px var(--cr-color-border-control), 0 0 0 4px var(--cr-color-bg-fill-selected);
+}
+.doc-card__kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  font-size: var(--cr-font-size-300);
+  color: var(--cr-color-text-tertiary);
+}
+.doc-card__title {
+  padding-right: var(--cr-space-1000);
+  font-size: var(--cr-font-size-400);
+  font-weight: var(--cr-font-weight-semibold);
+  line-height: var(--cr-line-height-snug);
+  letter-spacing: -0.01em;
+}
+.doc-card__excerpt {
+  font-size: var(--cr-font-size-338);
+  line-height: var(--cr-line-height-normal);
+  color: var(--cr-color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.doc-card__read {
+  position: absolute;
+  top: var(--cr-space-350);
+  right: var(--cr-space-400);
+  padding: var(--cr-space-050) var(--cr-space-250);
+  border-radius: var(--cr-radius-250);
+  box-shadow: var(--cr-shadow-border-control);
+  font-size: var(--cr-font-size-313);
+  font-weight: var(--cr-font-weight-medium);
+}
+
+/* The ··· menu. */
+.more-menu {
+  position: relative;
+  display: inline-flex;
+}
+.more-menu__list {
+  position: fixed;
+  z-index: 30;
+  min-width: 168px;
+  padding: var(--cr-space-100);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-card-elevated);
+}
+.more-menu__item {
+  padding: var(--cr-space-150) var(--cr-space-250);
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: transparent;
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-338);
+  text-align: left;
+  cursor: pointer;
+}
+.more-menu__item:hover,
+.more-menu__item:focus-visible {
+  background: var(--cr-color-bg-fill-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .more-menu__list {
+    transition: opacity 120ms ease-out, transform 120ms ease-out;
+  }
+  @starting-style {
+    .more-menu__list {
+      opacity: 0;
+      transform: translateY(-2px);
+    }
+  }
+}
+
+/* A doc as a page: "Thread / Doc" in the header, the thread part goes back. */
+.pane-doc {
+  min-width: 0;
+}
+.doc-crumbs {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-150);
+  min-width: 0;
+  font-size: var(--cr-font-size-350);
+}
+.doc-crumbs__thread {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cr-color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.doc-crumbs__thread:hover {
+  color: var(--cr-color-text);
+}
+.doc-crumbs__sep {
+  color: var(--cr-color-text-tertiary);
+}
+.doc-crumbs__doc {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--cr-font-weight-semibold);
+}
+
+/* The chat beside a doc: narrower than the page, so less padding. */
+.pane-chat-beside {
+  flex: 0 1 400px;
+}
+.pane-chat-beside .pane-scroll {
+  overflow-x: hidden;
+}
+.pane-chat-beside .chat {
+  padding: var(--cr-space-500) var(--cr-space-450) var(--cr-space-600);
+  gap: var(--cr-space-400);
+}
+.pane-chat-beside .composer-dock {
+  padding: var(--cr-space-200) var(--cr-space-300) var(--cr-space-300);
+}
+
+/* The doc's source line sits in the page column, above the title. */
+.doc-page-meta {
+  flex: 0 0 auto;
+  padding: var(--cr-space-500) var(--cr-space-700) 0;
+}
+.doc-page-meta > .preview-bar {
+  max-width: 68ch;
+  margin: 0 auto;
+  /* The bar sets its padding inline; here it lines up with the text instead. */
+  padding: 0 !important;
+  font-size: var(--cr-font-size-400);
+}
+.doc-page-meta + .doc-frame--page .doc-scroll {
+  padding-top: var(--cr-space-400);
+}
+@media (max-width: 760px) {
+  .doc-page-meta {
+    padding: var(--cr-space-400) var(--cr-space-400) 0;
+  }
+}
+
+/* Select text in a doc: a small bar under it to ask about it, or keep or cut it. */
+.select-ask-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+::highlight(crew-quote) {
+  background-color: var(--cr-color-bg-info);
+}
+.select-ask {
+  position: fixed;
+  z-index: 30;
+  width: 360px;
+  padding: var(--cr-space-150);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+  border-radius: var(--cr-radius-500);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-card-elevated);
+}
+.select-ask__field {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  padding-left: var(--cr-space-200);
+}
+.select-ask__field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-350);
+}
+.select-ask__quick {
+  display: flex;
+  gap: var(--cr-space-100);
+  padding-top: var(--cr-space-150);
+  border-top: 1px solid var(--cr-color-border-subtle);
+}
+.select-ask__chip {
+  padding: var(--cr-space-075) var(--cr-space-250);
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-313);
+  cursor: pointer;
+}
+.select-ask__chip:hover {
+  background: var(--cr-color-bg-fill);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .select-ask {
+    transition: opacity 120ms ease-out, transform 120ms ease-out;
+  }
+  @starting-style {
+    .select-ask {
+      opacity: 0;
+      transform: translateY(2px);
+    }
   }
 }

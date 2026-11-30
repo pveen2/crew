@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DocStatus } from '@crew/protocol';
-import { Button, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Tabs, Text } from '@crew/ui';
+import { Button, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, setDocStatus, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
-import { Markdown, RoleFace, ago, useRoleLabel } from './common';
+import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, markDocSeen, setDocStatus, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
 import { ConceptBoard, conceptBoardText } from './ConceptBoard';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
@@ -243,7 +243,8 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
 
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
-    <div className={`doc-frame doc-frame--${device}`}>
+    // Markdown reads as a page: no frame around it, one column at a comfortable line length.
+    <div className={`doc-frame doc-frame--${device}${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
       {doc.format === 'html' ? (
         // Popups are allowed only so target="_blank" links reach the window-open handler, which opens them in the browser.
         // Rendered once its images are in, so the frame loads one time.
@@ -254,30 +255,64 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
         </div>
       ) : (
         <div className="doc-scroll">
-          <Markdown text={doc.content} className="md--doc" />
+          <Markdown text={doc.content} className="md--doc doc-page" />
         </div>
       )}
     </div>
   );
 }
 
-export function PreviewPanel({ threadId, docs }: { threadId: string; docs: PreviewDoc[] }) {
+/**
+ * A document from the thread, read as a page in place of the chat: back to the thread, the
+ * thread's name and the doc's, its source and Approve. With several docs, a menu next to the
+ * doc's name switches. ⌘J opens the chat beside it.
+ */
+export function DocPage({
+  threadId,
+  threadTitle,
+  docs,
+  chatShown,
+  onToggleChat,
+  lead,
+  onAsked,
+}: {
+  threadId: string;
+  threadTitle: string;
+  docs: PreviewDoc[];
+  chatShown: boolean;
+  onToggleChat: () => void;
+  /** Who a question about a passage goes to: the thread's lead. */
+  lead: string;
+  /** A question was sent: show the chat, where the answer comes. */
+  onAsked: () => void;
+}) {
   const selected = useApp((s) => s.preview[threadId]);
   const device = useApp((s) => s.previewDevice);
-  const width = useApp((s) => s.previewWidth);
   const [copied, setCopied] = useState(false);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
 
   return (
-    <Panel as="aside" className="pane-preview" aria-label="Preview" style={width ? { flex: `0 1 ${width}px` } : undefined}>
-      <PanelHeader>
-        <Tabs
-          label="Documents"
-          value={doc?.id}
-          onValueChange={(id) => selectPreview(threadId, id)}
-          onClose={(id) => closePreview(threadId, id, docs.map((d) => d.id))}
-          items={docs.map((d) => ({ value: d.id, label: d.title, title: d.title }))}
-        />
+    <Panel as="main" className="pane-main pane-doc" aria-label="Document">
+      <PanelHeader size="lg">
+        <IconButton icon="chevronLeft" label="Back to the thread (Esc)" onClick={() => togglePreview(false)} />
+        <nav className="doc-crumbs" aria-label="Breadcrumb">
+          <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
+            {threadTitle}
+          </button>
+          <span className="doc-crumbs__sep" aria-hidden="true">
+            /
+          </span>
+          <span className="doc-crumbs__doc" aria-current="page">
+            {doc?.title}
+          </span>
+        </nav>
+        {docs.length > 1 ? (
+          <MoreMenu
+            label="Other documents in this thread"
+            icon="chevronDown"
+            items={[...docs].reverse().map((d) => ({ label: d.title, onSelect: () => selectPreview(threadId, d.id) }))}
+          />
+        ) : null}
         <span className="cr-spacer" />
         {doc ? (
           <IconButton
@@ -291,9 +326,9 @@ export function PreviewPanel({ threadId, docs }: { threadId: string; docs: Previ
             }}
           />
         ) : null}
-        <IconButton icon="close" label="Close preview" iconSize={14} onClick={() => togglePreview(false)} />
+        <IconButton icon="chats" label={chatShown ? 'Hide the chat (⌘J)' : 'Show the chat (⌘J)'} pressed={chatShown} onClick={onToggleChat} />
       </PanelHeader>
-      {/* Every browser tab stays mounted, hidden when another tab is selected, so its page and history survive. */}
+      {/* Every browser tab stays mounted, hidden when another doc is shown, so its page and history survive. */}
       {docs
         .filter((d) => d.format === 'web')
         .map((d) => (
@@ -301,23 +336,187 @@ export function PreviewPanel({ threadId, docs }: { threadId: string; docs: Previ
         ))}
       {doc && doc.format !== 'web' ? (
         <>
-          <DocSourceBar doc={doc}>
-            {/* Desktop/Phone only matters for layouts; a Markdown document just reads at full width. */}
-            {doc.format === 'html' ? (
-              <SegmentedControl
-                label="Preview size"
-                value={device}
-                onValueChange={setPreviewDevice}
-                items={[
-                  { value: 'desktop', label: 'Desktop' },
-                  { value: 'phone', label: 'Phone' },
-                ]}
-              />
-            ) : null}
-          </DocSourceBar>
-          <DocView doc={doc} device={doc.format === 'html' ? device : 'desktop'} threadId={threadId} />
+          {/* A Markdown doc's source line sits in the page column, above the title. */}
+          <div className={doc.format === 'markdown' ? 'doc-page-meta' : undefined}>
+            <DocSourceBar doc={doc}>
+              {/* Desktop/Phone only matters for layouts; a Markdown document reads as a page. */}
+              {doc.format === 'html' ? (
+                <SegmentedControl
+                  label="Preview size"
+                  value={device}
+                  onValueChange={setPreviewDevice}
+                  items={[
+                    { value: 'desktop', label: 'Desktop' },
+                    { value: 'phone', label: 'Phone' },
+                  ]}
+                />
+              ) : null}
+            </DocSourceBar>
+          </div>
+          {doc.format === 'html' ? (
+            <DocView doc={doc} device={device} threadId={threadId} />
+          ) : (
+            // Text in the page can be selected and asked about (an HTML doc is in a sandboxed frame).
+            <SelectToAsk key={doc.id} threadId={threadId} docTitle={doc.title} lead={lead} onAsked={onAsked}>
+              <DocView doc={doc} device="desktop" threadId={threadId} />
+            </SelectToAsk>
+          )}
         </>
       ) : null}
+    </Panel>
+  );
+}
+
+/** A passage quoted in a message, with the doc it is from. */
+function quoteMessage(docTitle: string, passage: string, note: string): string {
+  const quoted = passage
+    .split(/\n+/)
+    .map((line) => `> ${line.trim()}`)
+    .join('\n');
+  return `About this passage in "${docTitle}":\n\n${quoted}\n\n${note}`;
+}
+
+/**
+ * Select text in a doc and a small bar comes up under it, as in ChatGPT: ask the lead about it,
+ * or say "keep it" or "cut it" in one click. It goes to the thread as a message that quotes the
+ * passage. The selection stays highlighted while you type.
+ */
+function SelectToAsk({ threadId, docTitle, lead, onAsked, children }: { threadId: string; docTitle: string; lead: string; onAsked: () => void; children: ReactNode }) {
+  const area = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const [picked, setPicked] = useState<{ text: string; top: number; left: number; above: boolean } | null>(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const close = () => {
+    setPicked(null);
+    setNote('');
+    setError('');
+    CSS.highlights?.delete('crew-quote');
+  };
+
+  const pick = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    if (!area.current?.contains(range.commonAncestorContainer)) return;
+    const text = sel.toString().trim();
+    if (!text) return;
+    const r = range.getBoundingClientRect();
+    const above = r.bottom + 140 > window.innerHeight;
+    setPicked({ text: text.slice(0, 1200), top: above ? r.top - 8 : r.bottom + 8, left: Math.max(12, Math.min(r.left, window.innerWidth - 372)), above });
+    setNote('');
+    setError('');
+    // Keep the passage marked once focus moves to the field.
+    if (typeof Highlight !== 'undefined') CSS.highlights?.set('crew-quote', new Highlight(range.cloneRange()));
+  };
+
+  useEffect(() => {
+    if (!picked) return;
+    const down = (e: MouseEvent) => {
+      if (!bar.current?.contains(e.target as Node)) close();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    };
+    // Scrolling moves the text away from the bar.
+    const scroll = (e: Event) => {
+      if (!bar.current?.contains(e.target as Node)) close();
+    };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key);
+    document.addEventListener('scroll', scroll, true);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      document.removeEventListener('keydown', key);
+      document.removeEventListener('scroll', scroll, true);
+    };
+  }, [picked]);
+  useEffect(() => () => void CSS.highlights?.delete('crew-quote'), []);
+
+  const send = async (text: string) => {
+    if (!picked || !text.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), undefined, undefined, undefined, { toAgent: true });
+      close();
+      window.getSelection()?.removeAllRanges();
+      onAsked();
+    } catch (err) {
+      setError((err as Error).message || 'Could not send. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="select-ask-area" ref={area} onMouseUp={() => setTimeout(pick)} onKeyUp={(e) => e.shiftKey && pick()}>
+      {children}
+      {picked ? (
+        <div
+          ref={bar}
+          className="select-ask"
+          role="dialog"
+          aria-label="About the selected text"
+          style={{ left: picked.left, ...(picked.above ? { bottom: window.innerHeight - picked.top } : { top: picked.top }) }}
+        >
+          <form
+            className="select-ask__field"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(note);
+            }}
+          >
+            <input
+              autoFocus
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder={`Ask ${lead}, or say what to change`}
+              aria-label={`Message ${lead} about the selected text`}
+              disabled={busy}
+            />
+            <IconButton tone="primary" icon="arrowUp" label="Send" type="submit" disabled={!note.trim() || busy} />
+          </form>
+          <div className="select-ask__quick">
+            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Keep this as it is.')}>
+              Keep it
+            </button>
+            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Cut this.')}>
+              Cut it
+            </button>
+            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Why? Explain this.')}>
+              Why?
+            </button>
+          </div>
+          {error ? (
+            <Text as="p" variant="bodySm" tone="critical" role="alert">
+              {error}
+            </Text>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The thread's chat beside a document page. */
+export function ChatBeside({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const width = useApp((s) => s.previewWidth);
+  return (
+    <Panel as="aside" className="pane-preview pane-chat-beside" aria-label="Chat" style={width ? { flex: `0 1 ${width}px` } : undefined}>
+      <PanelHeader>
+        <Text as="span" variant="bodyLg" weight="semibold">
+          Chat
+        </Text>
+        <span className="cr-spacer" />
+        <IconButton icon="close" label="Hide the chat (⌘J)" iconSize={14} onClick={onClose} />
+      </PanelHeader>
+      {children}
     </Panel>
   );
 }
