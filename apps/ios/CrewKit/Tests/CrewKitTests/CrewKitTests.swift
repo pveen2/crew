@@ -302,11 +302,26 @@ private let session = try! decode(#"{"id":"s1","threadId":"th","role":"gm","engi
   }
 
   @Test func byteRanges() {
-    #expect(byteRange("bytes=0-1", total: 10) == 0..<2)
-    #expect(byteRange("bytes=4-", total: 10) == 4..<10)
-    #expect(byteRange("bytes=-3", total: 10) == 7..<10)
-    #expect(byteRange("bytes=5-99", total: 10) == 5..<10)
-    #expect(byteRange("bytes=10-", total: 10) == nil)
-    #expect(byteRange(nil, total: 10) == nil)
+    #expect(byteRange("bytes=0-1", total: 10) == .part(0..<2))
+    #expect(byteRange("bytes=4-", total: 10) == .part(4..<10))
+    #expect(byteRange("bytes=-3", total: 10) == .part(7..<10))
+    #expect(byteRange("bytes=5-99", total: 10) == .part(5..<10))
+    #expect(byteRange("bytes=10-", total: 10) == .unsatisfiable)
+    #expect(byteRange("bytes=18446744073709551615-5", total: 10) == .whole)
+    #expect(byteRange("bytes=5-2", total: 10) == .whole)
+    #expect(byteRange(nil, total: 10) == .whole)
+  }
+
+  @Test func ignoresHeadInTitleAndOddViewports() {
+    let out = styledHTML("<html><title>Example <head></title><p>Hello", css: "X")
+    #expect(out == "<html>" + viewport + style + "<title>Example <head></title><p>Hello")
+    #expect(styledHTML("<head><meta data-name=viewport></head>", css: "X").contains(viewport))
+    #expect(styledHTML(#"<head><meta name="viewport wide"></head>"#, css: "X").contains(viewport))
+    #expect(!styledHTML("<head><meta name=viewport content=x></head>", css: "X").contains(viewport))
+  }
+
+  /// The CSS symlinks must arrive as files (SwiftPM's older native build system copies them as links).
+  @Test func bundlesTheCSS() {
+    #expect(documentCSS.contains("--cr-font-family") && documentCSS.contains(":where(html)"))
   }
 }
