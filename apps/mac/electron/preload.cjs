@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('crewHost', {
   conductorInfo: () => ipcRenderer.invoke('crew:info'),
   reauth: () => ipcRenderer.invoke('crew:reauth'),
   updateCheck: () => ipcRenderer.invoke('crew:update-check'),
+  updateCheckNow: () => ipcRenderer.invoke('crew:update-check-now'),
   updateApply: () => ipcRenderer.invoke('crew:update-apply'),
   whereInfo: () => ipcRenderer.invoke('crew:where-info'),
   whereSet: (next) => ipcRenderer.invoke('crew:where-set', next),

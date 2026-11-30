@@ -41,6 +41,18 @@ export interface UpdateInfo {
   stopsAgents: boolean;
 }
 
+/** Settings → Updates: a fresh check. */
+export interface UpdateCheck {
+  /** The running version (with the commit, from a checkout). */
+  version: string;
+  update: UpdateInfo | null;
+  /** Why no update can be offered (a checkout off main, GitHub unreachable), or null. */
+  note: string | null;
+}
+
+/** Fired on window when Settings finds an update, so the sidebar button shows it right away. */
+export const UPDATE_FOUND_EVENT = 'crew:update-found';
+
 /** Where the team comes from (installed app only). */
 export type TeamSource =
   | { kind: 'example' }
@@ -76,6 +88,8 @@ declare global {
        * or a new release on GitHub (installed from the DMG).
        */
       updateCheck: () => Promise<UpdateInfo | null>;
+      /** Asks GitHub now (Settings → Updates). */
+      updateCheckNow?: () => Promise<UpdateCheck>;
       /** Installs it (restart, or the download page); resolves with an error message if that failed. */
       updateApply: () => Promise<string | null>;
       whereInfo?: () => Promise<WhereInfo>;

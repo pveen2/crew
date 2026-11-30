@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Switch, Text } from '@crew/ui';
+import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
-import { personName, setShowSpend, setSidebarTheme, setTouchIcon, useApp, type SidebarTheme } from '../store';
+import { personName, setShowSpend, setSidebarTheme, setTouchIcon, useApp, UPDATE_FOUND_EVENT, type SidebarTheme, type UpdateCheck } from '../store';
 import { PersonFace } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
@@ -32,6 +32,8 @@ export function SettingsView() {
           <AccountCard />
 
           {offerMacApp && <MacAppCard />}
+
+          {window.crewHost?.updateCheckNow && <UpdatesCard />}
 
           <Card>
             <InlineStack gap="400" className="settings-row">
@@ -121,6 +123,69 @@ function AccountCard() {
         <Button size="slim" icon="arrowUpRight" disabled={busy} onClick={signOut}>
           {busy ? 'Signing out…' : 'Sign out'}
         </Button>
+      </InlineStack>
+    </Card>
+  );
+}
+
+/** The app: checks for a new version each time Settings opens, and installs it. */
+function UpdatesCard() {
+  const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
+  const [result, setResult] = useState<UpdateCheck | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [installing, setInstalling] = useState(false);
+
+  const check = async () => {
+    setChecking(true);
+    const next = await window.crewHost!.updateCheckNow!().catch(
+      (err: unknown): UpdateCheck => ({ version: result?.version ?? '', update: null, note: String(err) }),
+    );
+    setResult(next);
+    setChecking(false);
+    if (next.update) window.dispatchEvent(new Event(UPDATE_FOUND_EVENT));
+  };
+  useEffect(() => void check(), []);
+
+  const install = async () => {
+    const update = result?.update;
+    if (!update) return;
+    if (update.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
+    setInstalling(true);
+    // On success Crew quits and opens the new version.
+    const error = await window.crewHost!.updateApply();
+    setInstalling(false);
+    if (error) window.alert(`Could not update:\n${error}`);
+  };
+
+  const update = result?.update;
+  let status: string;
+  if (checking) status = 'Checking for updates…';
+  else if (installing) status = 'Downloading and installing. Crew restarts when it is done.';
+  else if (update) status = update.title;
+  else if (result?.note) status = result.note;
+  else status = 'Crew is up to date.';
+
+  return (
+    <Card>
+      <InlineStack gap="400" className="settings-row">
+        <BlockStack className="settings-row__text">
+          <Text variant="bodyLg" weight="medium">
+            Updates
+          </Text>
+          <Text variant="bodySm" tone="secondary" role="status">
+            {result?.version ? `Version ${result.version}. ` : ''}
+            {status}
+          </Text>
+        </BlockStack>
+        {update ? (
+          <Button size="slim" variant="primary" icon={installing ? undefined : 'download'} disabled={installing} onClick={() => void install()}>
+            {installing ? <Spinner size={11} label="Installing" /> : `Download ${update.badge}`}
+          </Button>
+        ) : (
+          <Button size="slim" icon="reload" disabled={checking} onClick={() => void check()}>
+            {checking ? 'Checking…' : 'Check again'}
+          </Button>
+        )}
       </InlineStack>
     </Card>
   );

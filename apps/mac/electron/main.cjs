@@ -442,6 +442,9 @@ function createWindow() {
 // calls `crew:update-apply` when the owner clicks the sidebar's update button.
 //   { badge, title, stopsAgents }  shown on the button
 // apply resolves with an error message, or null once it is under way.
+// `crew:update-check-now` (Settings → Updates) asks GitHub right away:
+//   { version, update, note }  this version, a waiting update or null, and why
+//   none can be offered (a checkout off main, GitHub unreachable), or null
 
 // From a checkout (only when opened from Crew.app, see scripts/install-app.sh):
 // an update is a fast-forward pull of main. Exit code 75 tells the launcher to
@@ -466,6 +469,22 @@ const updateFromGit = {
     } catch {
       return null;
     }
+  },
+  async checkNow() {
+    let version = app.getVersion();
+    try {
+      version = `${version} (${await git('rev-parse', '--short', 'HEAD')})`;
+    } catch {}
+    if (!process.env.CREW_LAUNCHER) return { version, update: null, note: 'Crew runs from a checkout here. Update it with git pull.' };
+    try {
+      const branch = await git('rev-parse', '--abbrev-ref', 'HEAD');
+      if (branch !== 'main') return { version, update: null, note: `The checkout is on ${branch}. Crew only updates itself on main.` };
+      if (await git('status', '--porcelain')) return { version, update: null, note: 'The checkout has changes that are not committed. Commit or discard them to update.' };
+    } catch (err) {
+      return { version, update: null, note: String(err.message || err) };
+    }
+    const update = await this.check();
+    return { version, update, note: null };
   },
   async apply() {
     try {
@@ -514,21 +533,42 @@ const releaseUpdates = (() => {
       ready = info.version;
     });
     updater.on('error', (err) => console.error('[crew] update:', err?.message || err));
+    updater.on('update-not-available', () => {
+      available = null;
+    });
     const check = () => updater.checkForUpdates().catch(() => {});
     check();
     setInterval(check, 4 * 60 * 60_000);
   }
 
+  // A newer release than this one: one Apple's updater has downloaded, or one GitHub lists.
+  function waiting() {
+    const version = ready ?? available?.version;
+    if (!version) return null;
+    return { badge: version, title: `Crew ${version} is out. Click to install it and restart.`, stopsAgents: ownsConductor() };
+  }
+
   return {
     start,
     async check() {
-      const version = signed ? ready : available?.version;
-      if (!version) return null;
-      return { badge: version, title: `Crew ${version} is ready. Click to install it and restart.`, stopsAgents: ownsConductor() };
+      return waiting();
+    },
+    async checkNow() {
+      const version = app.getVersion();
+      if (!updater) return { version, update: null, note: 'Updates are not running in this copy of Crew.' };
+      try {
+        // Sets or clears `available` through the events above.
+        await updater.checkForUpdates();
+        return { version, update: waiting(), note: null };
+      } catch (err) {
+        return { version, update: waiting(), note: `Could not reach GitHub: ${err.message || err}` };
+      }
     },
     async apply() {
       try {
-        if (signed && ready) {
+        if (signed && (ready || available)) {
+          // Usually downloaded in the background already; otherwise fetch it now.
+          if (!ready) await updater.downloadUpdate();
           await stopConductor();
           setImmediate(() => updater.quitAndInstall());
           return null;
@@ -556,6 +596,7 @@ const releaseUpdates = (() => {
 
 const updates = app.isPackaged ? releaseUpdates : updateFromGit;
 ipcMain.handle('crew:update-check', () => updates.check());
+ipcMain.handle('crew:update-check-now', () => updates.checkNow());
 ipcMain.handle('crew:update-apply', () => updates.apply());
 
 // The conductor token is handed only to the app's own top-level document.
