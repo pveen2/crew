@@ -414,6 +414,8 @@ export interface SendMessageRequest {
   mentions?: string[];
   /** The person also called on an agent (@GM): the agent answers even though people are tagged. */
   toAgent?: boolean;
+  /** Not an answer to an open question (feedback on a passage in a doc): an open question stays open. */
+  notAnAnswer?: boolean;
 }
 
 // ---------------------------------------------------------------------------

@@ -455,7 +455,7 @@ let state: AppState = {
   view: viewFromHash(),
   preview: {},
   // On a phone the preview covers the thread, so it opens only when asked.
-  previewOpen: !isPhone(),
+  previewOpen: false,
   extraPreviews: {},
   closedPreviews: {},
   sidebarCollapsed: loadFlag(SIDEBAR_KEY),
@@ -675,12 +675,11 @@ function onMessage(msg: ServerMessage): void {
         }
         if (!d || d.events.some((x) => x.id === e.id)) return patch;
         patch.details = { ...s.details, [e.threadId]: { ...d, events: [...d.events, e] } };
-        // A new preview becomes the selected one, and opens the pane.
-        if (e.type === 'preview') {
-          patch.preview = { ...s.preview, [e.threadId]: e.previewId };
-          // On a phone it would cover the thread: the card in the chat opens it.
-          if (!isPhone()) patch.previewOpen = true;
-        }
+        // A new doc becomes the selected one, but does not open by itself: the owner stays
+        // in the chat and opens it from its card.
+        // While the owner reads a doc in this thread, the page stays on it.
+        const reading = s.previewOpen && s.view.name === 'thread' && s.view.threadId === e.threadId;
+        if (e.type === 'preview' && !reading) patch.preview = { ...s.preview, [e.threadId]: e.previewId };
         return patch;
       });
       // A session we have not seen yet (a new specialist): load it.
@@ -841,7 +840,9 @@ window.addEventListener('hashchange', () => {
 });
 
 export function navigate(view: View): void {
-  set({ view, navOpen: false });
+  // Another thread (or page) starts in its chat, not in the doc the last one had open.
+  const sameThread = view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId;
+  set({ view, navOpen: false, ...(sameThread ? {} : { previewOpen: false }) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
@@ -1116,7 +1117,7 @@ export async function sendMessage(
   sessionId?: string,
   replyTo?: string,
   files?: File[],
-  people: { mentions?: string[]; toAgent?: boolean } = {},
+  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
 ): Promise<void> {
   await api('POST', `/api/threads/${threadId}/messages`, { text, sessionId, replyTo, attachments: await toUploads(files), ...people });
 }
@@ -1374,22 +1375,6 @@ export function selectPreview(threadId: string, previewId: string): void {
     const closed = { ...(s.closedPreviews[threadId] ?? {}) };
     delete closed[previewId];
     return { preview: { ...s.preview, [threadId]: previewId }, previewOpen: true, closedPreviews: { ...s.closedPreviews, [threadId]: closed } };
-  });
-}
-
-/** Close a preview tab. `remaining` are the open tabs in order; the neighbour becomes selected, or the pane closes. */
-export function closePreview(threadId: string, previewId: string, remaining: string[]): void {
-  set((s) => {
-    const idx = remaining.indexOf(previewId);
-    const left = remaining.filter((id) => id !== previewId);
-    const wasSelected = (s.preview[threadId] ?? remaining.at(-1)) === previewId;
-    const next = wasSelected ? (left[Math.min(idx, left.length - 1)] ?? '') : s.preview[threadId];
-    return {
-      closedPreviews: { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [previewId]: true } },
-      extraPreviews: { ...s.extraPreviews, [threadId]: (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== previewId) },
-      preview: next ? { ...s.preview, [threadId]: next } : s.preview,
-      previewOpen: left.length ? s.previewOpen : false,
-    };
   });
 }
 

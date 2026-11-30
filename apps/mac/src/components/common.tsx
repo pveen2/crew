@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Face, FaceStack, type FaceSize } from '@crew/ui';
+import { Face, FaceStack, IconButton, type FaceSize, type IconName } from '@crew/ui';
 import type { Usage } from '@crew/protocol';
 import { personName, setScope, useApp, type Scope } from '../store';
 
@@ -419,4 +419,92 @@ export function markMentions(text: string, names: string[]): string {
     .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|');
   return text.replace(new RegExp(`(^|[^\\w@])@(${alt})(?![\\w])`, 'gi'), '$1<mark>@$2</mark>');
+}
+
+export interface MenuItem {
+  label: string;
+  onSelect: () => void;
+}
+
+/**
+ * A ··· button with a small menu, for actions that don't need to be on screen all the time.
+ * Closes on a click outside, Escape or a choice; arrow keys move between items. The menu is
+ * placed on the screen itself (fixed), so a scroll box around the button never cuts it off;
+ * near the bottom of the window it opens upwards.
+ */
+export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<CSSProperties>({});
+  const ref = useRef<HTMLDivElement>(null);
+  const toggle = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (r) {
+      const right = window.innerWidth - r.right;
+      // The side with room; a long list scrolls within what is left on that side.
+      const up = r.bottom > window.innerHeight - 160 && r.top > window.innerHeight - r.bottom;
+      setPlace(
+        up
+          ? { right, bottom: window.innerHeight - r.top + 4, maxHeight: r.top - 12 }
+          : { right, top: r.bottom + 4, maxHeight: window.innerHeight - r.bottom - 12 },
+      );
+    }
+    setOpen(!open);
+  };
+  useEffect(() => {
+    if (!open) return;
+    const root = ref.current;
+    const entries = () => [...(root?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    entries()[0]?.focus();
+    const down = (e: MouseEvent) => {
+      if (!root?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        root?.querySelector<HTMLButtonElement>('.more-menu__button')?.focus();
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && root?.contains(document.activeElement)) {
+        e.preventDefault();
+        const list = entries();
+        const at = list.indexOf(document.activeElement as HTMLButtonElement);
+        list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+      }
+    };
+    // Tabbing out of the menu closes it.
+    const focus = (e: FocusEvent) => {
+      if (!root?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key);
+    document.addEventListener('focusin', focus);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      document.removeEventListener('keydown', key);
+      document.removeEventListener('focusin', focus);
+    };
+  }, [open]);
+  if (!items.length) return null;
+  return (
+    <div className="more-menu" ref={ref}>
+      <IconButton icon={icon} label={label} className="more-menu__button" aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={toggle} />
+      {open ? (
+        <div className="more-menu__list" role="menu" aria-label={label} style={place}>
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className="more-menu__item cr-focusable"
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
