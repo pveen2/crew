@@ -8,7 +8,9 @@
 // experimental in the CLI, so a Codex update can change this protocol.
 
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate, type StdinHandle } from './process.ts';
 import type { EngineAdapter, EngineEvent, EngineResult, EngineRunOptions } from './types.ts';
@@ -40,17 +42,17 @@ function inputOf(text: string, images: string[] = []): UserInput[] {
 }
 
 /**
- * The sandbox as a Codex permission profile: read-only or workspace-write as before, network
- * off, plus "deny" for each path no agent may read or write (the other engines refuse them
- * too). A folder of the agent's own inside a denied one (the code reviewer's snapshot under
- * run/) stays open: the more specific entry wins.
+ * The sandbox as a Codex permission profile, every part set here: read everything but the paths
+ * no agent may read or write ("deny", as the other engines refuse them), write nothing but a
+ * draft agent's drafts/ (not /tmp or $TMPDIR, as on Claude Code and Grok), network off. A folder
+ * of the agent's own inside a denied one (the code reviewer's snapshot under run/) stays
+ * readable: the more specific entry wins.
  */
 function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir'>): Record<string, unknown> {
   const filesystem: Record<string, string> = Object.fromEntries(opts.denyPaths.map((p) => [p, 'deny']));
-  if (opts.denyPaths.some((p) => opts.workdir === p || opts.workdir.startsWith(`${p}/`))) {
-    filesystem[opts.workdir] = opts.permissions === 'draft' ? 'write' : 'read';
-  }
-  return { extends: opts.permissions === 'draft' ? ':workspace' : ':read-only', filesystem, network: { enabled: false } };
+  if (opts.denyPaths.some((p) => opts.workdir === p || opts.workdir.startsWith(`${p}/`))) filesystem[opts.workdir] = 'read';
+  if (opts.permissions === 'draft') filesystem[join(opts.workdir, 'drafts')] = 'write';
+  return { extends: ':read-only', filesystem, network: { enabled: false } };
 }
 
 /**
@@ -99,14 +101,19 @@ export const codex: EngineAdapter = {
     }
 
     const cfg: Array<[string, unknown]> = [];
+    if (opts.permissions === 'draft') mkdirSync(join(opts.workdir, 'drafts'), { recursive: true });
     if (await supportsProfiles(env)) {
       // A profile instead of sandbox_mode (the two do not mix), which Codex's sandbox (Seatbelt on
-      // macOS, Landlock on Linux) enforces on every command. A name of its own for this run: Codex
-      // merges a profile with one of the same name in config.toml, which could open a denied path.
-      const name = `crew_${randomBytes(6).toString('hex')}`;
+      // macOS, Landlock on Linux) enforces on every command. The name is the session's: Codex keeps
+      // it with the thread and needs it again to resume. Not a name a config.toml would have (Codex
+      // merges a profile with a same-named one there, which could open a denied path).
+      const name = `crew_${createHash('sha256').update(opts.runDir).digest('hex').slice(0, 12)}`;
       cfg.push(['default_permissions', name], [`permissions.${name}`, profile(opts)]);
     } else {
       cfg.push(['sandbox_mode', opts.permissions === 'draft' ? 'workspace-write' : 'read-only']);
+      if (opts.permissions === 'draft') {
+        cfg.push(['sandbox_workspace_write.exclude_tmpdir_env_var', true], ['sandbox_workspace_write.exclude_slash_tmp', true]);
+      }
     }
     cfg.push(
       ['approval_policy', 'never'],
