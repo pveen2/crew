@@ -114,8 +114,11 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const starting = useApp((s) => s.conductorStarting);
   const canStart = connection === 'offline' && Boolean(window.crewHost?.startConductor);
   const narrow = useNarrow();
-  // In the narrow drawer the full sidebar shows whatever was chosen on a wide window.
+  const navOpen = useApp((s) => s.navOpen);
+  // In a narrow window the sidebar is a drawer, always the full one (whatever was chosen on a
+  // wide window), and only reachable while it is open.
   const collapsed = useApp((s) => s.sidebarCollapsed) && !narrow;
+  const fullInert = narrow ? !navOpen : collapsed;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const now = useNow(1000);
@@ -158,7 +161,14 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   // A card only while the rail shows: unfolding the sidebar (⌘B) closes it.
   const peekOf = (which: Exclude<Peek, null>) => ({
     open: collapsed && openPeek === which,
-    onOpenChange: (next: boolean) => setOpenPeek((cur) => (next ? which : cur === which ? null : cur)),
+    onOpenChange: (next: boolean) =>
+      setOpenPeek((cur) => {
+        if (!next) return cur === which ? null : cur;
+        // Hovering the other icon doesn't take over a card you are working in with the keyboard.
+        // (Pressing the other icon moves focus to it first, so that still switches.)
+        if (cur && cur !== which && document.activeElement?.closest('.cr-peek')) return cur;
+        return which;
+      }),
   });
   useEffect(() => {
     if (!collapsed) setOpenPeek(null);
@@ -171,6 +181,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     setOpenPeek(null);
     if (folded[section]) toggleFolded(section);
     toggleSidebar(false);
+    // Bring the group into view, its first row focused, once the sidebar has rendered it.
+    requestAnimationFrame(() => {
+      const group = document.querySelector<HTMLElement>(`.sidebar-full [data-section="${section}"]`);
+      group?.scrollIntoView({ block: 'start' });
+      group?.querySelector<HTMLElement>('.cr-list-item')?.focus({ preventScroll: true });
+    });
   };
   // A row in the full sidebar (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
   const waitingRow = ({ threadId, items }: (typeof waiting)[number], surface: 'light' | 'dark') => {
@@ -293,7 +309,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         )}
       </div>
 
-      <div className="sidebar-full" inert={collapsed}>
+      <div className="sidebar-full" inert={fullInert}>
         <div className="sidebar-top">
           <button type="button" className="sidebar-brand" title="Team: your agents, and where they come from" onClick={() => navigate({ name: 'team' })}>
             <span className="brand-tile" aria-hidden>
@@ -316,7 +332,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </section>
           )}
 
-          <section className="sidebar-group" aria-label="Threads">
+          <section className="sidebar-group" aria-label="Threads" data-section="threads">
             <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
             {!folded.threads && rest.length === 0 && (
               <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
@@ -458,7 +474,7 @@ function People({ folded, onToggle }: { folded: boolean; onToggle: () => void })
   // Folded, the heading still says when a message came in.
   const unread = list.filter((d) => !(view.name === 'dm' && view.dmId === d.id) && dmUnread(d, seen, me)).length;
   return (
-    <section className="sidebar-group" aria-label="People">
+    <section className="sidebar-group" aria-label="People" data-section="people">
       <SectionHeader
         label="People"
         unread={folded && unread > 0}
