@@ -120,6 +120,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     void loadDocs().catch(() => undefined);
   }, [open]);
 
+  // Back from the shortcuts page: typing goes to search again.
+  useEffect(() => {
+    if (!open || page !== 'search') return;
+    const id = requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.palette__field input')?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [page, open]);
+
   const groups = useMemo(() => {
     const now = Date.now();
     const icon = (name: IconName) => <Icon name={name} size={14} />;
@@ -191,7 +198,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           {
             value: `here:done:${here.id}`,
             label: 'Mark done',
-            keywords: ['close', 'archive', 'finish', 'complete', here.title],
+            keywords: ['close', 'archive', 'finish', 'complete', 'thread'],
             icon: icon('check'),
             keys: '⌘⇧D',
             run: () => closeWithUndo(here.id),

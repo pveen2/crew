@@ -230,6 +230,16 @@ body,
 .sidebar-section--folded .sidebar-section__chevron {
   opacity: 1;
 }
+/* One group: its heading stays at the top only while its own rows pass under it. */
+.sidebar-group {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-025);
+}
+.sidebar-section .cr-dot {
+  position: static;
+}
 .sidebar-threads {
   flex: 1 1 auto;
   min-height: 0;

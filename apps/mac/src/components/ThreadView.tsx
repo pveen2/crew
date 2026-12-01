@@ -1649,11 +1649,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           ))}
         </span>
         {/* In plain words, so it is clear what it does: the thread goes to Done (with Undo). */}
-        <Tip content="Mark this thread done" shortcut="mod+shift+d">
-          <Button size="slim" icon="check" onClick={() => closeWithUndo(threadId)}>
-            Mark done
-          </Button>
-        </Tip>
+        {/* Not on a thread that is already done (opened from Done or search). */}
+        {thread.archived ? null : (
+          <Tip content="Mark this thread done" shortcut="mod+shift+d">
+            <Button size="slim" icon="check" onClick={() => closeWithUndo(threadId)}>
+              Mark done
+            </Button>
+          </Tip>
+        )}
         <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
         {cardless ? <IconButton icon="document" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>

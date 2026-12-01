@@ -43,9 +43,12 @@ function SectionHeader({
   first,
   onToggle,
   action,
+  unread,
 }: {
   label: string;
   count?: number;
+  /** Something new in the folded group: a dot after its name. */
+  unread?: boolean;
   folded: boolean;
   first?: boolean;
   onToggle: () => void;
@@ -56,6 +59,7 @@ function SectionHeader({
       <button type="button" className="sidebar-section__toggle cr-focusable" aria-expanded={!folded} onClick={onToggle}>
         <span>{label}</span>
         {count ? <span className="numeric">{count}</span> : null}
+        {unread ? <Dot tone="unreadOnDark" label="Unread" /> : null}
         <span className="sidebar-section__chevron" aria-hidden>
           <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} />
         </span>
@@ -181,7 +185,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
 
         <div className="sidebar-threads">
           {waiting.length > 0 && (
-            <>
+            <section className="sidebar-group" aria-label="Needs you">
               <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
               {!folded.waiting && waiting.map(({ threadId, items }) => {
                 const first = items[0]!;
@@ -205,39 +209,41 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                   />
                 );
               })}
-            </>
+            </section>
           )}
 
-          <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
-          {!folded.threads && rest.length === 0 && (
-            <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-              {waiting.length
-                ? 'Nothing else is open.'
-                : me && Object.keys(threads).length
-                  ? 'None of yours. Search (⌘K) finds the team’s.'
-                  : 'No threads yet. Start one with +.'}
-            </Text>
-          )}
-          {!folded.threads && rest.map((t) => (
-            <ThreadRow
-              key={t.id}
-              title={t.title}
-              thread={t}
-              status={t.statusText}
-              since={runningSince.get(t.id)}
-              ts={t.updatedAt}
-              now={now}
-              me={me}
-              showSpend={showSpend}
-              selected={selected(t.id)}
-              onClick={() => openThread(t.id)}
-            />
-          ))}
-          {!folded.threads && doneCount > 0 && (
-            <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
-              Show done · {doneCount}
-            </button>
-          )}
+          <section className="sidebar-group" aria-label="Threads">
+            <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
+            {!folded.threads && rest.length === 0 && (
+              <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
+                {waiting.length
+                  ? 'Nothing else is open.'
+                  : me && Object.keys(threads).length
+                    ? 'None of yours. Search (⌘K) finds the team’s.'
+                    : 'No threads yet. Start one with +.'}
+              </Text>
+            )}
+            {!folded.threads && rest.map((t) => (
+              <ThreadRow
+                key={t.id}
+                title={t.title}
+                thread={t}
+                status={t.statusText}
+                since={runningSince.get(t.id)}
+                ts={t.updatedAt}
+                now={now}
+                me={me}
+                showSpend={showSpend}
+                selected={selected(t.id)}
+                onClick={() => openThread(t.id)}
+              />
+            ))}
+            {!folded.threads && doneCount > 0 && (
+              <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
+                Show done · {doneCount}
+              </button>
+            )}
+          </section>
 
           {me ? <People folded={Boolean(folded.people)} onToggle={() => toggleFolded('people')} /> : null}
         </div>
@@ -359,10 +365,13 @@ function People({ folded, onToggle }: { folded: boolean; onToggle: () => void })
   const now = useNow(30_000);
   const list = useMemo(() => Object.values(dms).sort((a, b) => b.updatedAt - a.updatedAt), [dms]);
 
+  // Folded, the heading still says when a message came in.
+  const unread = list.filter((d) => !(view.name === 'dm' && view.dmId === d.id) && dmUnread(d, seen, me)).length;
   return (
-    <>
+    <section className="sidebar-group" aria-label="People">
       <SectionHeader
         label="People"
+        unread={folded && unread > 0}
         folded={folded}
         onToggle={onToggle}
         action={<IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />}
@@ -394,6 +403,6 @@ function People({ folded, onToggle }: { folded: boolean; onToggle: () => void })
           />
         );
       })}
-    </>
+    </section>
   );
 }
