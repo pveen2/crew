@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS artifacts_thread ON artifacts(thread_id);
 
--- Agent memory (agent/memory/<name>.ts), kept across threads.
+-- Agent memory, no longer used (preferences memory was removed); kept so old data stays.
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   agent TEXT NOT NULL,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS memories_agent ON memories(agent, memory);
 
--- Owner verdicts for the real-task test (milestone 6), written by \`pnpm crew verdict\`.
+-- Owner verdicts from the removed \`pnpm crew verdict\`; no longer used, kept so old data stays.
 CREATE TABLE IF NOT EXISTS verdicts (
   thread_id TEXT PRIMARY KEY,
   quality INTEGER,
@@ -331,15 +331,6 @@ export interface ArtifactRow {
   shownAt?: number | null;
   approvedAt?: number | null;
   archivedAt?: number | null;
-}
-
-export interface MemoryRow {
-  id: string;
-  agent: string;
-  memory: string;
-  text: string;
-  threadId: string | null;
-  createdAt: number;
 }
 
 export class Store {
@@ -1026,35 +1017,6 @@ export class Store {
   setDocArchived(id: string, archivedAt: number | null): ArtifactRow | undefined {
     this.run('UPDATE artifacts SET archived_at = ? WHERE id = ?', archivedAt, id);
     return this.artifact(id);
-  }
-
-
-  // Memory -------------------------------------------------------------------
-
-  /** An agent's memory entries. Never ones saved in a DM: memory is shared with the whole team. */
-  memories(agent: string, memory: string): MemoryRow[] {
-    return this.all(
-      `SELECT * FROM memories WHERE agent = ? AND memory = ?
-         AND (thread_id IS NULL OR thread_id NOT IN (SELECT id FROM threads WHERE dm = 1))
-       ORDER BY created_at`,
-      agent, memory,
-    ).map((r) => ({
-      id: r.id as string,
-      agent: r.agent as string,
-      memory: r.memory as string,
-      text: r.text as string,
-      threadId: (r.thread_id as string | null) ?? null,
-      createdAt: Number(r.created_at),
-    }));
-  }
-  insertMemory(m: MemoryRow): void {
-    this.run(
-      'INSERT INTO memories (id, agent, memory, text, thread_id, created_at) VALUES (?,?,?,?,?,?)',
-      m.id, m.agent, m.memory, m.text, m.threadId, m.createdAt,
-    );
-  }
-  deleteMemory(id: string): void {
-    this.run('DELETE FROM memories WHERE id = ?', id);
   }
 }
 

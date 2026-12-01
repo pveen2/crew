@@ -1,7 +1,7 @@
 // Translates one engine-neutral agent folder into the files a CLI reads in its
 // working folder. Every engine gets the same two things:
 //
-//   AGENTS.md                         rules + instructions + setup + memory
+//   AGENTS.md                         rules + instructions + setup
 //   .agents/skills/<name>/SKILL.md    the agent's skills (own and shared)
 //
 // Codex and Grok read both natively. Claude Code reads AGENTS.md natively and
@@ -17,12 +17,6 @@ import { subagentToolName, type LoadedAgent, type LoadedCrew } from '@crew/sdk/l
 
 export const SKILLS_DIR = '.agents/skills';
 
-export interface MemoryRecall {
-  name: string;
-  description: string;
-  entries: Array<{ id: string; text: string }>;
-}
-
 export interface TranslateOptions {
   crew: LoadedCrew;
   agent: LoadedAgent;
@@ -30,10 +24,6 @@ export interface TranslateOptions {
   workdir: string;
   /** The lead in its own thread: offer one tool per subagent. */
   canDelegate: boolean;
-  /** Current memory entries, recalled into AGENTS.md. */
-  memories?: MemoryRecall[];
-  /** Model comparison run (pnpm crew try): no colleagues and no Crew tools. */
-  comparison?: boolean;
   /** Specialists switched off in this thread: no tool, and the lead is told. */
   benched?: string[];
 }
@@ -53,25 +43,18 @@ export function crewTools(crew: LoadedCrew, agent: LoadedAgent, canDelegate: boo
       tools.push({ name: subagentToolName(sub.name), description: `Call the ${sub.label}: ${sub.description}` });
     }
   }
-  if (canDelegate) {
-    tools.push({ name: 'rename_thread', description: 'Give the thread a clearer 3–6 word title when the current one is vague or wrong.' });
-  }
   tools.push({ name: 'ask_owner', description: 'Ask the owner one question only they can answer, with clickable options when there are a few choices, then end your turn.' });
   tools.push({
     name: 'show_preview',
     description: 'Show the owner an end product or a document they asked for: an artifactId, or content. Not for answers to questions. Use html (styled by Crew) for anything visual or with images.',
   });
-  if (!agent.isLead) tools.push({ name: 'save_artifact', description: 'Save an end product and get an id to hand back; answers go in your final message unless the brief asks for a document.' });
+  tools.push({ name: 'save_artifact', description: 'Optional: save long work as an artifact.' });
   tools.push({ name: 'read_artifact', description: 'Read an artifact by id.' });
   tools.push({ name: 'list_docs', description: "List this thread's docs shown to the owner, with ids and which are approved." });
   if (agent.permissions === 'code') {
     if (crew.config.code?.theme) tools.push({ name: 'theme_preview', description: "Push your checkout's theme to the store's development theme and get the preview and editor links." });
     tools.push({ name: 'code_review', description: 'Have a reviewer from another vendor check your changes before you open a pull request.' });
     tools.push({ name: 'open_pull_request', description: 'Commit your changes, push your branch and open (or update) its pull request. The owner reviews and merges it.' });
-  }
-  for (const m of agent.memories) {
-    tools.push({ name: `${m.name}__save_memory`, description: `Add an entry to your ${m.name} memory.` });
-    tools.push({ name: `${m.name}__remove_memory`, description: `Remove an entry from your ${m.name} memory by id.` });
   }
   for (const t of agent.tools) tools.push({ name: t.name, description: t.description });
   return tools;
@@ -97,7 +80,7 @@ function writeFresh(file: string, content: string): void {
 }
 
 export function instructionsMarkdown(opts: TranslateOptions): string {
-  const { crew, agent, canDelegate, comparison } = opts;
+  const { crew, agent, canDelegate } = opts;
   const parts: string[] = [GENERATED_NOTE, '', `# You are the ${agent.label} of Crew`, ''];
 
   parts.push(crew.rules, '', '---', '', agent.instructions, '');
@@ -124,48 +107,32 @@ export function instructionsMarkdown(opts: TranslateOptions): string {
         'Put the preview link, what you checked and what the owner should test in the pull request body.',
     );
   }
-  if (comparison) {
-    parts.push('- This is a model comparison run. You have no colleagues and no Crew tools.');
-    parts.push('  Answer the request directly and completely in your reply.');
-  } else {
-    parts.push('- Crew tools (MCP server `crew`):');
-    for (const t of crewTools(crew, agent, canDelegate, opts.benched)) parts.push(`  - \`${t.name}\`: ${t.description}`);
-    if (canDelegate) {
-      parts.push(
-        '- When the owner names a specialist with @ (e.g. `@developer fix the header`), they want that specialist on it: ' +
-          'call its tool with a full brief straight away, without asking first, then report back here with what it did. ' +
-          'If that specialist is switched off for this thread, say so and do it yourself.',
-      );
-    }
-    if (agent.isLead && !canDelegate) parts.push('  - You cannot call specialists in this thread. Do the work yourself or say what is missing.');
-    const off = canDelegate ? (opts.benched ?? []).map((n) => crew.agents[n]).filter((a) => a && !a.isLead) : [];
-    if (off.length) {
-      parts.push(
-        `- Switched off by the owner for this thread: ${off.map((a) => `the ${a!.label} (@${a!.name})`).join(', ')}.` +
-          ' You cannot call them here, whatever your instructions say about them. Do their part yourself or with the specialists you have, and do not ask the owner to switch them back on.',
-      );
-    }
+  // The tools themselves (Crew's and the connections') reach the agent with their own descriptions; not listed again here.
+  if (canDelegate) {
+    parts.push(
+      '- When the owner names a specialist with @ (e.g. `@developer fix the header`), they want that specialist on it: ' +
+        'call its tool with a full brief straight away, without asking first, then report back here with what it did. ' +
+        'If that specialist is switched off for this thread, say so and do it yourself.',
+    );
+  }
+  if (agent.isLead && !canDelegate) parts.push('- You cannot call specialists in this thread. Do the work yourself or say what is missing.');
+  const off = canDelegate ? (opts.benched ?? []).map((n) => crew.agents[n]).filter((a) => a && !a.isLead) : [];
+  if (off.length) {
+    parts.push(
+      `- Switched off by the owner for this thread: ${off.map((a) => `the ${a!.label} (@${a!.name})`).join(', ')}.` +
+        ' You cannot call them here, whatever your instructions say about them. Do their part yourself or with the specialists you have, and do not ask the owner to switch them back on.',
+    );
   }
   const conns = Object.entries(agent.connections);
   if (conns.length) {
     parts.push('- Connections:');
-    for (const [name, c] of conns) parts.push(`  - \`${name}\` (${c.tools.allow.map((t) => `\`${t}\``).join(', ')}): ${c.description}`);
+    for (const [name, c] of conns) parts.push(`  - \`${name}\`: ${c.description}`);
   }
   if (agent.skills.length) {
     parts.push(`- Skills (in \`${SKILLS_DIR}/\`), read one when its description fits:`);
     for (const s of agent.skills) parts.push(`  - \`${s.name}\`: ${s.description}`);
   }
   parts.push('');
-
-  if (!comparison && opts.memories?.length) {
-    for (const m of opts.memories) {
-      parts.push(`## Your memory: ${m.name}`, '', m.description, '');
-      if (m.entries.length) for (const e of m.entries) parts.push(`- [${e.id}] ${e.text}`);
-      else parts.push('_Empty._');
-      parts.push('');
-    }
-    if (agent.isLead) parts.push('Specialists do not see your memory. Put the preferences that matter for a task in the brief.', '');
-  }
 
   return parts.join('\n');
 }

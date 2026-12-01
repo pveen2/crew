@@ -118,7 +118,7 @@ function SharedRow({ token, item, previous }: { token: string; item: SharedItem;
               <Markdown text={item.content} />
             ) : (
               <Text variant="bodySm" tone="secondary">
-                {item.format === 'html' ? 'A page' : 'A concept board'}, not included in the link.
+                A page, not included in the link.
               </Text>
             )}
           </BlockStack>

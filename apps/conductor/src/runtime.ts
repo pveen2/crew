@@ -37,14 +37,15 @@ import type {
   TurnStatus,
   Usage,
 } from '@crew/protocol';
-import { namePeople, parseConceptBoard } from '@crew/protocol';
+import { namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
 import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCrew, type LoadedTool } from '@crew/sdk/load';
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
-import { translateAgent, type MemoryRecall } from './translate.ts';
+import { translateAgent } from './translate.ts';
+import type { LazySpec } from './lazy-mcp.ts';
 import { REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, themePreview } from './code.ts';
 
 type AbortReason = 'stop' | 'timeout' | 'shutdown';
@@ -636,7 +637,6 @@ export class Runtime {
       team: {
         name: crew.config.name,
         suggestions: crew.config.suggestions ?? [],
-        fonts: crew.fonts.filter((f) => existsSync(f.file)).map(({ file: _file, ...f }) => f),
       },
       threads: this.store.threads().filter((t) => !t.archived).map((t) => this.withMeta(t)),
       done: this.store.threads().filter((t) => t.archived).slice(0, 200).map((t) => this.withMeta(t)),
@@ -871,17 +871,6 @@ export class Runtime {
   private setTitle(threadId: string, title: string): void {
     this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.setThreadTitle(threadId, title)) });
   }
-
-  private renameThread(session: SessionRow, raw: string): string {
-    if (session.depth !== 0) throw new Error('Only the agent that owns the thread can rename it.');
-    if (this.store.thread(session.threadId)?.archived) throw new Error('This thread is closed.');
-    const title = cleanTitle(raw);
-    if (!title) throw new Error('Give the thread a title.');
-    this.cancelAutoTitle(session.threadId);
-    this.setTitle(session.threadId, title);
-    return `Renamed the thread to "${title}".`;
-  }
-
 
   sendMessage(
     threadId: string,
@@ -1172,13 +1161,10 @@ export class Runtime {
           CREW_SESSION_ID: session.id,
           CREW_THREAD_ID: session.threadId,
           CREW_AGENT: agent.name,
-          CREW_CAN_SAVE_ARTIFACTS: agent.isLead ? '0' : '1',
-          CREW_CAN_RENAME_THREAD: agent.isLead && session.depth === 0 ? '1' : '0',
           CREW_CAN_CODE: agent.permissions === 'code' ? '1' : '0',
           CREW_HAS_THEME: crew.config.code?.theme ? '1' : '0',
           CREW_TOOL_FILES: JSON.stringify(agent.tools.map((t) => t.file)),
           CREW_SUBAGENTS: JSON.stringify(subagents),
-          CREW_MEMORIES: JSON.stringify(agent.memories.map((m) => ({ name: m.name, description: m.def.description }))),
         },
         // Kept off command lines and config files. The agent's tools/*.ts run in the bridge and get
         // the environment values they name in `env`, and nothing else from the conductor's.
@@ -1214,6 +1200,18 @@ export class Runtime {
         approve: 'read-only',
         allowTools: c.tools.allow,
       };
+      if (c.lazy) {
+        // Two small tools instead of every schema; the proxy starts the real server itself (lazy-mcp.ts).
+        const reference = typeof c.lazy === 'object' ? c.lazy : { reference: [], note: '' };
+        const spec: LazySpec = { name, command: c.command, args: c.args ?? [], allow: c.tools.allow, ...reference };
+        servers[name] = {
+          ...servers[name]!,
+          command: process.execPath,
+          args: [paths.lazyConnection],
+          env: { ...env, ...nodeChildEnv, CREW_LAZY: JSON.stringify(spec) },
+          allowTools: [`${name}_find`, `${name}_call`],
+        };
+      }
       // The agent's own tools/*.ts run in the crew bridge and may call the same
       // service (studio_generate next to the Studio connection): same secrets.
       if (agent.tools.length) Object.assign(servers.crew!.secretEnv, secretEnv);
@@ -1224,14 +1222,6 @@ export class Runtime {
   /** Specialists the owner switched off for this thread. */
   private benchedIn(threadId: string): string[] {
     return this.store.thread(threadId)?.benched ?? [];
-  }
-
-  private recallMemories(agent: LoadedAgent): MemoryRecall[] {
-    return agent.memories.map((m) => ({
-      name: m.name,
-      description: m.def.description,
-      entries: this.store.memories(agent.name, m.name).map((e) => ({ id: e.id, text: e.text })),
-    }));
   }
 
   /**
@@ -1338,7 +1328,6 @@ export class Runtime {
         workdir: session.workdir,
         canDelegate,
         benched: this.benchedIn(session.threadId),
-        memories: this.recallMemories(agent),
       });
       syncAttachments(session.threadId, session.workdir);
 
@@ -1510,14 +1499,6 @@ export class Runtime {
   }
 
   /** An attached image for the app, or undefined. */
-  /** A team font file (crew.config.ts `fonts`), for the app: /api/brand-fonts/<role>. */
-  async brandFontFile(role: string): Promise<{ mime: string; data: Buffer } | undefined> {
-    const font = (await loadCrew()).fonts.find((f) => f.role === role);
-    if (!font || !existsSync(font.file)) return undefined;
-    const ext = font.file.split('.').pop()!.toLowerCase();
-    return { mime: `font/${ext}`, data: readFileSync(font.file) };
-  }
-
   attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined {
     if (!/^[\w-]+$/.test(threadId) || !/^[\w.-]+$/.test(file) || file.startsWith('.')) return undefined;
     const p = join(paths.attachments, threadId, file);
@@ -1556,29 +1537,12 @@ export class Runtime {
       if (sub) return this.callSubagent(crew, session, sub, String(args.message ?? ''), signal);
     }
 
-    const mem = /^([a-z][a-z0-9_]*)__(save|remove)_memory$/.exec(tool);
-    if (mem) {
-      const memory = agent.memories.find((m) => m.name === mem[1]);
-      if (!memory) throw new Error(`You have no memory called ${mem[1]}`);
-      // Memories are shared with the whole team: nothing from a private (old) DM thread goes in.
-      if (mem[2] === 'save' && this.store.isDmThread(session.threadId)) {
-        throw new Error('This is a private direct message: nothing from it is saved to memory, which the whole team shares.');
-      }
-      return mem[2] === 'save'
-        ? this.saveMemory(session, agent, memory.name, memory.def.maxEntries ?? 50, String(args.text ?? ''))
-        : this.removeMemory(session, agent, memory.name, String(args.id ?? ''));
-    }
-
     switch (tool) {
-      case 'rename_thread':
-        if (!agent.isLead) throw new Error('Only the lead renames threads.');
-        return this.renameThread(session, String(args.title ?? ''));
       case 'ask_owner':
         return this.askOwner(session, args);
       case 'show_preview':
         return this.showPreview(session, agent, args);
       case 'save_artifact':
-        if (agent.isLead) throw new Error('The lead hands work back; specialists save artifacts.');
         return this.saveArtifact(session, agent, args);
       case 'read_artifact':
         return this.readArtifact(session, String(args.id ?? ''));
@@ -1788,7 +1752,7 @@ export class Runtime {
     const prompt =
       (wasInterrupted ? '(Your previous work in this thread was interrupted by a restart; you keep what you did so far.)\n\n' : '') +
       `Brief from ${callerLabel}:\n\n${brief}\n\n` +
-      `Your final message is returned to ${callerLabel} as your answer. Put answers to questions in it in full; save only an end product (copy, concepts, images, a plan, proposed changes) or a document the brief asks for with save_artifact and return its id with a short summary.`;
+      `Your final message is returned to ${callerLabel} as your answer.`;
 
     const childTurnId = newId('u');
     const callerTurnId = this.running.get(caller.id)?.turnId ?? null;
@@ -1868,7 +1832,6 @@ export class Runtime {
       title ||= a.title;
     }
     if (!content.trim()) throw new Error('Pass an artifactId, or content to show.');
-    if (format === 'concepts') content = JSON.stringify(parseConceptBoard(content));
     title ||= 'Preview';
 
     // Everything the owner is shown is a doc (Docs tab): content written inline becomes one too.
@@ -1890,9 +1853,8 @@ export class Runtime {
   private saveArtifact(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {
     const title = String(args.title ?? '').trim();
     const format = docFormat(args.format);
-    let content = String(args.content ?? '');
+    const content = String(args.content ?? '');
     if (!title || !content.trim()) throw new Error('An artifact needs a title and content.');
-    if (format === 'concepts') content = JSON.stringify(parseConceptBoard(content));
     if (content.length > 200_000) throw new Error('Artifacts are capped at 200,000 characters. Split the work or shorten it.');
     const id = newId('a');
     this.store.insertArtifact({
@@ -2022,25 +1984,6 @@ export class Runtime {
     return doc;
   }
 
-  private saveMemory(session: SessionRow, agent: LoadedAgent, memory: string, maxEntries: number, text: string): string {
-    const entry = text.replace(/\s+/g, ' ').trim();
-    if (!entry) throw new Error('The memory entry is empty.');
-    const id = newId('m');
-    this.store.insertMemory({ id, agent: agent.name, memory, text: entry, threadId: session.threadId, createdAt: Date.now() });
-    const all = this.store.memories(agent.name, memory);
-    for (const old of all.slice(0, Math.max(0, all.length - maxEntries))) this.store.deleteMemory(old.id);
-    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'status', text: `Remembered (${memory}): ${entry}` });
-    return `Saved to your ${memory} memory as ${id}. It appears in your instructions from the next turn.`;
-  }
-
-  private removeMemory(session: SessionRow, agent: LoadedAgent, memory: string, id: string): string {
-    const entry = this.store.memories(agent.name, memory).find((m) => m.id === id.trim());
-    if (!entry) throw new Error(`No entry ${id} in your ${memory} memory.`);
-    this.store.deleteMemory(entry.id);
-    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'status', text: `Forgot (${memory}): ${entry.text}` });
-    return `Removed ${entry.id} from your ${memory} memory.`;
-  }
-
   // -------------------------------------------------------------------------
   // Lifecycle
 
@@ -2115,7 +2058,7 @@ export class Runtime {
 }
 
 function docFormat(v: unknown): DocFormat {
-  return v === 'html' || v === 'concepts' ? v : 'markdown';
+  return v === 'html' ? v : 'markdown';
 }
 
 /** The Crew environment values an agent's own tools ask for (ToolDefinition.env), where set. */

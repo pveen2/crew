@@ -1318,12 +1318,11 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
   const prose = event.format === 'markdown' || event.format === 'html';
   const excerpt = useMemo(() => (prose ? docExcerpt(event.content, event.format) : ''), [prose, event.content, event.format]);
   const minutes = useMemo(() => (prose ? readMinutes(event.content, event.format) : 0), [prose, event.content, event.format]);
-  const kind = event.format === 'concepts' ? 'Concepts' : 'Doc';
   return (
     <button type="button" className="doc-card cr-focusable" onClick={() => selectPreview(threadId, event.previewId)}>
       <span className="doc-card__kicker">
         <Icon name="document" size={12} />
-        {kind}
+        Doc
         {minutes ? ` · ${minutes} min read` : ''}
       </span>
       <span className="doc-card__title">{event.title}</span>

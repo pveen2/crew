@@ -1,4 +1,4 @@
-// Talking to the running conductor from scripts (crew CLI, evals).
+// Talking to the running conductor from scripts (crew CLI).
 
 import { readFileSync } from 'node:fs';
 import type { ConductorInfo } from '@crew/protocol';

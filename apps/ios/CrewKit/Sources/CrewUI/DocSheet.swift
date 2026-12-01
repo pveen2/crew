@@ -38,8 +38,6 @@ struct DocSheet: View {
           switch format {
           case .html:
             HTMLView(html: content, threadId: ref.threadId)
-          case .concepts:
-            ConceptsView(json: content)
           default:
             ScrollView {
               MarkdownView(text: content).padding(20)
@@ -254,51 +252,6 @@ private nonisolated func mimeType(_ file: String) -> String {
   case "mov": "video/quicktime"
   case "webm": "video/webm"
   default: "application/octet-stream"
-  }
-}
-
-/// Ad concepts, as a simple list: the Mac app draws them as ad mockups.
-private struct ConceptsView: View {
-  var json: String
-
-  private struct Board: Decodable {
-    struct Concept: Decodable {
-      struct Headline: Decodable {
-        var text: String
-        init(from decoder: Decoder) throws {
-          if let s = try? decoder.singleValueContainer().decode(String.self) { text = s; return }
-          text = try decoder.container(keyedBy: K.self).decode(String.self, forKey: .text)
-        }
-        enum K: String, CodingKey { case text }
-      }
-      var name: String
-      var angle: String
-      var headlines: [Headline]
-      var primaryText: String?
-      var notes: String?
-    }
-    var intro: String?
-    var concepts: [Concept]
-  }
-
-  var body: some View {
-    if let board = try? JSONDecoder().decode(Board.self, from: Data(json.utf8)) {
-      List {
-        if let intro = board.intro { Text(inline(intro)).foregroundStyle(.secondary) }
-        ForEach(Array(board.concepts.enumerated()), id: \.offset) { i, c in
-          Section("\(i + 1). \(c.name)") {
-            Text(inline(c.angle))
-            ForEach(Array(c.headlines.enumerated()), id: \.offset) { _, h in
-              Text(inline(h.text)).font(.headline)
-            }
-            if let p = c.primaryText { Text(inline(p)).font(.subheadline).foregroundStyle(.secondary) }
-            if let n = c.notes { Label(n, systemImage: "exclamationmark.bubble").font(.footnote).foregroundStyle(.orange) }
-          }
-        }
-      }
-    } else {
-      ScrollView { Text(json).font(.system(.footnote, design: .monospaced)).padding() }
-    }
   }
 }
 

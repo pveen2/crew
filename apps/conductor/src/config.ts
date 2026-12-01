@@ -43,6 +43,8 @@ export const paths = {
     antigravityHome: join(ENGINES, 'antigravity', 'home'),
   },
   bridge: join(CONDUCTOR_SRC, 'mcp-bridge.ts'),
+  /** Fronts a lazy connection: its tools through <name>_find and <name>_call. */
+  lazyConnection: join(CONDUCTOR_SRC, 'lazy-mcp.ts'),
 };
 
 /**

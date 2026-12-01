@@ -1,5 +1,5 @@
-// Reads the team folder (agent/, lib/, evals/) into plain data. Used by the
-// conductor, the crew CLI and the try and eval scripts. Files are re-imported
+// Reads the team folder (agent/, lib/) into plain data. Used by the
+// conductor and the crew CLI. Files are re-imported
 // on every call so the owner can edit agents without restarting anything.
 //
 // Discovery is by path, like eve: the lead is agent/, every folder in
@@ -9,14 +9,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { BrandFont, Engine, Permissions } from '@crew/protocol';
+import type { Engine, Permissions } from '@crew/protocol';
 import {
   kindOf,
   parseModel,
   type AgentDefinition,
   type CrewConfig,
   type ConnectionDefinition,
-  type MemoryDefinition,
   type Reasoning,
   type SkillRef,
   type ToolDefinition,
@@ -52,11 +51,6 @@ export interface LoadedTool {
   env: string[];
 }
 
-export interface LoadedMemory {
-  name: string;
-  def: MemoryDefinition;
-}
-
 export interface LoadedAgent {
   name: string;
   label: string;
@@ -73,7 +67,6 @@ export interface LoadedAgent {
   skills: SkillDir[];
   tools: LoadedTool[];
   connections: Record<string, ConnectionDefinition>;
-  memories: LoadedMemory[];
 }
 
 export interface LoadedCrew {
@@ -88,8 +81,6 @@ export interface LoadedCrew {
   rules: string;
   /** Copied read-only into each session's context/brand/: absolute `from`, `to` relative to context/brand/ ('' = its root). */
   brand: Array<{ from: string; to: string }>;
-  /** crew.config.ts `fonts`, with `file` made absolute. */
-  fonts: Array<BrandFont & { file: string }>;
   limits: { turnTimeoutMinutes: number; threadTurnTimeoutMinutes: number };
 }
 
@@ -165,7 +156,7 @@ async function loadSkills(root: string, dir: string): Promise<SkillDir[]> {
 }
 
 /** Crew's own tools (MCP server `crew`). A team tool or subagent with one of these names would clash with it. */
-export const CREW_TOOL_NAMES = ['rename_thread', 'ask_owner', 'show_preview', 'save_artifact', 'read_artifact', 'list_docs', 'approve', 'theme_preview', 'open_pull_request', 'code_review'];
+export const CREW_TOOL_NAMES = ['ask_owner', 'show_preview', 'save_artifact', 'read_artifact', 'list_docs', 'approve', 'theme_preview', 'open_pull_request', 'code_review'];
 
 async function loadTools(dir: string): Promise<LoadedTool[]> {
   const tools: LoadedTool[] = [];
@@ -196,18 +187,6 @@ async function loadConnections(dir: string): Promise<Record<string, ConnectionDe
     const def = await importDefault(file);
     if (kindOf(def) !== 'connection') throw new Error(`${file}: export default defineConnection({...}) or a lib/ factory`);
     out[name] = def as ConnectionDefinition;
-  }
-  return out;
-}
-
-async function loadMemories(dir: string): Promise<LoadedMemory[]> {
-  const out: LoadedMemory[] = [];
-  for (const file of listModules(dir)) {
-    const name = basename(file, '.ts');
-    if (!TOOL_NAME.test(name)) throw new Error(`${file}: memory file names are snake_case`);
-    const def = await importDefault(file);
-    if (kindOf(def) !== 'memory') throw new Error(`${file}: export default defineMemory({...})`);
-    out.push({ name, def: def as MemoryDefinition });
   }
   return out;
 }
@@ -257,7 +236,6 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     skills: await loadSkills(root, join(dir, 'skills')),
     tools: await loadTools(join(dir, 'tools')),
     connections,
-    memories: await loadMemories(join(dir, 'memory')),
   };
 }
 
@@ -296,7 +274,6 @@ export async function loadCrew(root: string = TEAM_ROOT): Promise<LoadedCrew> {
     agents,
     rules: readText(join(root, 'lib', 'rules.md')),
     brand: brandSources(root, raw.brand),
-    fonts: brandFonts(root, raw.fonts),
     limits: {
       turnTimeoutMinutes: leadDef.limits?.turnTimeoutMinutes ?? 20,
       threadTurnTimeoutMinutes: leadDef.limits?.threadTurnTimeoutMinutes ?? 45,
@@ -314,33 +291,7 @@ function brandSources(root: string, brand: CrewConfig['brand']): LoadedCrew['bra
   });
 }
 
-function brandFonts(root: string, fonts: CrewConfig['fonts']): LoadedCrew['fonts'] {
-  return (['text', 'accent'] as const).flatMap((role) => {
-    const f = fonts?.[role];
-    if (!f) return [];
-    if (!f.family?.trim() || !f.file) throw new Error(`crew.config.ts: fonts.${role} needs a family and a file`);
-    if (!/\.(woff2?|otf|ttf)$/i.test(f.file)) throw new Error(`crew.config.ts: fonts.${role}.file must be woff2, woff, otf or ttf`);
-    return [{ role, family: f.family.trim(), weight: f.weight, style: f.style, file: resolve(root, f.file) }];
-  });
-}
-
 /** Tool name the lead uses to call a subagent: its folder name in snake_case. */
 export function subagentToolName(name: string): string {
   return name.replace(/-/g, '_');
-}
-
-/** All eval files under evals/, with their id (path without .eval.ts). */
-export function listEvalFiles(root: string = TEAM_ROOT): Array<{ id: string; file: string }> {
-  const base = join(root, 'evals');
-  const out: Array<{ id: string; file: string }> = [];
-  const walk = (dir: string) => {
-    if (!existsSync(dir)) return;
-    for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const p = join(dir, e.name);
-      if (e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_')) walk(p);
-      else if (e.isFile() && e.name.endsWith('.eval.ts')) out.push({ id: relative(base, p).replace(/\.eval\.ts$/, ''), file: p });
-    }
-  };
-  walk(base);
-  return out;
 }

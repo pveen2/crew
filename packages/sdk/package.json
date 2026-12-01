@@ -3,11 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Define a Crew team (eve-style folders): defineAgent, defineTool, defineConnection, defineCrew, evals and the team loader.",
+  "description": "Define a Crew team (eve-style folders): defineAgent, defineTool, defineConnection, defineCrew and the team loader.",
   "exports": {
     ".": "./src/define.ts",
     "./define": "./src/define.ts",
-    "./evals": "./src/evals.ts",
     "./load": "./src/load.ts",
     "./resolve": "./src/resolve.ts"
   },
