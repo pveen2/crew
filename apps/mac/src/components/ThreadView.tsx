@@ -19,9 +19,12 @@ import {
   type BadgeTone,
   type IconName,
   type MentionOption,
+  toast,
 } from '@crew/ui';
 import {
-  archiveThread,
+  closeThread,
+  CLOSE_UNDO_MS,
+  getState,
   editQueuedMessage,
   forMe,
   isPhone,
@@ -291,7 +294,8 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
     <div className={`sub-line sub-line--${status}`}>
       <div className="sub-line__row">
         <span className="sub-line__face" aria-hidden="true">
-          {live ? <Spinner size={14} label="" /> : <RoleFace role={start.role} size="xs" decorative />}
+          {/* Waiting on you is not working: a clock, not a spinner. */}
+          {live && waiting ? <Icon name="clock" size={14} /> : live ? <Spinner size={14} label="" /> : <RoleFace role={start.role} size="xs" decorative />}
         </span>
         <button type="button" className="sub-line__toggle cr-focusable" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}>
           <span className="sub-line__name">{label}</span>
@@ -307,9 +311,12 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
               {status === 'interrupted' ? 'Resume' : 'Retry'}
             </Button>
           ) : null}
-          <Button size="slim" variant="tertiary" onClick={stepIn}>
-            Step in
-          </Button>
+          {/* While it waits on an approval, the approval card has Step in. */}
+          {waiting && live ? null : (
+            <Button size="slim" variant="tertiary" onClick={stepIn}>
+              Step in
+            </Button>
+          )}
           {done?.result && status === 'done' ? (
             <Button size="slim" variant="tertiary" onClick={openResult}>
               Open
@@ -1337,6 +1344,25 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
   );
 }
 
+/** Close a thread, with "Thread closed · Undo" at the bottom while the close waits to be sent. */
+function closeWithUndo(threadId: string): void {
+  const title = getState().threads[threadId]?.title;
+  const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
+  let toastId = '';
+  // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
+  const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  toastId = toast({
+    title: 'Thread closed',
+    description: title,
+    duration: CLOSE_UNDO_MS,
+    action: { label: 'Undo', onAction: undo },
+    // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.
+    onDismiss: (d) => {
+      if (d.reason !== 'action') void commit().catch(failed);
+    },
+  });
+}
+
 /** The thread's quiet actions, share and close, behind ···. A link icon shows while it is shared. */
 function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
@@ -1344,7 +1370,7 @@ function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolea
   const [shareOpen, setShareOpen] = useState(false);
   const items: MenuItem[] = [];
   if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => setShareOpen(true) });
-  items.push({ label: 'Close thread', onSelect: () => void archiveThread(threadId) });
+  items.push({ label: 'Close thread', onSelect: () => closeWithUndo(threadId) });
   return (
     <>
       {canShare && sharing && shared ? <IconButton icon="link" label="Shared with a link" iconSize={14} onClick={() => setShareOpen(true)} /> : null}

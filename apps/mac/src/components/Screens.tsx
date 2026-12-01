@@ -18,7 +18,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, age, useNow, usePersonName, useRoleLabels } from './common';
+import { PersonFace, RoleFace, RoleFaces, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -208,6 +208,7 @@ function TeamMenu({
 export function DoneView() {
   const threads = useApp((s) => s.done);
   const me = useApp((s) => s.me);
+  const showSpend = useApp((s) => s.showSpend);
   const now = useNow(30_000);
   const list = useMemo(
     () => Object.values(threads).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -234,7 +235,8 @@ export function DoneView() {
               tooltip={t.title}
               onClick={() => navigate({ name: 'thread', threadId: t.id })}
               meta={age(t.updatedAt, now)}
-              subtitle={<ThreadSubtitle text={t.statusText} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}
+              // As in the sidebar: the status, else what it cost, so the faces keep their place on line two.
+              subtitle={<ThreadSubtitle text={t.statusText || (showSpend ? usageLabel(t.usage) : '') || 'Closed'} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}
               trailing={
                 me && t.createdBy && t.createdBy !== me ? (
                   <span className="list-trailing">

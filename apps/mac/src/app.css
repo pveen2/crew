@@ -2566,6 +2566,31 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.palette__item:has(.palette__text--two) {
+  height: auto;
+  min-height: 34px;
+  padding-block: var(--cr-space-150);
+}
+.palette__text--two {
+  display: flex;
+  flex-direction: column;
+}
+.palette__title,
+.palette__snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette__snippet {
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-300, 12px);
+}
+/* What matched what was typed: bold, no colour (the app has no accent). */
+.palette__item mark {
+  background: none;
+  color: inherit;
+  font-weight: 600;
+}
 .palette__meta {
   flex: 0 0 auto;
   font-size: var(--cr-font-size-288);

@@ -7,7 +7,7 @@
 // - Installed from the DMG (app.isPackaged): updates come from GitHub Releases
 //   through electron-updater, see releaseUpdates below.
 
-const { app, BrowserWindow, dialog, ipcMain, net, session, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, Notification, session, shell, nativeTheme } = require('electron');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
@@ -332,6 +332,45 @@ function needsOwnBrowser(url) {
   }
 }
 
+// Notifications from the app: what waits on the owner, a DM, an agent that finished. Kept until
+// clicked or replaced (macOS drops a Notification that is garbage collected before it is clicked).
+const notifications = new Map();
+/** The call comes from the app's own top frame (not a preview iframe or the browser tab). */
+function fromAppFrame(event) {
+  const frame = event.senderFrame;
+  return Boolean(frame && !frame.parent && isAppUrl(frame.url));
+}
+ipcMain.handle('crew:notify', (event, n) => {
+  if (!fromAppFrame(event)) return;
+  if (!Notification.isSupported() || !n || typeof n.title !== 'string') return;
+  const tag = String(n.tag ?? '');
+  notifications.get(tag)?.close();
+  const note = new Notification({ title: n.title.slice(0, 200), body: String(n.body ?? '').slice(0, 400), silent: false });
+  const sender = event.sender;
+  note.on('click', () => {
+    notifications.delete(tag);
+    const win = BrowserWindow.fromWebContents(sender);
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    sender.send('crew:notification-click', tag);
+  });
+  note.on('close', () => notifications.get(tag) === note && notifications.delete(tag));
+  notifications.set(tag, note);
+  note.show();
+});
+/** All notifications go: a new page (sign-out, another server, a reload) or a closed window. */
+function clearNotifications() {
+  for (const note of notifications.values()) note.close();
+  notifications.clear();
+}
+ipcMain.handle('crew:badge', (event, count) => {
+  if (!fromAppFrame(event)) return;
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  app.setBadgeCount(n);
+});
+
 ipcMain.handle('crew:open-external', (event, url) => {
   const frame = event.senderFrame;
   if (!frame || frame.parent || !isAppUrl(frame.url)) return;
@@ -367,6 +406,13 @@ function createWindow() {
       webviewTag: true, // the browser tab in the preview panel
     },
   });
+
+  // Notifications can show someone's DM, and their click goes to the page that made them: they
+  // go when that page does (sign-out, another server, a reload) or the window closes.
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) clearNotifications();
+  });
+  win.on('closed', clearNotifications);
 
   // Web links open in the browser tab of the preview panel, as in T3 Code. Cmd-click (a background
   // tab) still opens the system browser, and so does a link when no thread is on screen.

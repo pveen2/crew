@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from '@ui-sdk/react/command';
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
+import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
+import type { SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
-import { dmName, loadDocs, navigate, openDoc, useApp } from '../store';
-import { RoleFace, age } from './common';
+import { dmName, loadDocs, navigate, openDoc, personName, searchMessages, useApp } from '../store';
+import { RoleFace, age, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, docs: 4, done: 0 };
@@ -11,11 +13,69 @@ const RECENT = { threads: 6, docs: 4, done: 0 };
 interface Entry {
   value: string;
   label: string;
+  /** A second line: the words around a match in a message. */
+  snippet?: string;
   /** More words the search matches (the thread a doc came from, an agent's description). */
   keywords?: string[];
   icon: ReactNode;
   meta?: string;
   run: () => void;
+}
+
+/** Lowercase, without accents: "Café" finds "cafe". */
+const fold = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/**
+ * Every word typed is in the label or a keyword: "fix banner" finds "Fix the checkout banner".
+ * Not fuzzy: scattered letters ("linen" in "Newsletter … autumn") no longer count. Messages from
+ * the server's search are already a match.
+ */
+function wordsFilter(item: { value: string; label: string; keywords?: string[] }, query: string): number {
+  if (item.value.startsWith('msg:')) return 1;
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  const label = fold(item.label);
+  const text = [label, ...(item.keywords ?? []).map(fold)].join(' ');
+  if (!words.every((w) => text.includes(w))) return 0;
+  // A title that starts with what was typed first, then one that has it, then a keyword match.
+  return label.startsWith(words[0]!) ? 3 : words.every((w) => label.includes(w)) ? 2 : 1;
+}
+
+/** `text` with the typed words in bold (UI SDK text-match). */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const words = query.trim().split(/\s+/).filter(Boolean);
+  const ranges = words.flatMap((w) => matchRanges(text, w, 'contains'));
+  if (!ranges.length) return <>{text}</>;
+  ranges.sort((a, b) => a.start - b.start);
+  return (
+    <>
+      {matchSegments(text, ranges).map((seg, i) => (seg.match ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>))}
+    </>
+  );
+}
+
+/**
+ * What was said that matches `query`, from the server, a moment after typing stops. Only hits for
+ * what is typed now: while the next answer is on its way, Enter cannot open a match for old words.
+ */
+function useMessageHits(query: string, open: boolean): SearchHit[] {
+  const [found, setFound] = useState<{ q: string; hits: SearchHit[] }>({ q: '', hits: [] });
+  const q = query.trim();
+  // Closed: forget them, so the same words typed again later wait for a fresh answer.
+  useEffect(() => {
+    if (!open) setFound({ q: '', hits: [] });
+  }, [open]);
+  useEffect(() => {
+    if (!open || q.length < 2) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void searchMessages(q).then((hits) => live && setFound({ q, hits }));
+    }, 200);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [q, open]);
+  return open && found.q === q ? found.hits : [];
 }
 
 /**
@@ -31,6 +91,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
+  const labels = useRoleLabels();
+  const hits = useMessageHits(query, open);
 
   useEffect(() => {
     if (!open) return;
@@ -109,15 +171,30 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
     ];
+    // What was said: the newest match in each thread or DM, under its title.
+    const messageEntries: Entry[] = hits.flatMap((h): Entry[] => {
+      // A person by email (you, or a teammate), "you" on a Mac, else an agent's role.
+      const who = h.by === 'you' || h.by === me ? 'You' : h.by.includes('@') ? personName(h.by, people) : (labels[h.by] ?? h.by);
+      if (h.kind === 'dm') {
+        const dm = dms[h.id];
+        if (!dm) return [];
+        return [{ value: `msg:dm:${h.id}`, label: dmName(dm, me, people), snippet: `${who}: ${h.snippet}`, icon: icon('chats'), meta: age(h.ts, now), run: () => navigate({ name: 'dm', dmId: h.id }) }];
+      }
+      // A closed thread older than the Done list: the server sends its title.
+      const title = (threads[h.id] ?? done[h.id])?.title ?? h.title;
+      if (!title) return [];
+      return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
+    });
     return [
       { label: 'Threads', entries: threadEntries },
+      { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
       { label: 'Agents', entries: agentEntries },
       { label: 'People', entries: peopleEntries },
       { label: 'Go to', entries: goEntries },
     ].filter((g) => g.entries.length);
-  }, [query, threads, done, docs, roles, dms, me, people]);
+  }, [query, threads, done, docs, roles, dms, me, people, hits, labels]);
 
   const run = (value: string) => {
     onClose();
@@ -129,8 +206,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       <DialogBackdrop className="palette-backdrop" />
       <DialogContent className="palette">
         <DialogTitle className="cr-visually-hidden">Search</DialogTitle>
-        <Command query={query} onQueryChange={setQuery} onAction={run} loop>
-          <div className="palette__field">
+        <Command query={query} onQueryChange={setQuery} onAction={run} filter={wordsFilter} loop>
+          {/* Escape closes at once, also with something typed (Command would clear the text first). */}
+          <div
+            className="palette__field"
+            onKeyDownCapture={(e) => {
+              if (e.key !== 'Escape') return;
+              e.preventDefault();
+              e.stopPropagation();
+              onClose();
+            }}
+          >
             <Icon name="search" size={15} />
             <CommandInput aria-label="Search threads, docs, agents and people" placeholder="Search threads, docs, agents…" />
           </div>
@@ -144,7 +230,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     <span className="palette__icon" aria-hidden="true">
                       {e.icon}
                     </span>
-                    <span className="palette__text">{e.label}</span>
+                    {e.snippet ? (
+                      <span className="palette__text palette__text--two">
+                        <span className="palette__title">{e.label}</span>
+                        <span className="palette__snippet">
+                          <Highlight text={e.snippet} query={query} />
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="palette__text">
+                        <Highlight text={e.label} query={query} />
+                      </span>
+                    )}
                     {e.meta ? <span className="palette__meta">{e.meta}</span> : null}
                   </CommandItem>
                 ))}

@@ -1404,3 +1404,90 @@
     transition: none;
   }
 }
+
+/* Toasts (UI SDK Toast): one quiet line at the bottom centre, with Undo when there is one. */
+.cr-toasts {
+  /* A top-layer popover; UI SDK centres it with translate: -50%, so it starts at the middle. */
+  position: fixed;
+  inset: auto auto var(--cr-space-600, 24px) 50%;
+  z-index: 950;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+.cr-toasts > ol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cr-space-200);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cr-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-300);
+  min-width: 240px;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: var(--cr-space-200) var(--cr-space-200) var(--cr-space-200) var(--cr-space-400);
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface);
+  color: var(--cr-color-text);
+  box-shadow:
+    0 0 0 1px var(--cr-color-border-elevated),
+    0 8px 28px rgb(0 0 0 / 0.12);
+  font-size: var(--cr-font-size-325, 13px);
+  pointer-events: auto;
+  transition:
+    opacity var(--cr-duration-fast) var(--cr-easing),
+    translate var(--cr-duration-fast) var(--cr-easing);
+}
+.cr-toast:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  translate: 0 8px;
+}
+.cr-toast__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.cr-toast__title {
+  font-weight: 500;
+}
+.cr-toast__description {
+  color: var(--cr-color-text-secondary);
+}
+.cr-toast__action,
+.cr-toast__close {
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: transparent;
+  color: var(--cr-color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.cr-toast__action {
+  padding: var(--cr-space-100) var(--cr-space-250);
+  font-weight: 500;
+}
+.cr-toast__action:hover,
+.cr-toast__close:hover {
+  background: var(--cr-color-bg-fill-hover);
+}
+.cr-toast__close {
+  width: 24px;
+  height: 24px;
+  color: var(--cr-color-text-tertiary);
+  font-size: 16px;
+  line-height: 1;
+}
+.cr-toast[data-type='error'] .cr-toast__title {
+  color: var(--cr-color-text-critical, var(--cr-color-text));
+}
