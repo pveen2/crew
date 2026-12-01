@@ -7,7 +7,10 @@
 // - Installed from the DMG (app.isPackaged): updates come from GitHub Releases
 //   through electron-updater, see releaseUpdates below.
 
-const { app, BrowserWindow, dialog, ipcMain, net, Notification, session, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
+const { setupPageNotes } = require('./page-notes.cjs');
+// Comments on a page in the browser tab (page-notes.cjs).
+const pageNotes = setupPageNotes({ ipcMain, webContents });
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
@@ -464,6 +467,7 @@ function createWindow() {
     });
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
+    pageNotes.watchKeys(guest, win.webContents);
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.
     guest.setWindowOpenHandler(({ url, disposition }) => {

@@ -6,7 +6,8 @@ import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
-import { Popover, PopoverContent } from '@ui-sdk/react/popover';
+import { usePageNotes } from './PageNotes';
+import { DocNotes } from './DocNotes';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -73,6 +74,8 @@ interface WebviewElement extends HTMLWebViewElement {
   goForward(): void;
   reload(): void;
   loadURL(url: string): Promise<void>;
+  getWebContentsId(): number;
+  getTitle(): string;
 }
 
 /** "ads.meta.com", "https://…" or "glossier ads" → a URL to load. */
@@ -83,9 +86,25 @@ function toUrl(input: string): string {
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 }
 
-/** A browser tab: back, forward, reload, the address and "open in browser", above the page. */
-function WebDoc({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId: string; hidden?: boolean }) {
+/**
+ * A browser tab: back, forward, reload, the address, Comment and "open in browser", above the page.
+ * Comment (C) pins notes on the page and sends them to the thread (PageNotes.tsx).
+ */
+function WebDoc({
+  doc,
+  threadId,
+  hidden = false,
+  askSessionId,
+  onAsked,
+}: {
+  doc: PreviewDoc;
+  threadId: string;
+  hidden?: boolean;
+  askSessionId?: string;
+  onAsked?: () => void;
+}) {
   const ref = useRef<WebviewElement>(null);
+  const notes = usePageNotes({ view: ref, threadId, sessionId: askSessionId, active: !hidden, onSent: onAsked });
   // Load the first URL once; later navigation is the page's own, and `content` only remembers it.
   const [src] = useState(doc.content);
   const [address, setAddress] = useState(doc.content);
@@ -134,6 +153,7 @@ function WebDoc({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId: 
         >
           <input aria-label="Address" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} />
         </form>
+        {notes.button}
         <IconButton
           icon="arrowUpRight"
           label="Open in browser"
@@ -141,9 +161,10 @@ function WebDoc({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId: 
           onClick={() => void window.crewHost?.openExternal?.(ref.current?.getURL() || doc.content)}
         />
       </InlineStack>
-      <div className="doc-frame">
+      <div className={`doc-frame web-frame${notes.commenting ? ' is-commenting' : ''}`}>
         {/* allowpopups as a string: React drops `true` on an attribute it does not know. Popups become new tabs (main.cjs). */}
         <webview ref={ref} src={src} partition="persist:crew-browser" {...({ allowpopups: 'true' } as object)} />
+        {notes.layer}
       </div>
     </div>
   );
@@ -398,7 +419,7 @@ export function DocPage({
       {docs
         .filter((d) => d.format === 'web')
         .map((d) => (
-          <WebDoc key={d.id} doc={d} threadId={threadId} hidden={d.id !== doc?.id} />
+          <WebDoc key={d.id} doc={d} threadId={threadId} hidden={d.id !== doc?.id} askSessionId={askSessionId} onAsked={onAsked} />
         ))}
       {doc && doc.format !== 'web' ? (
         <>
@@ -422,177 +443,14 @@ export function DocPage({
           {doc.format === 'html' ? (
             <DocView doc={doc} device={device} threadId={threadId} />
           ) : (
-            // Text in the page can be selected and asked about (an HTML doc is in a sandboxed frame).
-            <SelectToAsk key={doc.id} threadId={threadId} sessionId={askSessionId} docTitle={doc.title} lead={askLabel} onAsked={onAsked}>
+            // Passages can be selected and noted, like pins on a page (an HTML doc is in a sandboxed frame).
+            <DocNotes key={doc.id} threadId={threadId} docId={doc.id} sessionId={askSessionId} docTitle={doc.title} lead={askLabel} onAsked={onAsked}>
               <DocView doc={doc} device="desktop" threadId={threadId} />
-            </SelectToAsk>
+            </DocNotes>
           )}
         </>
       ) : null}
     </Panel>
-  );
-}
-
-/** A passage quoted in a message, with the doc it is from. */
-function quoteMessage(docTitle: string, passage: string, note: string): string {
-  const quoted = passage
-    .split(/\n+/)
-    .map((line) => `> ${line.trim()}`)
-    .join('\n');
-  return `About this passage in "${docTitle}":\n\n${quoted}\n\n${note}`;
-}
-
-/**
- * Select text in a doc and a small bar comes up under it, as in ChatGPT: ask the lead about it,
- * or say "keep it" or "cut it" in one click. It goes to the thread as a message that quotes the
- * passage. The selection stays highlighted while you type.
- */
-function SelectToAsk({
-  threadId,
-  sessionId,
-  docTitle,
-  lead,
-  onAsked,
-  children,
-}: {
-  threadId: string;
-  sessionId?: string;
-  docTitle: string;
-  lead: string;
-  onAsked: () => void;
-  children: ReactNode;
-}) {
-  const area = useRef<HTMLDivElement>(null);
-  // Still on screen: a send that finishes after leaving the doc does not bring the chat back.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  // The selection's range is the popover's anchor: the UI SDK reads it on every check, so the
-  // bar follows the text when the layout moves (the chat sliding out, a resize, scrolling).
-  const [picked, setPicked] = useState<{ text: string; range: Range } | null>(null);
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const close = () => {
-    setPicked(null);
-    setNote('');
-    setError('');
-    CSS.highlights?.delete('crew-quote');
-  };
-
-  const pick = () => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
-    if (!area.current?.contains(range.commonAncestorContainer)) return;
-    const text = sel.toString().trim();
-    if (!text) return;
-    setPicked({ text: text.slice(0, 1200), range: range.cloneRange() });
-    setNote('');
-    setError('');
-    // Keep the passage marked once focus moves to the field.
-    if (typeof Highlight !== 'undefined') CSS.highlights?.set('crew-quote', new Highlight(range.cloneRange()));
-  };
-
-  useEffect(() => () => void CSS.highlights?.delete('crew-quote'), []);
-  // The SDK only notices a hidden anchor when it is an element: close when the doc scrolls
-  // (the text moves away under the bar), or when the passage is no longer in the page.
-  useEffect(() => {
-    if (!picked) return;
-    const scroll = (e: Event) => {
-      const t = e.target as Node;
-      if (t === document || t.contains(area.current) || area.current?.contains(t)) close();
-    };
-    const gone = () => {
-      if (picked.range.collapsed || !area.current?.contains(picked.range.commonAncestorContainer)) close();
-    };
-    document.addEventListener('scroll', scroll, true);
-    const observer = new MutationObserver(gone);
-    if (area.current) observer.observe(area.current, { childList: true, subtree: true, characterData: true });
-    return () => {
-      document.removeEventListener('scroll', scroll, true);
-      observer.disconnect();
-    };
-  }, [picked]);
-
-  const send = async (text: string) => {
-    if (!picked || !text.trim() || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await sendMessage(threadId, quoteMessage(docTitle, picked.text, text.trim()), sessionId, undefined, undefined, {
-        toAgent: true,
-        // Feedback on a passage, not the answer to a question the lead may have open.
-        notAnAnswer: true,
-      });
-      if (!mounted.current) return;
-      close();
-      window.getSelection()?.removeAllRanges();
-      onAsked();
-    } catch (err) {
-      setError((err as Error).message || 'Could not send. Try again.');
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
-  };
-
-  return (
-    <div className="select-ask-area" ref={area} onMouseUp={() => setTimeout(pick)} onKeyUp={(e) => e.shiftKey && pick()}>
-      {children}
-      {picked ? (
-        // Closes on a press outside, Esc, focus leaving it, or the text scrolling out of view.
-        <Popover open onOpenChange={(open) => !open && close()}>
-          <PopoverContent
-            anchor={picked.range}
-            side="bottom"
-            align="start"
-            sideOffset={8}
-            collisionPadding={12}
-            className="select-ask"
-            aria-label="About the selected text"
-          >
-            <form
-              className="select-ask__field"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send(note);
-              }}
-            >
-              <input
-                autoFocus
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={`Ask ${lead}, or say what to change`}
-                aria-label={`Message ${lead} about the selected text`}
-                disabled={busy}
-              />
-              <IconButton tone="primary" icon="arrowUp" label="Send" type="submit" disabled={!note.trim() || busy} />
-            </form>
-            <div className="select-ask__quick">
-              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Keep this as it is.')}>
-                Keep it
-              </button>
-              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Cut this.')}>
-                Cut it
-              </button>
-              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Why? Explain this.')}>
-                Why?
-              </button>
-            </div>
-            {error ? (
-              <Text as="p" variant="bodySm" tone="critical" role="alert">
-                {error}
-              </Text>
-            ) : null}
-          </PopoverContent>
-        </Popover>
-      ) : null}
-    </div>
   );
 }
 

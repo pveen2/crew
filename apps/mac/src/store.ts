@@ -104,6 +104,9 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
+      pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
+      onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
       /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
       defaultModel?: () => Promise<string>;
       setDefaultModel?: (ref: string) => Promise<void>;
@@ -115,6 +118,28 @@ declare global {
     };
   }
 }
+
+/** What the commenting layer in a browser tab reports (electron/page-notes.cjs). */
+export type PageNoteEvent =
+  | {
+      type: 'pick';
+      id: string;
+      area: boolean;
+      /** The element's box (or the dragged area), in the page's viewport. */
+      rect: { x: number; y: number; width: number; height: number };
+      point?: { x: number; y: number };
+      kind: string;
+      name: string;
+      /** "Image “The Reset”" */
+      label: string;
+      /** The frame or section it is in, like "F3 · Line-up · desktop". */
+      context: string;
+      selector: string;
+      text: string;
+    }
+  | { type: 'open'; id: string }
+  | { type: 'exit' | 'toggle' | 'send' | 'delete' }
+  | { type: 'step'; dir: 1 | -1 };
 
 export interface ThreadData {
   /** The thread as of the last load (also for closed threads, which are not in the active list). */
