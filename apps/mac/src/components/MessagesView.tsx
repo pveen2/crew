@@ -26,6 +26,7 @@ import { TypingLine } from './ThreadView';
 const GROUP_MS = 5 * 60_000;
 
 export function DmView({ dmId }: { dmId: string }) {
+  const [sent, setSent] = useState(0);
   const dm = useApp((s) => s.dms[dmId]);
   const messages = useApp((s) => s.dmMessages[dmId]);
   const loadError = useApp((s) => s.loadErrors[dmId]);
@@ -98,10 +99,17 @@ export function DmView({ dmId }: { dmId: string }) {
           ))}
         </span>
       </PanelHeader>
-      <Conversation key={dmId} dmId={dmId} messages={messages} />
+      <Conversation key={dmId} dmId={dmId} messages={messages} sent={sent} />
       <div className="composer-dock">
         <TypingLine threadId={dmId} />
-        <DmComposer key={dmId} placeholder={`Message ${name}`} onSend={(text, files, clientId) => sendDm(dmId, text, files, clientId)} />
+        <DmComposer
+          key={dmId}
+          placeholder={`Message ${name}`}
+          onSend={(text, files, clientId) => {
+            setSent((n) => n + 1);
+            return sendDm(dmId, text, files, clientId);
+          }}
+        />
       </div>
     </Panel>
   );
@@ -114,6 +122,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
   const dms = useApp((s) => s.dms);
   const [to, setTo] = useState<string[]>(initialTo ? [initialTo] : []);
   const [query, setQuery] = useState('');
+  const [sent, setSent] = useState(0);
   const composer = useRef<HTMLTextAreaElement>(null);
 
   const online = useApp((s) => s.online);
@@ -133,6 +142,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
   }, [existing?.id]);
 
   const send = async (text: string, files: File[], clientId: string) => {
+    setSent((n) => n + 1);
     if (existing) {
       await sendDm(existing.id, text, files, clientId);
       navigate({ name: 'dm', dmId: existing.id });
@@ -202,7 +212,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
       </Combobox>
 
       {existing ? (
-        <Conversation key={existing.id} dmId={existing.id} messages={messages} />
+        <Conversation key={existing.id} dmId={existing.id} messages={messages} sent={sent} />
       ) : (
         <div className="pane-scroll">
           {to.length ? <Intro with={to} /> : null}
@@ -253,7 +263,7 @@ function Intro({ with: others }: { with: string[] }) {
 }
 
 /** A DM's messages as chat bubbles: mine on the right, theirs on the left with a face and name. */
-function Conversation({ dmId, messages }: { dmId: string; messages: DmMessage[] | undefined }) {
+function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: DmMessage[] | undefined; sent?: number }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const hasMore = useApp((s) => s.dmHasMore[dmId]);
@@ -262,6 +272,13 @@ function Conversation({ dmId, messages }: { dmId: string; messages: DmMessage[] 
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages?.length]);
+  // Sending: back down to the answer, also when scrolled up.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!sent || !el) return;
+    stick.current = true;
+    el.scrollTop = el.scrollHeight;
+  }, [sent]);
   // Earlier messages go on top; what you were reading stays where it was.
   const older = async () => {
     const el = scroller.current;
