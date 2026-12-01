@@ -1,6 +1,6 @@
 // New thread and Threads: no v5 design, composed from the system in the same style.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BlockStack,
   Composer,
@@ -11,14 +11,15 @@ import {
   ListItem,
   Panel,
   PanelHeader,
+  Shimmer,
   Text,
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { createThread, isMine, navigate, useApp } from '../store';
-import { AttachmentTray, useAttachments } from './attachments';
+import { clearFailedStart, createThread, getState, isMine, navigate, useApp } from '../store';
+import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -42,30 +43,34 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   // Only the lead calls specialists, so the team row is for threads it owns.
   const specialists = role === lead ? roles.filter((r) => !r.isLead) : [];
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
-  const [busy, setBusy] = useState(false);
+  // A thread that could not be sent comes back here (also when this screen is already open):
+  // its message, images, team and model, and why. Not over something being written.
+  const failed = useApp((s) => s.startFailed.find((d) => (d.viewRole ?? '') === (initialRole ?? '')));
   const [error, setError] = useState('');
+  const empty = !text.trim() && !images.files.length && !images.processing;
+  useEffect(() => {
+    if (!failed || !empty) return;
+    setText(failed.text);
+    images.replace(failed.files);
+    setBenched(failed.benched);
+    setPickedModel(failed.pickedModel);
+    setError(`The thread could not be started: ${failed.error}`);
+    clearFailedStart(failed);
+  }, [failed, empty]);
 
-  const submit = async () => {
-    if ((!text.trim() && !images.files.length) || busy || blocked) return;
-    setBusy(true);
+  // Opens the thread's page at once; this screen is left (and comes back if sending fails).
+  const submit = () => {
+    if ((!text.trim() && !images.files.length) || blocked || !online || images.processing || getState().view.name !== 'new') return;
     setError('');
-    try {
-      await createThread(
-        text.trim(),
-        role,
-        images.files,
-        role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
-        role === lead && model !== TEAM_MODEL ? model : undefined,
-      );
-      setText('');
-      images.clear();
-      setBenched([]);
-      setPickedModel(null);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    void createThread({
+      text: text.trim(),
+      files: images.files,
+      role,
+      viewRole: initialRole,
+      benched: role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
+      pickedModel,
+      model: role === lead && model !== TEAM_MODEL ? model : undefined,
+    });
   };
 
   // "@developer …" to the lead: the lead starts that specialist in the new thread.
@@ -96,7 +101,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               autoFocus
               value={text}
               onChange={setText}
-              onSubmit={() => void submit()}
+              onSubmit={submit}
               onPaste={images.onPaste}
               mentions={mentions}
               disabled={!online}
@@ -104,14 +109,14 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               leading={
                 <>
                   {images.button}
-                  {role === lead ? <ModelPicker label="Model for this thread" value={model} onChange={setPickedModel} disabled={busy} /> : null}
+                  {role === lead ? <ModelPicker label="Model for this thread" value={model} onChange={setPickedModel} /> : null}
                   {specialists.length > 0 && (
                     <TeamMenu specialists={specialists} benched={benched} team={team.map((r) => r.name)} onToggle={toggle} />
                   )}
                 </>
               }
               trailing={
-                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || busy || !online || blocked} onClick={() => void submit()} />
+                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || !online || blocked || images.processing} onClick={submit} />
               }
             />
             {blocked ? (
@@ -126,6 +131,44 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
             ) : null}
           </BlockStack>
         </BlockStack>
+      </div>
+    </Panel>
+  );
+}
+
+/**
+ * A new thread while it is sent: its page with the message, so Enter shows the thread at once.
+ * The thread itself takes its place when the conductor has made it.
+ */
+export function StartingThreadView() {
+  const draft = useApp((s) => s.starting);
+  // Nothing on its way: start one. Not when a link is opening from here (the hash moved on).
+  useEffect(() => {
+    if (!draft && location.hash === '#starting') navigate({ name: 'new' });
+  }, [draft]);
+  if (!draft) return null;
+  const title = draft.text.split('\n')[0]!.replace(/\s+/g, ' ').trim() || 'New thread';
+  return (
+    <Panel as="main" className="pane-main pane-main--chat">
+      <PanelHeader size="lg">
+        <div className="thread-title thread-title__text">
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
+            {title}
+          </Text>
+        </div>
+      </PanelHeader>
+      <div className="pane-scroll">
+        <div className="chat">
+          <div className="owner-message">
+            <div className="bubble">
+              <LocalMessageImages files={draft.files} />
+              {draft.text ? <Markdown text={draft.text} /> : null}
+            </div>
+          </div>
+          <InlineStack gap="150" className="working-line">
+            <Shimmer>{draft.files.length ? 'Sending' : 'Starting'}</Shimmer>
+          </InlineStack>
+        </div>
       </div>
     </Panel>
   );

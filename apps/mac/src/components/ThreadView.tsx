@@ -1066,7 +1066,7 @@ function ThreadComposer({
 
   const submit = async () => {
     let body = text.trim();
-    if ((!body && !images.files.length) || busy) return;
+    if ((!body && !images.files.length) || busy || images.processing) return;
     let target = session;
     // People tagged (@Juliette): with no agent called on as well, the agent waits for them.
     const tagged = me ? mentionedPeople(body, people, me) : [];
@@ -1152,7 +1152,7 @@ function ThreadComposer({
             {working && !text.trim() && !images.files.length ? (
               <IconButton tone="primary" icon="stop" label={`Stop ${label}`} disabled={!online} onClick={() => void stopSession(session.id)} />
             ) : (
-              <IconButton tone="primary" icon="arrowUp" label="Send" disabled={(!text.trim() && !images.files.length) || busy || !online} onClick={() => void submit()} />
+              <IconButton tone="primary" icon="arrowUp" label="Send" disabled={(!text.trim() && !images.files.length) || busy || !online || images.processing} onClick={() => void submit()} />
             )}
           </>
         }
