@@ -4,6 +4,18 @@
 // This is a tool, not a specialist: the caller sends one self-contained
 // question and gets text back. Grok sees only that question, gets no file
 // tools and no subagents, and may use nothing but its X search.
+//
+// Grok's X search tools run on xAI's side, so `--tools` cannot name them (an
+// allow-list of them is ignored and every local tool stays on). So Grok is
+// kept to X search by:
+// - Claude-style permission rules that deny shell, file and web access by
+//   kind, so a renamed or new local tool of those kinds is still refused;
+// - its local tools denied by name (`--disallowed-tools`);
+// - workflows and goals switched off (they add their own tools);
+// - a minimal environment, so no setting from the conductor adds tools;
+// - Crew's own Grok home, with no personal hooks, settings or MCP servers.
+// Grok's OS sandbox is not used: on Linux it can fail open with only a
+// warning, and it blocks writes beside auth.json that a token refresh needs.
 
 import { execFile, type ExecFileException } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +27,25 @@ const exec = promisify(execFile);
 const MODEL = 'grok-4.7';
 const TIMEOUT_MS = 4 * 60_000;
 const MAX_CHARS = 20_000;
+
+/** Grok 1.0.92's local tools. Plan mode's two tools go together. Names a route lacks only warn. */
+export const GROK_LOCAL_TOOLS = [
+  'run_terminal_cmd', 'read_file', 'search_replace', 'write', 'list_dir', 'grep',
+  'task', 'kill_task', 'get_task_output', 'wait_tasks', 'monitor', 'lsp', 'todo_write',
+  'search_tool', 'use_tool', 'workflow', 'update_goal', 'send_subagent_message',
+  'enter_plan_mode', 'exit_plan_mode', 'ask_user_question', 'send_feedback',
+  'web_fetch', 'web_search', 'image_gen', 'image_edit', 'image_to_video', 'reference_to_video',
+];
+
+/** Permission rules by kind, so a renamed or new local tool is still refused. */
+const DENY_RULES = ['Bash', 'Read', 'Edit', 'Write', 'WebFetch', 'WebSearch'];
+
+/** What Grok may inherit from the conductor's environment. */
+const PASS_ENV = [
+  'PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'XAI_API_KEY',
+  'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'GROK_EXTRA_CA_BUNDLE',
+];
 
 const RULES = `You are searching X (Twitter) for a researcher. Use X search only.
 
@@ -31,9 +62,12 @@ const RULES = `You are searching X (Twitter) for a researcher. Use X search only
 export async function searchX(question: string): Promise<string> {
   const home = userInfo().homedir;
   const crewHome = process.env.CREW_HOME ?? join(home, '.crew');
-  const grokHome = join(crewHome, 'engines', 'grok');
-  // DEV ONLY mode uses the owner's personal Grok sign-in instead of Crew's own.
-  const shared = process.env.CREW_SHARED_ENGINE_HOME === '1' || !existsSync(join(grokHome, 'auth.json'));
+  const grokHome = join(process.env.CREW_ENGINES_DIR?.trim() || join(crewHome, 'engines'), 'grok');
+  // DEV ONLY, explicit opt-in: the owner's personal Grok home (with its own hooks and settings).
+  const shared = process.env.CREW_SHARED_ENGINE_HOME === '1';
+  if (!shared && !existsSync(join(grokHome, 'auth.json'))) {
+    throw new Error('X search is unavailable: Grok is not signed in for Crew. Ask the owner to run: pnpm crew login grok');
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'crew-x-'));
   const promptFile = join(dir, 'prompt.md');
@@ -44,12 +78,14 @@ export async function searchX(question: string): Promise<string> {
     '--output-format', 'plain',
     '--cwd', dir,
     '--permission-mode', 'dontAsk',
-    '--tools', 'x_search',
+    ...DENY_RULES.flatMap((rule) => ['--deny', rule]),
+    '--disallowed-tools', GROK_LOCAL_TOOLS.join(','),
     '--no-subagents',
     '--max-turns', '15',
     '-m', MODEL,
   ];
-  const env: Record<string, string | undefined> = { ...process.env, RUST_LOG: 'off' };
+  const env: Record<string, string | undefined> = { RUST_LOG: 'off', GROK_WORKFLOWS: '0', GROK_GOAL: '0' };
+  for (const name of PASS_ENV) if (process.env[name]) env[name] = process.env[name];
   if (!shared) {
     args.push('--leader-socket', join(grokHome, 'leader.sock'));
     env.GROK_HOME = grokHome;
