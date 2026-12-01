@@ -130,6 +130,8 @@ export type View =
   | { name: 'team' }
   | { name: 'settings' }
   | { name: 'thread'; threadId: string; sessionId?: string }
+  /** A new thread on its way to the conductor: shown at once, the thread itself opens when it exists. */
+  | { name: 'starting' }
   /** A direct message: a plain chat with colleagues. */
   | { name: 'dm'; dmId: string }
   /** New message: pick who it goes to, then write. `to`: someone picked already (from search). */
@@ -230,6 +232,8 @@ export interface AppState {
   loadErrors: Record<string, string>;
   /** Threads closed in the app whose close is not sent yet: Undo can still take it back. */
   closing: Record<string, true>;
+  /** The new thread being sent; kept with its error when sending failed, for New thread to put back. */
+  starting: NewThreadDraft | null;
 }
 
 function viewFromHash(): View {
@@ -467,6 +471,7 @@ let state: AppState = {
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
+  starting: null,
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -1036,10 +1041,48 @@ export function ensureThreads(ids: string[]): void {
   for (const id of new Set(ids)) if (!state.details[id]) void loadThread(id).catch(() => undefined);
 }
 
-/** Read picked or pasted image files for upload. */
+/** Images wider or taller than this are scaled down before upload: a Retina screenshot is many MB. */
+const MAX_IMAGE_SIDE = 2048;
+/** Smaller images go as they are. */
+const SHRINK_ABOVE_BYTES = 1024 * 1024;
+
+/**
+ * A large PNG, JPEG or WebP as a JPEG of at most MAX_IMAGE_SIDE px, on white (JPEG has no
+ * transparency). GIFs (maybe animated) and PDFs go as they are, as does anything that would not get smaller.
+ */
+async function shrinkImage(f: File): Promise<File> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) return f;
+  try {
+    const bitmap = await createImageBitmap(f);
+    const long = Math.max(bitmap.width, bitmap.height);
+    if (long <= MAX_IMAGE_SIDE && f.size <= SHRINK_ABOVE_BYTES) {
+      bitmap.close();
+      return f;
+    }
+    const scale = Math.min(1, MAX_IMAGE_SIDE / long);
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return f;
+    }
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+    if (blob.size >= f.size) return f;
+    return new File([blob], `${f.name.replace(/\.[^.]*$/, '') || 'image'}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return f; // an image the browser cannot decode goes as it is
+  }
+}
+
+/** Read picked or pasted image files for upload, large images scaled down first. */
 async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
   return Promise.all(
-    files.map(async (f) => {
+    files.map(async (picked) => {
+      const f = await shrinkImage(picked);
       const bytes = new Uint8Array(await f.arrayBuffer());
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -1106,14 +1149,55 @@ export function attachmentDataUrl(threadId: string, file: string): Promise<strin
   return p;
 }
 
+/** A new thread as written in New thread, before the conductor has it. */
+export interface NewThreadDraft {
+  text: string;
+  files: File[];
+  /** The agent that owns it. */
+  role: string;
+  /** New thread's own route role (from search), to go back to the same screen. */
+  viewRole?: string;
+  /** Specialists switched off for this thread; the lead cannot call them. */
+  benched: string[];
+  /** The model picked in New thread, if any (`<engine>/<model>[@effort]`). */
+  pickedModel: string | null;
+  /** The model the thread starts on; none for its agent.ts. */
+  model?: string;
+  /** Why sending failed. */
+  error?: string;
+}
+
 /**
- * `benched`: specialists switched off for this thread; the lead cannot call them.
- * `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); none for its agent.ts.
+ * Starts a thread. The page for it shows at once with the message (uploading images takes a while);
+ * the thread opens in its place when the conductor has made it. If sending fails, New thread comes
+ * back with the message, its images and the error.
  */
-export async function createThread(text: string, role?: string, files?: File[], benched: string[] = [], model?: string): Promise<void> {
-  const t = await api<Thread>('POST', '/api/threads', { text, role, attachments: await toUploads(files), benched, ...(model ? { model } : {}) });
-  set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
-  navigate({ name: 'thread', threadId: t.id });
+export async function createThread(draft: NewThreadDraft): Promise<void> {
+  set({ starting: draft });
+  navigate({ name: 'starting' });
+  const still = () => state.starting === draft;
+  try {
+    const t = await api<Thread>('POST', '/api/threads', {
+      text: draft.text,
+      role: draft.role,
+      attachments: await toUploads(draft.files),
+      benched: draft.benched,
+      ...(draft.model ? { model: draft.model } : {}),
+    });
+    const mine = still();
+    set((s) => ({ threads: { ...s.threads, [t.id]: t }, ...(mine ? { starting: null } : {}) }));
+    // Only from its own page: the owner may have moved on (or started another) while it was sent.
+    if (mine && state.view.name === 'starting') navigate({ name: 'thread', threadId: t.id });
+  } catch (err) {
+    if (!still()) return;
+    set({ starting: { ...draft, error: (err as Error).message } });
+    if (state.view.name === 'starting') navigate({ name: 'new', role: draft.viewRole });
+  }
+}
+
+/** New thread has put a thread that failed to send back on screen. */
+export function clearFailedStart(draft: NewThreadDraft): void {
+  if (state.starting === draft) set({ starting: null });
 }
 
 /** `replyTo`: the question this answers; only that question is resolved. */

@@ -8,6 +8,8 @@ import UIKit
 public typealias PlatformImage = UIImage
 #else
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 public typealias PlatformImage = NSImage
 #endif
 
@@ -131,7 +133,30 @@ enum ImageData {
     let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
     return resized.jpegData(compressionQuality: 0.85)
     #else
-    return data
+    // The same on the Mac: a Retina screenshot is many MB, and the thread waits on its upload.
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithData(data as CFData, options),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
+          let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(2048, max(width, height)),
+          ] as CFDictionary)
+    else { return nil }
+    // On white: JPEG has no transparency, and a window screenshot's clear shadow would turn black.
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let ctx = CGContext(data: nil, width: thumb.width, height: thumb.height, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+    let rect = CGRect(x: 0, y: 0, width: thumb.width, height: thumb.height)
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(rect)
+    ctx.draw(thumb, in: rect)
+    guard let flat = ctx.makeImage() else { return nil }
+    let out = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dest, flat, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+    return CGImageDestinationFinalize(dest) ? out as Data : nil
     #endif
   }
 }

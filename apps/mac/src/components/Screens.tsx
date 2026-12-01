@@ -1,6 +1,6 @@
 // New thread and Threads: no v5 design, composed from the system in the same style.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BlockStack,
   Composer,
@@ -11,30 +11,39 @@ import {
   ListItem,
   Panel,
   PanelHeader,
+  Shimmer,
   Text,
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { createThread, isMine, navigate, useApp } from '../store';
-import { AttachmentTray, useAttachments } from './attachments';
+import { clearFailedStart, createThread, getState, isMine, navigate, useApp } from '../store';
+import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
   const online = useApp((s) => s.connection === 'online');
-  const [text, setText] = useState('');
-  const images = useAttachments();
+  // A thread that could not be sent comes back here: its message, images, team and model, and why.
+  const [failed] = useState(() => {
+    const d = getState().starting;
+    return d?.error && (d.viewRole ?? '') === (initialRole ?? '') ? d : null;
+  });
+  useEffect(() => {
+    if (failed) clearFailedStart(failed);
+  }, [failed]);
+  const [text, setText] = useState(failed?.text ?? '');
+  const images = useAttachments(failed?.files);
   const lead = roles.find((r) => r.isLead)?.name ?? 'gm';
   // Every new thread goes to the lead, who brings in the specialists (or @ one). From search,
   // "Ask the Developer" starts it with that agent instead.
   const role = initialRole ?? lead;
   const roleLabel = roles.find((r) => r.name === role)?.label ?? role;
-  const [benched, setBenched] = useState<string[]>([]);
+  const [benched, setBenched] = useState<string[]>(failed?.benched ?? []);
   // The lead's model for this thread: Settings' default until picked here. Fixed once the thread starts.
   const defaultModel = useApp((s) => s.defaultModel);
-  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const [pickedModel, setPickedModel] = useState<string | null>(failed?.pickedModel ?? null);
   const model = pickedModel ?? (defaultModel || TEAM_MODEL);
   const { signedOut } = useLeadModelChoice(model);
   // A model whose engine is signed out stays picked, and the thread waits for another pick.
@@ -42,30 +51,20 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   // Only the lead calls specialists, so the team row is for threads it owns.
   const specialists = role === lead ? roles.filter((r) => !r.isLead) : [];
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const error = failed ? `The thread could not be started: ${failed.error}` : '';
 
-  const submit = async () => {
-    if ((!text.trim() && !images.files.length) || busy || blocked) return;
-    setBusy(true);
-    setError('');
-    try {
-      await createThread(
-        text.trim(),
-        role,
-        images.files,
-        role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
-        role === lead && model !== TEAM_MODEL ? model : undefined,
-      );
-      setText('');
-      images.clear();
-      setBenched([]);
-      setPickedModel(null);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+  // Opens the thread's page at once; this screen is left (and comes back if sending fails).
+  const submit = () => {
+    if ((!text.trim() && !images.files.length) || blocked || !online || getState().view.name !== 'new') return;
+    void createThread({
+      text: text.trim(),
+      files: images.files,
+      role,
+      viewRole: initialRole,
+      benched: role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
+      pickedModel,
+      model: role === lead && model !== TEAM_MODEL ? model : undefined,
+    });
   };
 
   // "@developer …" to the lead: the lead starts that specialist in the new thread.
@@ -96,7 +95,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               autoFocus
               value={text}
               onChange={setText}
-              onSubmit={() => void submit()}
+              onSubmit={submit}
               onPaste={images.onPaste}
               mentions={mentions}
               disabled={!online}
@@ -104,14 +103,14 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               leading={
                 <>
                   {images.button}
-                  {role === lead ? <ModelPicker label="Model for this thread" value={model} onChange={setPickedModel} disabled={busy} /> : null}
+                  {role === lead ? <ModelPicker label="Model for this thread" value={model} onChange={setPickedModel} /> : null}
                   {specialists.length > 0 && (
                     <TeamMenu specialists={specialists} benched={benched} team={team.map((r) => r.name)} onToggle={toggle} />
                   )}
                 </>
               }
               trailing={
-                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || busy || !online || blocked} onClick={() => void submit()} />
+                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || !online || blocked} onClick={submit} />
               }
             />
             {blocked ? (
@@ -126,6 +125,44 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
             ) : null}
           </BlockStack>
         </BlockStack>
+      </div>
+    </Panel>
+  );
+}
+
+/**
+ * A new thread while it is sent: its page with the message, so Enter shows the thread at once.
+ * The thread itself takes its place when the conductor has made it.
+ */
+export function StartingThreadView() {
+  const draft = useApp((s) => s.starting);
+  // Nothing on its way (e.g. the page was reloaded): start one.
+  useEffect(() => {
+    if (!draft) navigate({ name: 'new' });
+  }, [draft]);
+  if (!draft) return null;
+  const title = draft.text.split('\n')[0]!.replace(/\s+/g, ' ').trim() || 'New thread';
+  return (
+    <Panel as="main" className="pane-main pane-main--chat">
+      <PanelHeader size="lg">
+        <div className="thread-title thread-title__text">
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
+            {title}
+          </Text>
+        </div>
+      </PanelHeader>
+      <div className="pane-scroll">
+        <div className="chat">
+          <div className="owner-message">
+            <div className="bubble">
+              <LocalMessageImages files={draft.files} />
+              {draft.text ? <Markdown text={draft.text} /> : null}
+            </div>
+          </div>
+          <InlineStack gap="150" className="working-line">
+            <Shimmer>{draft.files.length ? 'Sending' : 'Starting'}</Shimmer>
+          </InlineStack>
+        </div>
       </div>
     </Panel>
   );

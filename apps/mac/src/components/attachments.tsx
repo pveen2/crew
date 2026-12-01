@@ -187,3 +187,26 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     </>
   );
 }
+
+/** Picked files shown as in a sent message, before the conductor has them (a thread being started). */
+export function LocalMessageImages({ files }: { files: File[] }) {
+  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
+  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  if (!files.length) return null;
+  return (
+    <div className="message-images">
+      {files.map((f, i) =>
+        isPdf(f.type) ? (
+          <span key={urls[i]} className="message-file">
+            <span className="message-file-kind">PDF</span>
+            <span className="message-file-name">{f.name}</span>
+          </span>
+        ) : (
+          <span key={urls[i]} className="message-image">
+            <img src={urls[i]} alt={f.name} />
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
