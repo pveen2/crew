@@ -838,7 +838,7 @@
   height: var(--cr-height-control-xl);
 }
 .cr-text-field--message input {
-  font-size: var(--cr-font-size-375);
+  font-size: var(--cr-font-size-350);
 }
 
 /* ------------------------------------------------------------------ composer */
@@ -874,7 +874,7 @@
   min-width: 0;
   min-height: var(--cr-height-control-xl);
   padding: var(--cr-space-150) var(--cr-space-100);
-  font-size: var(--cr-font-size-375);
+  font-size: var(--cr-font-size-350);
   border: 0;
   outline: none;
   resize: none;

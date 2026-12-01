@@ -574,6 +574,10 @@ body,
   background: var(--cr-color-bg-fill-selected);
 }
 
+/* "Worked 6s ›": the same quiet size as the specialists' lines. */
+.chat > .cr-disclosure > .cr-disclosure__trigger {
+  font-size: var(--cr-font-size-313);
+}
 .work-details {
   margin-left: var(--cr-space-100);
   padding-left: var(--cr-space-300);
@@ -838,9 +842,10 @@ body,
 .md {
   min-width: 0;
   overflow-wrap: anywhere;
-  /* Replies are read, not scanned: a larger size and looser leading than
-     the 13.5px UI text, which keeps lines near 85 characters. */
-  font-size: var(--cr-font-size-375);
+  /* Replies are read, not scanned: a step above the 13.5px UI text with
+     looser leading. 14px keeps them in the same family as the rest of the
+     app; 15px read as a different app. */
+  font-size: var(--cr-font-size-350);
   line-height: var(--cr-line-height-reading);
 }
 .md > :first-child,
@@ -880,6 +885,15 @@ body,
   font-size: 1.1em;
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-snug);
+}
+/* A whole document is long-form reading: it keeps the larger size the
+   chat replies used to have. .doc-page (later) sets its own. */
+.md--doc {
+  font-size: var(--cr-font-size-375);
+  line-height: 1.65;
+}
+.md.md--doc table {
+  font-size: var(--cr-font-size-313);
 }
 .md--doc h1 {
   font-size: var(--cr-font-size-500);
@@ -924,7 +938,7 @@ body,
   overflow-x: auto;
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--cr-font-size-313);
+  font-size: var(--cr-font-size-325);
 }
 .md th,
 .md td {
@@ -1195,6 +1209,8 @@ body,
 
 .working-line {
   min-height: 24px;
+  /* The same quiet size as "Worked 6s" and the specialists' lines. */
+  font-size: var(--cr-font-size-313);
 }
 
 /* Browser tab in the preview panel */
@@ -2134,6 +2150,7 @@ body,
   border: 0;
   background: none;
   font: inherit;
+  font-size: var(--cr-font-size-313);
   text-align: left;
   cursor: pointer;
 }
@@ -2273,13 +2290,13 @@ body,
 }
 .doc-card__title {
   padding-right: var(--cr-space-1000);
-  font-size: var(--cr-font-size-400);
+  font-size: var(--cr-font-size-350);
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-snug);
   letter-spacing: -0.01em;
 }
 .doc-card__excerpt {
-  font-size: var(--cr-font-size-338);
+  font-size: var(--cr-font-size-325);
   line-height: var(--cr-line-height-normal);
   color: var(--cr-color-text-secondary);
   display: -webkit-box;
@@ -2760,6 +2777,9 @@ body,
 }
 .approval__ask > .cr-face {
   margin-top: 1px;
+}
+.approval__ask > .cr-text {
+  font-size: var(--cr-font-size-350);
 }
 .approval__who {
   color: var(--cr-color-text-secondary);

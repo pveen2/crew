@@ -179,7 +179,7 @@ function WorkGroup({ events, data, sessionRunning, isLast }: { events: Array<Ev<
     <>
       Worked {duration(Math.max(1000, end - events[0]!.ts))}
       {calls.length ? ` · ${calls.length} ${calls.length === 1 ? 'step' : 'steps'}` : ''}
-      {failed ? <Text as="span" variant="bodyLg" tone="critical">{` · ${failed} failed`}</Text> : null}
+      {failed ? <Text as="span" variant="bodySm" tone="critical">{` · ${failed} failed`}</Text> : null}
     </>
   );
 
@@ -1259,7 +1259,7 @@ function WorkingLine({ session, data, writing }: { session: Session; data: Threa
   return (
     <InlineStack gap="150" className="working-line">
       <Shimmer>{session.status === 'queued' ? `${label} is queued` : 'Thinking'}</Shimmer>
-      <Text as="span" variant="bodyLg" tone="tertiary">
+      <Text as="span" variant="bodySm" tone="tertiary">
         <Elapsed since={startedAt} />
       </Text>
     </InlineStack>
