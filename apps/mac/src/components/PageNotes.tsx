@@ -33,6 +33,23 @@ interface Draft {
   pick: Pick;
   text: string;
   editing: boolean;
+  /** The page it was picked on. */
+  url: string;
+}
+
+/** A tab's notes while the app is open, also when the doc page is left and opened again. */
+const keptNotes = new Map<string, { notes: PageNote[]; message: string }>();
+
+/** Where to crop around a pick: a small thing with some of its surroundings, a large one around the click. */
+function cropSpot(pick: Pick): Rect & { pad: number } {
+  const r = pick.rect;
+  if (pick.area) return { ...r, pad: 8 };
+  if (r.width < 900 && r.height < 640) {
+    const width = Math.max(r.width, 280);
+    const height = Math.max(r.height, 180);
+    return { x: r.x - (width - r.width) / 2, y: r.y - (height - r.height) / 2, width, height, pad: 16 };
+  }
+  return { x: (pick.point?.x ?? r.x) - 300, y: (pick.point?.y ?? r.y) - 200, width: 600, height: 400, pad: 16 };
 }
 
 /** The webview of a browser tab, as far as notes need it. */
@@ -86,27 +103,49 @@ function cropFile(note: PageNote): File | null {
 export function usePageNotes({
   view,
   threadId,
+  tabId,
   sessionId,
   active,
   onSent,
 }: {
   view: RefObject<NotesView | null>;
   threadId: string;
+  /** The browser tab (its preview id): notes are kept per tab. */
+  tabId: string;
   sessionId?: string;
   active: boolean;
   onSent?: () => void;
 }) {
   const supported = !!host()?.pageNotes;
+  const key = `${threadId}/${tabId}`;
   const [guestId, setGuestId] = useState<number | null>(null);
   const [commenting, setCommenting] = useState(false);
-  const [notes, setNotes] = useState<PageNote[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  // The notes, also in a ref: saving and sending read and change them in the same moment, before
+  // React has rendered (a pick right after a save, ⌘Enter saving and sending at once).
+  const [notes, setNotesState] = useState<PageNote[]>(() => keptNotes.get(key)?.notes ?? []);
+  const notesRef = useRef(notes);
+  const setNotes = useCallback((next: PageNote[] | ((list: PageNote[]) => PageNote[])) => {
+    notesRef.current = typeof next === 'function' ? next(notesRef.current) : next;
+    setNotesState(notesRef.current);
+  }, []);
+  const [draft, setDraftState] = useState<Draft | null>(null);
+  const draftRef = useRef(draft);
+  const setDraft = useCallback((next: Draft | null | ((d: Draft | null) => Draft | null)) => {
+    draftRef.current = typeof next === 'function' ? next(draftRef.current) : next;
+    setDraftState(draftRef.current);
+  }, []);
   const [selected, setSelected] = useState<string | null>(null);
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(() => keptNotes.get(key)?.message ?? '');
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const [error, setError] = useState('');
-  /** Drafts already saved: closing the popover and the next pick can both save the same one. */
-  const saved = useRef(new Set<string>());
+  /** Crops, taken when the spot is picked (before the page can scroll or change). */
+  const crops = useRef(new Map<string, Promise<string | null>>());
+
+  useEffect(() => {
+    if (notes.length || message) keptNotes.set(key, { notes, message });
+    else keptNotes.delete(key);
+  }, [key, notes, message]);
 
   const call = useCallback(
     (cmd: string, arg?: unknown) => (guestId != null ? host()?.pageNotes?.(guestId, cmd, arg) : undefined),
@@ -138,10 +177,11 @@ export function usePageNotes({
     return () => el.removeEventListener('dom-ready', again);
   }, [commenting, guestId, call, view]);
 
-  // The tab went off screen: commenting stops (the notes stay).
+  // ⌘⇧↵ in the page is Crew's only while there are notes to send.
   useEffect(() => {
-    if (!active) setCommenting(false);
-  }, [active]);
+    if (guestId == null) return;
+    void call('keys', { send: notes.length > 0 })?.catch(() => undefined);
+  }, [notes.length, guestId, call]);
 
   // Pins on the page follow the notes.
   useEffect(() => {
@@ -151,60 +191,54 @@ export function usePageNotes({
     void call('pins', pins)?.catch(() => undefined);
   }, [notes, draft, selected, guestId, call]);
 
-  const remove = useCallback((id: string) => {
-    setNotes((list) => {
-      const next = list.filter((n) => n.id !== id);
+  const remove = useCallback(
+    (id: string) => {
       // Numbers stay in order, 1 to n, as in the tray.
-      return next.map((n, i) => ({ ...n, n: i + 1 }));
-    });
-    setSelected((s) => (s === id ? null : s));
-  }, []);
+      setNotes((list) => list.filter((n) => n.id !== id).map((n, i) => ({ ...n, n: i + 1 })));
+      crops.current.delete(id);
+      setSelected((s) => (s === id ? null : s));
+    },
+    [setNotes],
+  );
 
-  /** Saves the draft as a note (or drops it when nothing was written). */
+  /** Saves the draft as a note (or drops it when nothing was written). Right away, in the ref too. */
   const commit = useCallback(
     (d: Draft | null) => {
       if (!d) return;
       const text = d.text.trim();
-      if (!d.editing && saved.current.has(d.id)) return;
       if (d.editing) {
         if (text) setNotes((list) => list.map((n) => (n.id === d.id ? { ...n, text } : n)));
-      } else if (text) {
-        saved.current.add(d.id);
-        const url = view.current?.getURL() ?? '';
-        setNotes((list) => [...list, { id: d.id, n: list.length + 1, text, pick: d.pick, crop: null, url }]);
-        // The crop is taken without the outline and pins, around the spot.
-        // A small thing gets some of its surroundings; a large one is cropped around the click.
-        const r = d.pick.rect;
-        const grow = (box: Rect, w: number, h: number): Rect => {
-          const width = Math.max(box.width, w);
-          const height = Math.max(box.height, h);
-          return { x: box.x - (width - box.width) / 2, y: box.y - (height - box.height) / 2, width, height };
-        };
-        const spot: Rect = d.pick.area
-          ? r
-          : r.width < 900 && r.height < 640
-            ? grow(r, 280, 180)
-            : { x: (d.pick.point?.x ?? r.x) - 300, y: (d.pick.point?.y ?? r.y) - 200, width: 600, height: 400 };
-        void Promise.resolve(call('capture', { ...spot, pad: d.pick.area ? 8 : 16 }))
-          .then((crop) => typeof crop === 'string' && setNotes((list) => list.map((n) => (n.id === d.id ? { ...n, crop } : n))))
-          .catch(() => undefined);
-      }
-      setDraft(null);
+      } else if (text && !notesRef.current.some((n) => n.id === d.id)) {
+        setNotes((list) => [...list, { id: d.id, n: list.length + 1, text, pick: d.pick, crop: null, url: d.url }]);
+        void crops.current
+          .get(d.id)
+          ?.then((crop) => crop && setNotes((list) => list.map((n) => (n.id === d.id ? { ...n, crop } : n))));
+      } else if (!text) crops.current.delete(d.id);
+      if (draftRef.current?.id === d.id) setDraft(null);
     },
-    [call, view],
+    [setNotes, setDraft],
   );
 
   const send = useCallback(async () => {
-    if (!notes.length || busy) return;
-    if (draft) commit(draft);
+    if (sending.current) return;
+    // What is being written goes along.
+    if (draftRef.current) commit(draftRef.current);
+    const batch = notesRef.current;
+    if (!batch.length) return;
+    sending.current = true;
     setBusy(true);
     setError('');
     try {
       const el = view.current;
       const page = { title: el?.getTitle() ?? '', url: el?.getURL() ?? '' };
-      const files = notes.slice(0, MAX_CROPS).map(cropFile).filter((f): f is File => !!f);
-      await sendMessage(threadId, notesMessage(notes, page, message), sessionId, undefined, files, { toAgent: true, notAnAnswer: true });
-      setNotes([]);
+      // Crops still being taken are waited for.
+      const ready = await Promise.all(batch.map(async (n) => ({ ...n, crop: n.crop ?? (await crops.current.get(n.id)?.catch(() => null)) ?? null })));
+      const files = ready.slice(0, MAX_CROPS).map(cropFile).filter((f): f is File => !!f);
+      await sendMessage(threadId, notesMessage(ready, page, message), sessionId, undefined, files, { toAgent: true, notAnAnswer: true });
+      // Only what was sent goes: a note added meanwhile stays.
+      const sent = new Set(batch.map((n) => n.id));
+      for (const id of sent) crops.current.delete(id);
+      setNotes((list) => list.filter((n) => !sent.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
       setMessage('');
       setSelected(null);
       setCommenting(false);
@@ -212,24 +246,42 @@ export function usePageNotes({
     } catch (err) {
       setError((err as Error).message || 'Could not send. Try again.');
     } finally {
+      sending.current = false;
       setBusy(false);
     }
-  }, [notes, busy, draft, commit, view, threadId, sessionId, message, onSent]);
+  }, [commit, view, threadId, sessionId, message, onSent, setNotes]);
+
+  /** Throws the note being written away, with its crop. */
+  const discard = useCallback(() => {
+    const d = draftRef.current;
+    if (d && !d.editing) crops.current.delete(d.id);
+    setDraft(null);
+  }, [setDraft]);
 
   const step = useCallback(
     (dir: 1 | -1) => {
-      if (!notes.length) return;
-      const at = notes.findIndex((n) => n.id === selected);
-      const next = notes[(at + dir + notes.length) % notes.length] ?? notes[0];
-      setSelected(next.id);
-      void call('reveal', next.id)?.catch(() => undefined);
+      const list = notesRef.current;
+      if (!list.length) return;
+      setSelected((cur) => {
+        const at = list.findIndex((n) => n.id === cur);
+        const next = list[(at + dir + list.length) % list.length] ?? list[0]!;
+        void call('reveal', next.id)?.catch(() => undefined);
+        return next.id;
+      });
     },
-    [notes, selected, call],
+    [call],
   );
 
+  // The tab went off screen: commenting stops, and what was being written is kept as a note.
+  useEffect(() => {
+    if (active) return;
+    setCommenting(false);
+    commit(draftRef.current);
+  }, [active, commit]);
+
   // What the page reports.
-  const latest = useRef({ draft, notes, selected, commit, send, step, remove });
-  latest.current = { draft, notes, selected, commit, send, step, remove };
+  const latest = useRef({ active, selected, commit, send, step, remove });
+  latest.current = { active, selected, commit, send, step, remove };
   useEffect(() => {
     if (guestId == null) return;
     return host()?.onPageNotes?.((id, events) => {
@@ -237,19 +289,30 @@ export function usePageNotes({
       const cur = latest.current;
       for (const ev of events) {
         if (ev.type === 'pick') {
+          // A pick that arrives after the tab was hidden is dropped.
+          if (!cur.active) continue;
           // A click elsewhere while writing keeps what was written.
-          cur.commit(cur.draft);
+          cur.commit(draftRef.current);
           setSelected(null);
-          setDraft({ id: ev.id, n: cur.notes.length + 1 + (cur.draft && !cur.draft.editing && cur.draft.text.trim() ? 1 : 0), pick: ev, text: '', editing: false });
+          // The crop is taken now, before the page can scroll or change.
+          const spot = cropSpot(ev);
+          crops.current.set(
+            ev.id,
+            Promise.resolve(call('capture', spot)).then(
+              (c) => (typeof c === 'string' ? c : null),
+              () => null,
+            ),
+          );
+          setDraft({ id: ev.id, n: notesRef.current.length + 1, pick: ev, text: '', editing: false, url: view.current?.getURL() ?? '' });
         } else if (ev.type === 'open') {
-          const note = cur.notes.find((n) => n.id === ev.id);
-          if (note) {
-            cur.commit(cur.draft);
+          const note = notesRef.current.find((n) => n.id === ev.id);
+          if (note && cur.active) {
+            cur.commit(draftRef.current);
             setSelected(note.id);
-            setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true });
+            setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true, url: note.url });
           }
         } else if (ev.type === 'exit') {
-          if (cur.draft) setDraft(null);
+          if (draftRef.current) discard();
           else setCommenting(false);
         } else if (ev.type === 'toggle') setCommenting((v) => !v);
         else if (ev.type === 'send') void cur.send();
@@ -257,7 +320,7 @@ export function usePageNotes({
         else if (ev.type === 'delete' && cur.selected) cur.remove(cur.selected);
       }
     });
-  }, [guestId]);
+  }, [guestId, call, setDraft, view]);
 
   // Keys while the app (not the page) has focus, in UI SDK's shared shortcuts: single keys stay
   // out of text fields, and a dialog (⌘K) pauses them. The page reports its own keys (above).
@@ -265,12 +328,12 @@ export function usePageNotes({
   const toggle = () => setCommenting((v) => !v);
   useShortcut('c', toggle, { when: on, description: 'Comment on the page' });
   useShortcut('mod+shift+c', toggle, { when: on, description: 'Comment on the page' });
-  useShortcut('mod+shift+enter', () => void latest.current.send(), { when: () => on() && latest.current.notes.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
-  useShortcut('escape', () => setCommenting(false), { when: () => on() && commenting && !latest.current.draft, description: 'Stop commenting' });
+  useShortcut('mod+shift+enter', () => void latest.current.send(), { when: () => on() && notesRef.current.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
+  useShortcut('escape', () => setCommenting(false), { when: () => on() && commenting && !draftRef.current, description: 'Stop commenting' });
   useShortcut(']', () => latest.current.step(1), { when: () => on() && commenting, description: 'Next note' });
   useShortcut('[', () => latest.current.step(-1), { when: () => on() && commenting, description: 'Previous note' });
   useShortcut('backspace', () => latest.current.selected && latest.current.remove(latest.current.selected), {
-    when: () => on() && !!latest.current.selected && !latest.current.draft,
+    when: () => on() && !!latest.current.selected && !draftRef.current,
     description: 'Remove the note',
   });
 
@@ -302,7 +365,7 @@ export function usePageNotes({
 
   const openNote = (note: PageNote) => {
     setSelected(note.id);
-    setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true });
+    setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true, url: note.url });
   };
 
   const layer = (
@@ -313,15 +376,15 @@ export function usePageNotes({
           onOpenChange={(open, details) => {
             if (open) return;
             // Esc throws the note away; anything else (a press outside, a click on the page) keeps it.
-            if (details.reason === 'escape-key') setDraft(null);
-            else commit(latest.current.draft);
+            if (details.reason === 'escape-key') discard();
+            else commit(draftRef.current);
           }}
         >
           <PopoverContent anchor={anchor} side="right" align="start" sideOffset={12} collisionPadding={12} className="note-bar" aria-label="Note">
             <NoteBar
               value={draft.text}
               onChange={(text) => setDraft((d) => (d ? { ...d, text } : d))}
-              onSubmit={() => commit(latest.current.draft)}
+              onSubmit={() => commit(draftRef.current)}
               submit={draft.editing ? { label: 'Save note', icon: 'check' } : { label: 'Add note', icon: 'plus' }}
               placeholder={draft.editing ? 'Edit the note' : 'What should change here?'}
               label="Note"
@@ -334,15 +397,15 @@ export function usePageNotes({
               }
               // A one-click note is added as it is.
               onQuick={(text) => {
-                const d = latest.current.draft;
+                const d = draftRef.current;
                 if (d) commit({ ...d, text });
               }}
               sendNow={{
                 label: 'send all',
                 run: () => {
-                  if (!latest.current.draft?.text.trim()) return;
-                  commit(latest.current.draft);
-                  queueMicrotask(() => void latest.current.send());
+                  // Saves what is written and sends every note (send() takes the draft along).
+                  if (!draftRef.current?.text.trim()) return;
+                  void latest.current.send();
                 },
               }}
               trailing={

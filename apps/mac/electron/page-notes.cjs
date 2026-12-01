@@ -26,6 +26,8 @@ const queue = [];
 let waiter = null;
 let hidden = false;
 let nextId = 1;
+// Ids differ per document: a new page starts again, and its picks must not look like old ones.
+const docTag = Math.random().toString(36).slice(2, 8);
 
 function emit(ev) {
   queue.push(ev);
@@ -53,8 +55,9 @@ function pointIn(doc, ev) {
   if (doc === document) return { x: ev.clientX, y: ev.clientY };
   const fe = doc.defaultView.frameElement;
   const inner = topRect(fe);
-  const s = fe.offsetWidth ? inner.w / fe.offsetWidth : 1;
-  return { x: inner.x + (fe.clientLeft + ev.clientX) * s, y: inner.y + (fe.clientTop + ev.clientY) * s };
+  const sx = fe.offsetWidth ? inner.w / fe.offsetWidth : 1;
+  const sy = fe.offsetHeight ? inner.h / fe.offsetHeight : 1;
+  return { x: inner.x + (fe.clientLeft + ev.clientX) * sx, y: inner.y + (fe.clientTop + ev.clientY) * sy };
 }
 
 // ----- naming: what the thing is, and the frame (artboard, section) it sits in
@@ -207,8 +210,9 @@ function targetAt(doc, e) {
   if (alt && el.parentElement && el.parentElement !== doc.body) el = el.parentElement;
   return el;
 }
+// Only the person's own input counts: the page could dispatch made-up events on the shared DOM.
 function onMove(doc, e) {
-  if (!on || hidden) return;
+  if (!on || hidden || !e.isTrusted) return;
   alt = e.altKey;
   if (drag) {
     const p = pointIn(doc, e);
@@ -241,14 +245,14 @@ function refreshHover() {
   tag.style.top = ty + 'px';
 }
 function onDown(doc, e) {
-  if (!on || e.button !== 0 || fromPin(e)) return;
+  if (!on || !e.isTrusted || e.button !== 0 || fromPin(e)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   const p = pointIn(doc, e);
   drag = { x: p.x, y: p.y, doc, el: targetAt(doc, e), moved: false };
 }
 function onUp(doc, e) {
-  if (!on || !drag || e.button !== 0) return;
+  if (!on || !drag || !e.isTrusted || e.button !== 0) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   const d = drag;
@@ -261,7 +265,7 @@ function onUp(doc, e) {
     let el = elementAtTop(x + w / 2, y + h / 2) || d.el;
     if (!el) return;
     const b = topRect(el);
-    const id = 'n' + nextId++;
+    const id = 'n' + docTag + '-' + nextId++;
     anchors.set(id, { el, fx: (x - b.x) / (b.w || 1), fy: (y - b.y) / (b.h || 1), fw: w / (b.w || 1), fh: h / (b.h || 1), area: true });
     const desc = describe(el);
     hoverEl = null;
@@ -272,7 +276,7 @@ function onUp(doc, e) {
   if (!el) return;
   if (alt && el.parentElement && el.parentElement !== el.ownerDocument.body) el = el.parentElement;
   const b = topRect(el);
-  const id = 'n' + nextId++;
+  const id = 'n' + docTag + '-' + nextId++;
   anchors.set(id, { el, fx: (p.x - b.x) / (b.w || 1), fy: (p.y - b.y) / (b.h || 1), area: false });
   hov.style.display = tag.style.display = 'none';
   hoverEl = null;
@@ -285,8 +289,9 @@ function elementAtTop(x, y) {
     try { inner = el.contentDocument; } catch {}
     if (!inner) break;
     const b = topRect(el);
-    const s = el.offsetWidth ? b.w / el.offsetWidth : 1;
-    const ix = (x - b.x) / s - el.clientLeft, iy = (y - b.y) / s - el.clientTop;
+    const sx = el.offsetWidth ? b.w / el.offsetWidth : 1;
+    const sy = el.offsetHeight ? b.h / el.offsetHeight : 1;
+    const ix = (x - b.x) / sx - el.clientLeft, iy = (y - b.y) / sy - el.clientTop;
     const next = inner.elementFromPoint(ix, iy);
     if (!next || next === inner.documentElement || next === inner.body) break;
     el = next;
@@ -297,13 +302,16 @@ function elementAtTop(x, y) {
 // ----- keys while commenting (when the page has focus)
 function editable(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
 function onKey(e) {
+  if (!e.isTrusted) return;
   if (e.key === 'Alt') { alt = true; refreshHover(); }
-  if (!on || editable(e.target)) return;
+  if (!on) return;
   const k = e.key;
+  // Esc stops commenting also from a field in the page; the other keys are text there.
   if (k === 'Escape') emit({ type: 'exit' });
+  else if (editable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
   else if (k === '[' || k === ']') emit({ type: 'step', dir: k === ']' ? 1 : -1 });
   else if ((k === 'Backspace' || k === 'Delete') && pins.some((p) => p.selected)) emit({ type: 'delete' });
-  else if (k.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey) emit({ type: 'exit' });
+  else if (k.toLowerCase() === 'c') emit({ type: 'exit' });
   else return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -378,7 +386,9 @@ globalThis.__crewNotes = {
   },
   async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight }; },
   show() { hidden = false; drawPins(); return true; },
-  next() { if (queue.length) return Promise.resolve(queue.splice(0)); return new Promise((r) => { waiter = r; }); },
+  // One poll at a time: a newer one (or stop) releases the older with nothing.
+  next() { if (queue.length) return Promise.resolve(queue.splice(0)); if (waiter) waiter([]); return new Promise((r) => { waiter = r; }); },
+  release() { if (waiter) { const w = waiter; waiter = null; w([]); } return true; },
 };
 mount();
 hook(document);
@@ -393,6 +403,8 @@ return true;
 function setupPageNotes({ ipcMain, webContents }) {
   /** guest id -> a counter: a newer pump makes an older one stop. */
   const pumps = new Map();
+  /** Tabs with notes to send: only there does ⌘⇧↵ in the page belong to Crew. */
+  const sendable = new Set();
 
   const run = (guest, code) => guest.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]);
   const ensure = async (guest) => {
@@ -405,19 +417,21 @@ function setupPageNotes({ ipcMain, webContents }) {
   };
 
   // Hands the page's events to the window as they come (a long poll on `next()`).
+  // A newer `next()` releases the older one in the page, so at most one poll waits per tab.
   const pump = (guest, host) => {
-    const gen = (pumps.get(guest.id) ?? 0) + 1;
-    pumps.set(guest.id, gen);
+    const id = guest.id;
+    const gen = (pumps.get(id) ?? 0) + 1;
+    pumps.set(id, gen);
     (async () => {
-      while (pumps.get(guest.id) === gen && !guest.isDestroyed() && !host.isDestroyed()) {
+      while (pumps.get(id) === gen && !guest.isDestroyed() && !host.isDestroyed()) {
         let events;
         try {
           events = await call(guest, 'next()');
         } catch {
           return;
         }
-        if (pumps.get(guest.id) !== gen || host.isDestroyed()) return;
-        host.send('crew:page-notes-event', guest.id, events);
+        if (pumps.get(id) !== gen || host.isDestroyed()) return;
+        if (events.length) host.send('crew:page-notes-event', id, events);
       }
     })();
   };
@@ -432,7 +446,14 @@ function setupPageNotes({ ipcMain, webContents }) {
         pump(guest, event.sender);
         return true;
       case 'stop':
-        return call(guest, 'stop()');
+        // The pump ends: its waiting poll is released with nothing.
+        pumps.delete(guest.id);
+        await call(guest, 'stop()');
+        return call(guest, 'release()');
+      case 'keys':
+        if (arg?.send) sendable.add(guest.id);
+        else sendable.delete(guest.id);
+        return true;
       case 'pins':
         return call(guest, `pins(${json})`);
       case 'rect':
@@ -466,17 +487,22 @@ function setupPageNotes({ ipcMain, webContents }) {
 
   /** Keys that work while the page has focus: ⌘⇧C comments, ⌘⇧↵ sends the notes. */
   const watchKeys = (guest, host) => {
+    // Read now: once the tab is destroyed, its id can no longer be read.
+    const id = guest.id;
     guest.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.meta || !input.shift || input.alt || input.control) return;
       const key = input.key.toLowerCase();
-      const type = key === 'c' ? 'toggle' : key === 'enter' ? 'send' : null;
+      const type = key === 'c' ? 'toggle' : key === 'enter' && sendable.has(id) ? 'send' : null;
       if (!type) return;
       e.preventDefault();
-      if (!host.isDestroyed()) host.send('crew:page-notes-event', guest.id, [{ type }]);
+      if (!host.isDestroyed()) host.send('crew:page-notes-event', id, [{ type }]);
     });
     // A new page: its layer is gone, and the pump with it.
-    guest.on('did-navigate', () => pumps.delete(guest.id));
-    guest.on('destroyed', () => pumps.delete(guest.id));
+    guest.on('did-navigate', () => pumps.delete(id));
+    guest.on('destroyed', () => {
+      pumps.delete(id);
+      sendable.delete(id);
+    });
   };
 
   return { watchKeys };

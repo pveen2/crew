@@ -104,7 +104,7 @@ function WebDoc({
   onAsked?: () => void;
 }) {
   const ref = useRef<WebviewElement>(null);
-  const notes = usePageNotes({ view: ref, threadId, sessionId: askSessionId, active: !hidden, onSent: onAsked });
+  const notes = usePageNotes({ view: ref, threadId, tabId: doc.id, sessionId: askSessionId, active: !hidden, onSent: onAsked });
   // Load the first URL once; later navigation is the page's own, and `content` only remembers it.
   const [src] = useState(doc.content);
   const [address, setAddress] = useState(doc.content);

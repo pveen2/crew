@@ -21,6 +21,8 @@ interface DocNote {
   passage: string;
   /** Where it is in the doc; found again from `passage` after the doc was rendered anew. */
   range: Range | null;
+  /** Which of the passage's occurrences it is (0 = the first), for finding it again. */
+  occurrence: number;
 }
 
 /** What was selected and is being written about; `editing` is a note's id. */
@@ -32,6 +34,8 @@ interface Picked {
 
 /** Per thread and doc, while the app is open. */
 const kept = new Map<string, { notes: DocNote[]; message: string }>();
+/** Notes on their way to the thread: a doc opened again meanwhile does not show them. */
+const inFlight = new Set<string>();
 
 const clip = (s: string, n: number) => {
   const t = s.replace(/\s+/g, ' ').trim();
@@ -52,10 +56,10 @@ export function docNotesMessage(docTitle: string, notes: { n: number; text: stri
   return lines.join('\n');
 }
 
-/** Finds `text` in the doc again, whitespace aside (a selection reads across elements with line breaks). */
-function findText(root: Element, text: string): Range | null {
+/** Every place `text` is in the doc, whitespace aside (a selection reads across elements with line breaks). */
+function findAll(root: Element, text: string): Range[] {
   const want = text.replace(/\s+/g, '');
-  if (!want) return null;
+  if (!want) return [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const map: { node: Text; offset: number }[] = [];
   let flat = '';
@@ -67,14 +71,26 @@ function findText(root: Element, text: string): Range | null {
       map.push({ node, offset: i });
     }
   }
-  const at = flat.indexOf(want);
-  if (at < 0) return null;
-  const start = map[at]!;
-  const end = map[at + want.length - 1]!;
-  const range = document.createRange();
-  range.setStart(start.node, start.offset);
-  range.setEnd(end.node, end.offset + 1);
-  return range;
+  const found: Range[] = [];
+  for (let at = flat.indexOf(want); at >= 0; at = flat.indexOf(want, at + 1)) {
+    const start = map[at]!;
+    const end = map[at + want.length - 1]!;
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset + 1);
+    found.push(range);
+  }
+  return found;
+}
+
+/** Which occurrence of its text a selected range is: the last one that starts at or before it. */
+function occurrenceOf(root: Element, text: string, range: Range): number {
+  const all = findAll(root, text);
+  let index = 0;
+  all.forEach((r, i) => {
+    if (r.compareBoundaryPoints(Range.START_TO_START, range) <= 0) index = i;
+  });
+  return index;
 }
 
 export function DocNotes({
@@ -104,7 +120,7 @@ export function DocNotes({
       mounted.current = false;
     };
   }, []);
-  const [notes, setNotes] = useState<DocNote[]>(() => kept.get(key)?.notes ?? []);
+  const [notes, setNotes] = useState<DocNote[]>(() => (inFlight.has(key) ? [] : (kept.get(key)?.notes ?? [])));
   const [message, setMessage] = useState(() => kept.get(key)?.message ?? '');
   const [selected, setSelected] = useState<string | null>(null);
   // The passage's range is the bar's anchor: the UI SDK reads it on every check, so the bar
@@ -112,9 +128,12 @@ export function DocNotes({
   const [picked, setPicked] = useState<Picked | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    // While a batch is on its way, a doc opened again leaves the kept notes alone.
+    if (inFlight.has(key) && !sending.current) return;
     if (notes.length || message) kept.set(key, { notes, message });
     else kept.delete(key);
   }, [key, notes, message]);
@@ -123,7 +142,9 @@ export function DocNotes({
   useLayoutEffect(() => {
     const root = area.current;
     if (!root) return;
-    setNotes((list) => list.map((n) => (n.range && root.contains(n.range.startContainer) ? n : { ...n, range: findText(root, n.passage) })));
+    setNotes((list) =>
+      list.map((n) => (n.range && root.contains(n.range.startContainer) ? n : { ...n, range: findAll(root, n.passage)[n.occurrence] ?? null })),
+    );
   }, []);
 
   // Every noted passage stays marked; the one being written about too.
@@ -189,7 +210,10 @@ export function DocNotes({
     if (!picked || !t) return notes;
     let next: DocNote[];
     if (picked.editing) next = notes.map((n) => (n.id === picked.editing ? { ...n, text: t } : n));
-    else next = [...notes, { id: `d${Date.now()}`, n: notes.length + 1, text: t, passage: picked.passage, range: picked.range }];
+    else {
+      const occurrence = area.current ? occurrenceOf(area.current, picked.passage, picked.range) : 0;
+      next = [...notes, { id: `d${Date.now()}`, n: notes.length + 1, text: t, passage: picked.passage, range: picked.range, occurrence }];
+    }
     setNotes(next);
     close();
     window.getSelection()?.removeAllRanges();
@@ -202,27 +226,34 @@ export function DocNotes({
   }, []);
 
   const send = async (list: DocNote[] = notes) => {
-    if (!list.length || busy) return;
+    if (!list.length || sending.current) return;
+    sending.current = true;
+    inFlight.add(key);
     setBusy(true);
     setError('');
+    const sent = new Set(list.map((n) => n.id));
+    const keep = (all: DocNote[]) => all.filter((n) => !sent.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
     try {
       await sendMessage(threadId, docNotesMessage(docTitle, list, message), sessionId, undefined, undefined, {
         toAgent: true,
         // Feedback on passages, not the answer to a question the lead may have open.
         notAnAnswer: true,
       });
-      if (!mounted.current) {
-        kept.delete(key);
-        return;
-      }
-      setNotes([]);
+      // Only what was sent goes: a note added meanwhile stays, here and in what is kept.
+      const left = keep(kept.get(key)?.notes ?? []);
+      if (left.length) kept.set(key, { notes: left, message: '' });
+      else kept.delete(key);
+      if (!mounted.current) return;
+      setNotes(keep);
       setMessage('');
       setSelected(null);
       close();
       onAsked();
     } catch (err) {
-      setError((err as Error).message || 'Could not send. Try again.');
+      if (mounted.current) setError((err as Error).message || 'Could not send. Try again.');
     } finally {
+      inFlight.delete(key);
+      sending.current = false;
       if (mounted.current) setBusy(false);
     }
   };

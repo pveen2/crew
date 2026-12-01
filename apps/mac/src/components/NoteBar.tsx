@@ -180,7 +180,8 @@ export function NotesTray({
             className="notes-tray__row"
             onDoubleClick={() => onOpen(note.id)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              // Plain Enter only: ⌘⇧Enter is send.
+              if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                 e.preventDefault();
                 onOpen(note.id);
               }
