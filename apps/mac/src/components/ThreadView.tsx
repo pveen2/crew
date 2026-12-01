@@ -1000,7 +1000,19 @@ function mentionsSpecialist(body: string, roles: Array<{ name: string; label: st
  */
 const composerDrafts = new Map<string, { text: string; files: File[] }>();
 
-function ThreadComposer({ threadId, session, data, rootId }: { threadId: string; session: Session; data: ThreadData; rootId: string }) {
+function ThreadComposer({
+  threadId,
+  session,
+  data,
+  rootId,
+  onSending,
+}: {
+  threadId: string;
+  session: Session;
+  data: ThreadData;
+  rootId: string;
+  onSending?: () => void;
+}) {
   const [text, setText] = useState(() => composerDrafts.get(session.id)?.text ?? '');
   const images = useAttachments(composerDrafts.get(session.id)?.files);
   useEffect(() => {
@@ -1087,6 +1099,7 @@ function ThreadComposer({ threadId, session, data, rootId }: { threadId: string;
       body = resolved.rest;
       toAgent = true;
     }
+    onSending?.();
     setBusy(true);
     setError('');
     try {
@@ -1507,6 +1520,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     stick.current = true;
   }, [sessionId]);
+  // Sending: back down to the answer, also when scrolled up.
+  const toBottom = () => {
+    stick.current = true;
+    // Also from the chat beside a doc: closing the doc lands at the bottom, still following.
+    chatPlaces.delete(placeKey);
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
 
   if (!thread || !data || !session) {
     const missing = loadError || (data && !session);
@@ -1579,7 +1600,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       <div className="composer-dock">
         <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
         {/* Keyed by session: a draft never follows you to another agent. */}
-        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} />
+        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
       </div>
     </>
   );
