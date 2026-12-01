@@ -2,8 +2,10 @@
 # Installed as /usr/local/sbin/crew-update (root-owned) and run by
 # crew-update.timer. Pulls Crew itself from GitHub: changes are typechecked,
 # then the conductor restarts once no agent is working (or after 30 minutes).
-# The team is not pulled here: the conductor fast-forwards it itself between
-# turns, without a restart (CREW_TEAM_AUTO_UPDATE=1 in .env.local).
+# The team is not pulled here: the conductor fetches it into its clone and runs
+# a snapshot of each new commit, without a restart (CREW_TEAM_AUTO_UPDATE=1 in
+# .env.local). The clone's own checkout is never moved, so `git status` there
+# says it is behind; that is expected.
 # This copy in the repo is not what runs: an agent could edit the checkout,
 # so root only runs the copy in /usr/local/sbin. Update that by hand.
 set -euo pipefail
