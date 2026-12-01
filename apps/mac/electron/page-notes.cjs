@@ -175,7 +175,7 @@ function hook(doc) {
     win.addEventListener(type, (e) => { if (on && !fromPin(e)) e.stopImmediatePropagation(); }, opts);
   }
   win.addEventListener('keydown', onKey, opts);
-  win.addEventListener('keyup', (e) => { if (e.key === 'Alt') { alt = false; refreshHover(); } }, opts);
+  win.addEventListener('keyup', (e) => { if (e.isTrusted && e.key === 'Alt') { alt = false; refreshHover(); } }, opts);
   const scan = () => { for (const f of doc.querySelectorAll('iframe')) watchFrame(f); };
   scan();
   new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
@@ -269,7 +269,7 @@ function onUp(doc, e) {
     anchors.set(id, { el, fx: (x - b.x) / (b.w || 1), fy: (y - b.y) / (b.h || 1), fw: w / (b.w || 1), fh: h / (b.h || 1), area: true });
     const desc = describe(el);
     hoverEl = null;
-    emit({ type: 'pick', id, area: true, rect: { x, y, width: w, height: h }, ...desc, kind: 'Area', label: 'Area' });
+    emit({ type: 'pick', id, doc: docTag, url: location.href, area: true, rect: { x, y, width: w, height: h }, ...desc, kind: 'Area', label: 'Area' });
     return;
   }
   let el = d.el;
@@ -280,7 +280,7 @@ function onUp(doc, e) {
   anchors.set(id, { el, fx: (p.x - b.x) / (b.w || 1), fy: (p.y - b.y) / (b.h || 1), area: false });
   hov.style.display = tag.style.display = 'none';
   hoverEl = null;
-  emit({ type: 'pick', id, area: false, point: { x: p.x, y: p.y }, rect: { x: b.x, y: b.y, width: b.w, height: b.h }, ...describe(el) });
+  emit({ type: 'pick', id, doc: docTag, url: location.href, area: false, point: { x: p.x, y: p.y }, rect: { x: b.x, y: b.y, width: b.w, height: b.h }, ...describe(el) });
 }
 function elementAtTop(x, y) {
   let doc = document, el = doc.elementFromPoint(x, y);
@@ -308,7 +308,8 @@ function onKey(e) {
   const k = e.key;
   // Esc stops commenting also from a field in the page; the other keys are text there.
   if (k === 'Escape') emit({ type: 'exit' });
-  else if (editable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+  // The real target, also inside a web component (the event is retargeted to its host).
+  else if (editable((e.composedPath && e.composedPath()[0]) || e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
   else if (k === '[' || k === ']') emit({ type: 'step', dir: k === ']' ? 1 : -1 });
   else if ((k === 'Backspace' || k === 'Delete') && pins.some((p) => p.selected)) emit({ type: 'delete' });
   else if (k.toLowerCase() === 'c') emit({ type: 'exit' });
@@ -384,8 +385,8 @@ globalThis.__crewNotes = {
     if (b.y < 0 || b.x < 0 || b.y + b.h > innerHeight || b.x + b.w > innerWidth) a.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
     return true;
   },
-  async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight }; },
-  show() { hidden = false; drawPins(); return true; },
+  async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight, doc: docTag }; },
+  show() { hidden = false; drawPins(); return docTag; },
   // One poll at a time: a newer one (or stop) releases the older with nothing.
   next() { if (queue.length) return Promise.resolve(queue.splice(0)); if (waiter) waiter([]); return new Promise((r) => { waiter = r; }); },
   release() { if (waiter) { const w = waiter; waiter = null; w([]); } return true; },
@@ -446,8 +447,8 @@ function setupPageNotes({ ipcMain, webContents }) {
         pump(guest, event.sender);
         return true;
       case 'stop':
-        // The pump ends: its waiting poll is released with nothing.
-        pumps.delete(guest.id);
+        // The pump ends (a newer generation), and its waiting poll is released with nothing.
+        pumps.set(guest.id, (pumps.get(guest.id) ?? 0) + 1);
         await call(guest, 'stop()');
         return call(guest, 'release()');
       case 'keys':
@@ -463,6 +464,12 @@ function setupPageNotes({ ipcMain, webContents }) {
       case 'capture': {
         // A crop of the page around a note, without the outline and pins.
         const view = await call(guest, 'hide()');
+        // Only a crop of the page the spot was picked on.
+        if (arg?.doc && view.doc !== arg.doc) {
+          await call(guest, 'show()').catch(() => undefined);
+          return null;
+        }
+        let same = true;
         try {
           const pad = arg?.pad ?? 0;
           const x = Math.max(0, Math.floor(arg.x - pad));
@@ -471,7 +478,9 @@ function setupPageNotes({ ipcMain, webContents }) {
           const height = Math.min(view.h - y, Math.ceil(arg.height + pad * 2));
           if (width < 4 || height < 4) return null;
           const img = await guest.capturePage({ x, y, width, height });
-          if (img.isEmpty()) return null;
+          // A new page came in while capturing: these pixels may be the new one's.
+          same = !arg?.doc || (await call(guest, 'show()').catch(() => null)) === arg.doc;
+          if (!same || img.isEmpty()) return null;
           // Small enough to send along: at most 1200 px wide.
           const size = img.getSize();
           const out = size.width > 1200 ? img.resize({ width: 1200, quality: 'good' }) : img;
@@ -498,7 +507,8 @@ function setupPageNotes({ ipcMain, webContents }) {
       if (!host.isDestroyed()) host.send('crew:page-notes-event', id, [{ type }]);
     });
     // A new page: its layer is gone, and the pump with it.
-    guest.on('did-navigate', () => pumps.delete(id));
+    // Generations only count up: an old pump never matches a new one.
+    guest.on('did-navigate', () => pumps.set(id, (pumps.get(id) ?? 0) + 1));
     guest.on('destroyed', () => {
       pumps.delete(id);
       sendable.delete(id);

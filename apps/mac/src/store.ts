@@ -124,6 +124,10 @@ export type PageNoteEvent =
   | {
       type: 'pick';
       id: string;
+      /** The page's document: a crop is only taken from the same one. */
+      doc: string;
+      /** The page's address when picked. */
+      url: string;
       area: boolean;
       /** The element's box (or the dragged area), in the page's viewport. */
       rect: { x: number; y: number; width: number; height: number };

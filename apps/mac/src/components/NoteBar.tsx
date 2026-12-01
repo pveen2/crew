@@ -180,11 +180,12 @@ export function NotesTray({
             className="notes-tray__row"
             onDoubleClick={() => onOpen(note.id)}
             onKeyDown={(e) => {
-              // Plain Enter only: ⌘⇧Enter is send.
-              if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                e.preventDefault();
-                onOpen(note.id);
-              }
+              if (e.key !== 'Enter') return;
+              e.preventDefault();
+              // ⌘⇧Enter sends from here too (the list takes Enter for itself, so the page shortcut
+              // would not see it); plain Enter edits the note.
+              if ((e.metaKey || e.ctrlKey) && e.shiftKey) onSend();
+              else if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) onOpen(note.id);
             }}
           >
             <span className={note.thumb !== undefined ? 'notes-tray__thumb' : 'notes-tray__thumb notes-tray__thumb--text'}>

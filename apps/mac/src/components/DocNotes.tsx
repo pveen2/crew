@@ -12,6 +12,7 @@ import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { sendMessage } from '../store';
 import { NoteBar, NotesTray } from './NoteBar';
+import { flightOf, startFlight, takeError, type Flight } from './notesFlight';
 
 interface DocNote {
   id: string;
@@ -34,8 +35,6 @@ interface Picked {
 
 /** Per thread and doc, while the app is open. */
 const kept = new Map<string, { notes: DocNote[]; message: string }>();
-/** Notes on their way to the thread: a doc opened again meanwhile does not show them. */
-const inFlight = new Set<string>();
 
 const clip = (s: string, n: number) => {
   const t = s.replace(/\s+/g, ' ').trim();
@@ -83,14 +82,11 @@ function findAll(root: Element, text: string): Range[] {
   return found;
 }
 
-/** Which occurrence of its text a selected range is: the last one that starts at or before it. */
+/** Which occurrence of its text a selected range is: the first one that starts inside it (the
+ *  selection may hold spaces around the text, which the passage leaves out). */
 function occurrenceOf(root: Element, text: string, range: Range): number {
-  const all = findAll(root, text);
-  let index = 0;
-  all.forEach((r, i) => {
-    if (r.compareBoundaryPoints(Range.START_TO_START, range) <= 0) index = i;
-  });
-  return index;
+  const at = findAll(root, text).findIndex((r) => range.isPointInRange(r.startContainer, r.startOffset));
+  return Math.max(0, at);
 }
 
 export function DocNotes({
@@ -120,7 +116,7 @@ export function DocNotes({
       mounted.current = false;
     };
   }, []);
-  const [notes, setNotes] = useState<DocNote[]>(() => (inFlight.has(key) ? [] : (kept.get(key)?.notes ?? [])));
+  const [notes, setNotes] = useState<DocNote[]>(() => kept.get(key)?.notes ?? []);
   const [message, setMessage] = useState(() => kept.get(key)?.message ?? '');
   const [selected, setSelected] = useState<string | null>(null);
   // The passage's range is the bar's anchor: the UI SDK reads it on every check, so the bar
@@ -132,8 +128,6 @@ export function DocNotes({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    // While a batch is on its way, a doc opened again leaves the kept notes alone.
-    if (inFlight.has(key) && !sending.current) return;
     if (notes.length || message) kept.set(key, { notes, message });
     else kept.delete(key);
   }, [key, notes, message]);
@@ -225,37 +219,52 @@ export function DocNotes({
     setSelected((s) => (s === id ? null : s));
   }, []);
 
-  const send = async (list: DocNote[] = notes) => {
+  /** Follows a send to its end: the sent notes leave the tray, or the error shows. */
+  const follow = useCallback(
+    (flight: Flight, onDone?: () => void) => {
+      sending.current = true;
+      setBusy(true);
+      setError('');
+      void flight.done.then((ok) => {
+        if (!mounted.current) return;
+        if (ok) {
+          setNotes((list) => list.filter((n) => !flight.ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
+          setSelected(null);
+          onDone?.();
+        } else setError(takeError(key));
+        sending.current = false;
+        setBusy(false);
+      });
+    },
+    [key],
+  );
+
+  // Opened again while its notes were being sent: the same send, not a second one.
+  useEffect(() => {
+    const flight = flightOf(key);
+    if (flight) follow(flight);
+  }, [key, follow]);
+
+  const send = (list: DocNote[] = notes) => {
     if (!list.length || sending.current) return;
-    sending.current = true;
-    inFlight.add(key);
-    setBusy(true);
-    setError('');
-    const sent = new Set(list.map((n) => n.id));
-    const keep = (all: DocNote[]) => all.filter((n) => !sent.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
-    try {
-      await sendMessage(threadId, docNotesMessage(docTitle, list, message), sessionId, undefined, undefined, {
+    const extra = message;
+    const ids = new Set(list.map((n) => n.id));
+    const flight = startFlight(key, ids, async () => {
+      await sendMessage(threadId, docNotesMessage(docTitle, list, extra), sessionId, undefined, undefined, {
         toAgent: true,
         // Feedback on passages, not the answer to a question the lead may have open.
         notAnAnswer: true,
       });
-      // Only what was sent goes: a note added meanwhile stays, here and in what is kept.
-      const left = keep(kept.get(key)?.notes ?? []);
+      // Only what was sent goes, also from what is kept when the doc was left meanwhile.
+      const left = (kept.get(key)?.notes ?? []).filter((n) => !ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
       if (left.length) kept.set(key, { notes: left, message: '' });
       else kept.delete(key);
-      if (!mounted.current) return;
-      setNotes(keep);
+    });
+    follow(flight, () => {
       setMessage('');
-      setSelected(null);
       close();
       onAsked();
-    } catch (err) {
-      if (mounted.current) setError((err as Error).message || 'Could not send. Try again.');
-    } finally {
-      inFlight.delete(key);
-      sending.current = false;
-      if (mounted.current) setBusy(false);
-    }
+    });
   };
 
   const reveal = (n: DocNote) => {
@@ -264,8 +273,9 @@ export function DocNotes({
   };
   const open = (id: string) => {
     const n = notes.find((x) => x.id === id);
-    if (!n?.range) return;
     setSelected(id);
+    // Notes being sent are not edited: the message already holds them.
+    if (!n?.range || sending.current) return;
     setPicked({ passage: n.passage, range: n.range, editing: id });
     setNote(n.text);
   };
@@ -281,7 +291,7 @@ export function DocNotes({
   const latest = useRef({ notes, picked, selected, send, step, remove });
   latest.current = { notes, picked, selected, send, step, remove };
   const has = () => latest.current.notes.length > 0;
-  useShortcut('mod+shift+enter', () => void latest.current.send(), { when: has, allowInInput: true, description: 'Send the notes to the chat' });
+  useShortcut('mod+shift+enter', () => latest.current.send(), { when: has, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut(']', () => latest.current.step(1), { when: has, description: 'Next note' });
   useShortcut('[', () => latest.current.step(-1), { when: has, description: 'Previous note' });
   useShortcut('backspace', () => latest.current.selected && latest.current.remove(latest.current.selected), {
@@ -356,7 +366,7 @@ export function DocNotes({
                 label: 'send all',
                 run: () => {
                   const list = note.trim() ? add(note) : notes;
-                  void send(list);
+                  send(list);
                 },
               }}
               trailing={
@@ -392,7 +402,7 @@ export function DocNotes({
           onOpen={open}
           message={message}
           onMessage={setMessage}
-          onSend={() => void send()}
+          onSend={() => send()}
           busy={busy}
           error={picked ? undefined : error}
         />

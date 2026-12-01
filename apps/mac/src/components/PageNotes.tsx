@@ -11,6 +11,7 @@ import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 import { Toggle } from '@ui-sdk/react/toggle';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { Keys, NoteBar, NotesTray } from './NoteBar';
+import { flightOf, startFlight, takeError, type Flight } from './notesFlight';
 import { sendMessage, type PageNoteEvent } from '../store';
 
 type Pick = Extract<PageNoteEvent, { type: 'pick' }>;
@@ -219,37 +220,71 @@ export function usePageNotes({
     [setNotes, setDraft],
   );
 
-  const send = useCallback(async () => {
+  // Still on screen: a send that finishes after the doc page was left only updates what is kept.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  /** Follows a send to its end: the sent notes leave the tray, or the error shows. */
+  const follow = useCallback(
+    (flight: Flight, onDone?: () => void) => {
+      sending.current = true;
+      setBusy(true);
+      setError('');
+      void flight.done.then((ok) => {
+        if (!mounted.current) return;
+        if (ok) {
+          for (const id of flight.ids) crops.current.delete(id);
+          setNotes((list) => list.filter((n) => !flight.ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
+          setSelected(null);
+          onDone?.();
+        } else setError(takeError(key));
+        sending.current = false;
+        setBusy(false);
+      });
+    },
+    [key, setNotes],
+  );
+
+  // Opened again while its notes were being sent: the same send, not a second one.
+  useEffect(() => {
+    const flight = flightOf(key);
+    if (flight) follow(flight);
+  }, [key, follow]);
+
+  const send = useCallback(() => {
     if (sending.current) return;
     // What is being written goes along.
     if (draftRef.current) commit(draftRef.current);
     const batch = notesRef.current;
     if (!batch.length) return;
-    sending.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const el = view.current;
-      const page = { title: el?.getTitle() ?? '', url: el?.getURL() ?? '' };
+    const el = view.current;
+    const page = { title: el?.getTitle() ?? '', url: el?.getURL() ?? '' };
+    const extra = message;
+    const ids = new Set(batch.map((n) => n.id));
+    const flight = startFlight(key, ids, async () => {
       // Crops still being taken are waited for.
       const ready = await Promise.all(batch.map(async (n) => ({ ...n, crop: n.crop ?? (await crops.current.get(n.id)?.catch(() => null)) ?? null })));
       const files = ready.slice(0, MAX_CROPS).map(cropFile).filter((f): f is File => !!f);
-      await sendMessage(threadId, notesMessage(ready, page, message), sessionId, undefined, files, { toAgent: true, notAnAnswer: true });
-      // Only what was sent goes: a note added meanwhile stays.
-      const sent = new Set(batch.map((n) => n.id));
-      for (const id of sent) crops.current.delete(id);
-      setNotes((list) => list.filter((n) => !sent.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
+      await sendMessage(threadId, notesMessage(ready, page, extra), sessionId, undefined, files, { toAgent: true, notAnAnswer: true });
+      // Only what was sent goes, also from what is kept when this page was left meanwhile.
+      const kept = keptNotes.get(key);
+      if (kept) {
+        const left = kept.notes.filter((n) => !ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
+        if (left.length) keptNotes.set(key, { notes: left, message: '' });
+        else keptNotes.delete(key);
+      }
+    });
+    follow(flight, () => {
       setMessage('');
-      setSelected(null);
       setCommenting(false);
       onSent?.();
-    } catch (err) {
-      setError((err as Error).message || 'Could not send. Try again.');
-    } finally {
-      sending.current = false;
-      setBusy(false);
-    }
-  }, [commit, view, threadId, sessionId, message, onSent, setNotes]);
+    });
+  }, [commit, view, threadId, sessionId, message, onSent, key, follow]);
 
   /** Throws the note being written away, with its crop. */
   const discard = useCallback(() => {
@@ -298,15 +333,17 @@ export function usePageNotes({
           const spot = cropSpot(ev);
           crops.current.set(
             ev.id,
-            Promise.resolve(call('capture', spot)).then(
+            // Only from the same page (the main process checks the document).
+            Promise.resolve(call('capture', { ...spot, doc: ev.doc })).then(
               (c) => (typeof c === 'string' ? c : null),
               () => null,
             ),
           );
-          setDraft({ id: ev.id, n: notesRef.current.length + 1, pick: ev, text: '', editing: false, url: view.current?.getURL() ?? '' });
+          setDraft({ id: ev.id, n: notesRef.current.length + 1, pick: ev, text: '', editing: false, url: ev.url });
         } else if (ev.type === 'open') {
           const note = notesRef.current.find((n) => n.id === ev.id);
-          if (note && cur.active) {
+          // Notes being sent are not edited: the message already holds them.
+          if (note && cur.active && !sending.current) {
             cur.commit(draftRef.current);
             setSelected(note.id);
             setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true, url: note.url });
@@ -315,7 +352,7 @@ export function usePageNotes({
           if (draftRef.current) discard();
           else setCommenting(false);
         } else if (ev.type === 'toggle') setCommenting((v) => !v);
-        else if (ev.type === 'send') void cur.send();
+        else if (ev.type === 'send') cur.send();
         else if (ev.type === 'step') cur.step(ev.dir);
         else if (ev.type === 'delete' && cur.selected) cur.remove(cur.selected);
       }
@@ -328,7 +365,7 @@ export function usePageNotes({
   const toggle = () => setCommenting((v) => !v);
   useShortcut('c', toggle, { when: on, description: 'Comment on the page' });
   useShortcut('mod+shift+c', toggle, { when: on, description: 'Comment on the page' });
-  useShortcut('mod+shift+enter', () => void latest.current.send(), { when: () => on() && notesRef.current.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
+  useShortcut('mod+shift+enter', () => latest.current.send(), { when: () => on() && notesRef.current.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut('escape', () => setCommenting(false), { when: () => on() && commenting && !draftRef.current, description: 'Stop commenting' });
   useShortcut(']', () => latest.current.step(1), { when: () => on() && commenting, description: 'Next note' });
   useShortcut('[', () => latest.current.step(-1), { when: () => on() && commenting, description: 'Previous note' });
@@ -365,6 +402,7 @@ export function usePageNotes({
 
   const openNote = (note: PageNote) => {
     setSelected(note.id);
+    if (sending.current) return;
     setDraft({ id: note.id, n: note.n, pick: note.pick, text: note.text, editing: true, url: note.url });
   };
 
@@ -405,7 +443,7 @@ export function usePageNotes({
                 run: () => {
                   // Saves what is written and sends every note (send() takes the draft along).
                   if (!draftRef.current?.text.trim()) return;
-                  void latest.current.send();
+                  latest.current.send();
                 },
               }}
               trailing={
@@ -444,7 +482,7 @@ export function usePageNotes({
           }}
           message={message}
           onMessage={setMessage}
-          onSend={() => void send()}
+          onSend={send}
           busy={busy}
           error={error}
         />
