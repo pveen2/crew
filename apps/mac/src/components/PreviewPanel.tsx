@@ -463,6 +463,14 @@ function SelectToAsk({
   children: ReactNode;
 }) {
   const area = useRef<HTMLDivElement>(null);
+  // Still on screen: a send that finishes after leaving the doc does not bring the chat back.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // The selection's range is the popover's anchor: the UI SDK reads it on every check, so the
   // bar follows the text when the layout moves (the chat sliding out, a resize, scrolling).
   const [picked, setPicked] = useState<{ text: string; range: Range } | null>(null);
@@ -522,13 +530,14 @@ function SelectToAsk({
         // Feedback on a passage, not the answer to a question the lead may have open.
         notAnAnswer: true,
       });
+      if (!mounted.current) return;
       close();
       window.getSelection()?.removeAllRanges();
       onAsked();
     } catch (err) {
       setError((err as Error).message || 'Could not send. Try again.');
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 

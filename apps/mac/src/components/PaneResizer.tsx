@@ -1,4 +1,4 @@
-import type { PointerEvent } from 'react';
+import { useEffect, useRef, type PointerEvent } from 'react';
 
 /**
  * A drag handle between two panes, like T3 Code's (col-resize cursor, a 1px
@@ -23,6 +23,10 @@ export function PaneResizer({
   onResize: (width: number) => void;
   onReset: () => void;
 }) {
+  // A drag in progress when the handle goes away (the pane it sizes was closed) still ends.
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const handle = e.currentTarget;
@@ -49,7 +53,9 @@ export function PaneResizer({
       handle.removeEventListener('pointercancel', up);
       document.body.classList.remove('is-resizing');
       handle.classList.remove('is-active');
+      endDrag.current = null;
     };
+    endDrag.current = up;
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
     handle.addEventListener('pointercancel', up);
