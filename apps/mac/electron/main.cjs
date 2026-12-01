@@ -15,7 +15,7 @@ const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
-const { ensureAccess, accessToken, forgetAccess, loginEmail, signOut } = require('./access.cjs');
+const { ensureAccess, accessToken, forgetAccess, loginEmail, resetAccess, signOut } = require('./access.cjs');
 const { createServer } = require('node:http');
 
 const CREW_HOME = process.env.CREW_HOME || join(homedir(), '.crew');
@@ -239,6 +239,8 @@ ipcMain.handle('crew:login-relay', async (event, port, loginId) => {
     const text = `http://127.0.0.1:${port}${req.url}`;
     let ok = false;
     try {
+      // Crew switched conductors since this relay was made: send nothing to the old one.
+      if (conductorInfo()?.url !== info.url) throw new Error('switched');
       const token = accessToken();
       const r = await fetch(`${info.url}/api/logins/${encodeURIComponent(loginId)}/input`, {
         method: 'POST',
@@ -330,8 +332,12 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   }
   // Reconnect from scratch against the new conductor, in a new window: the
   // preload's local-conductor abilities (Start conductor) are fixed per window.
-  // Sign-in relays were for the old conductor.
-  for (const relay of relays.values()) relay.close();
+  // Sign-ins and relays were for the old conductor; a relay's open connections go too.
+  resetAccess();
+  for (const relay of relays.values()) {
+    relay.close();
+    relay.closeAllConnections();
+  }
   const old = BrowserWindow.fromWebContents(event.sender);
   const bounds = old?.getBounds();
   let route;

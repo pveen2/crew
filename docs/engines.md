@@ -61,8 +61,10 @@ See what an agent becomes on an engine: `pnpm crew translate <agent> <engine>`.
   `--permission-mode dontAsk`, a limited `--tools` set, `--strict-mcp-config`.
 - **Codex**: `codex app-server` (JSON-RPC on stdio: `thread/start` or
   `thread/resume`, then `turn/start`) with `approval_policy=never` and a
-  permission profile (read-only or workspace-write, plus Crew's deny list);
-  a Codex too old for profiles runs with `sandbox_mode` and no deny list. The app server is marked
+  permission profile Crew writes: read-only (draft agents may write only in
+  `drafts/`) plus Crew's deny list. A Codex too old for profiles cannot be
+  picked as a thread's lead model; agents set to it in `agent.ts` run with
+  `sandbox_mode` and no deny list. The app server is marked
   experimental in the CLI, so a Codex update can break this adapter.
 - **Grok**: `grok --prompt-file <f> --output-format streaming-json` with
   `-s`/`-r`, `--permission-mode dontAsk` and a limited `--tools` set.

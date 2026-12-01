@@ -26,7 +26,8 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
 
 - Claude Code and Grok run with `dontAsk`, no shell, and only the tools an agent
   needs; draft roles may write only in `drafts/`.
-- Codex runs in its read-only or workspace-write sandbox.
+- Codex runs with a permission profile Crew writes: read-only, draft agents
+  may write only in `drafts/`, plus the deny list (see below for older Codex).
 - Antigravity runs with per-run settings (`--settings`, never saved): anything
   not allowed is soft-denied in headless mode, and the allow rules are reading
   the session folder, `mcp(crew/*)`, the connection's allow-listed tools and,
