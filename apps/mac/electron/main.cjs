@@ -7,7 +7,7 @@
 // - Installed from the DMG (app.isPackaged): updates come from GitHub Releases
 //   through electron-updater, see releaseUpdates below.
 
-const { app, BrowserWindow, dialog, ipcMain, net, session, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, Notification, session, shell, nativeTheme } = require('electron');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
@@ -331,6 +331,40 @@ function needsOwnBrowser(url) {
     return false;
   }
 }
+
+// Notifications from the app: what waits on the owner, a DM, an agent that finished. Kept until
+// clicked or replaced (macOS drops a Notification that is garbage collected before it is clicked).
+const notifications = new Map();
+/** The call comes from the app's own top frame (not a preview iframe or the browser tab). */
+function fromAppFrame(event) {
+  const frame = event.senderFrame;
+  return Boolean(frame && !frame.parent && isAppUrl(frame.url));
+}
+ipcMain.handle('crew:notify', (event, n) => {
+  if (!fromAppFrame(event)) return;
+  if (!Notification.isSupported() || !n || typeof n.title !== 'string') return;
+  const tag = String(n.tag ?? '');
+  notifications.get(tag)?.close();
+  const note = new Notification({ title: n.title.slice(0, 200), body: String(n.body ?? '').slice(0, 400), silent: false });
+  const sender = event.sender;
+  note.on('click', () => {
+    notifications.delete(tag);
+    const win = BrowserWindow.fromWebContents(sender);
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    sender.send('crew:notification-click', tag);
+  });
+  note.on('close', () => notifications.get(tag) === note && notifications.delete(tag));
+  notifications.set(tag, note);
+  note.show();
+});
+ipcMain.handle('crew:badge', (event, count) => {
+  if (!fromAppFrame(event)) return;
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  app.setBadgeCount(n);
+});
 
 ipcMain.handle('crew:open-external', (event, url) => {
   const frame = event.senderFrame;

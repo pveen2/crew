@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from '@ui-sdk/react/tooltip';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
+import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle, toast } from '@ui-sdk/react/toast';
 import { cx } from './cx';
 
 /**
@@ -121,3 +122,28 @@ export function Modal({
     </Dialog>
   );
 }
+
+/**
+ * Short notes at the bottom of the window, like "Thread closed · Undo" or an action that failed
+ * (UI SDK Toast). Place <Toasts /> once; show one from anywhere with `toast(...)`,
+ * `toast.error(...)`, or `toast({ title, action: { label: 'Undo', onAction } })`.
+ */
+export function Toasts() {
+  return (
+    <ToastRegion side="bottom" align="center" maxVisible={3} className="cr-toasts" aria-label="Notes">
+      {() => (
+        <Toast className="cr-toast">
+          <div className="cr-toast__text">
+            <ToastTitle className="cr-toast__title" />
+            <ToastDescription className="cr-toast__description" />
+          </div>
+          <ToastAction className="cr-toast__action cr-focusable" />
+          <ToastClose className="cr-toast__close cr-focusable" aria-label="Dismiss">
+            ×
+          </ToastClose>
+        </Toast>
+      )}
+    </ToastRegion>
+  );
+}
+export { toast };

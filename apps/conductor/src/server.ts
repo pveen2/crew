@@ -223,6 +223,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       const [, a, id, action] = parts;
 
       if (req.method === 'GET' && a === 'state') return send(res, 200, { ...(await runtime.stateFor(email)), sharing: accessEnabled && Boolean(PUBLIC_ORIGIN), me: email, people: accessEnabled ? runtime.people() : [] });
+      // Search in what was said (⌘K): GET /api/search?q=<words>
+      if (req.method === 'GET' && a === 'search') return send(res, 200, { hits: runtime.search(url.searchParams.get('q') ?? '', email) });
       if (req.method === 'GET' && (a === 'agents' || a === 'roles')) return send(res, 200, await runtime.roles());
       if (req.method === 'GET' && a === 'spend') {
         const days = Math.min(366, Math.max(1, Math.round(Number(url.searchParams.get('days') ?? 30)) || 30));

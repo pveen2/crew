@@ -1,30 +1,11 @@
 import { useEffect, useMemo } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, ensureThreads, forMe, isMine, navigate, personName, startConductor, togglePreview, useApp } from '../store';
+import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, useApp, waitingByThread, waitingLine } from '../store';
 import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
-
-/** What one waiting item asks of the owner, in a line. */
-function waitingLine(item: InboxItem, roles: Record<string, string>, by: string): string {
-  const who = roles[item.role] ?? item.role;
-  switch (item.kind) {
-    case 'approval':
-      return who ? `${who}: ${item.title}` : item.title;
-    case 'pull_request':
-      return `Pull request to review: ${item.title}`;
-    case 'mention':
-      return by ? `${by} tagged you` : 'You were tagged';
-    case 'interrupted':
-      return who ? `${who} was interrupted` : 'Interrupted';
-    case 'error':
-      return who ? `${who} failed` : 'Failed';
-    default:
-      return who ? `${who} asks: ${item.title}` : item.title;
-  }
-}
 
 /**
  * The whole app in one list: what waits on you first, then the other threads, then people.
@@ -42,6 +23,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const doneCount = Object.keys(done).length;
   const inbox = useApp((s) => s.inbox);
   const inboxRead = useApp((s) => s.inboxRead);
+  const closing = useApp((s) => s.closing);
   const activity = useApp((s) => s.activity);
   const connection = useApp((s) => s.connection);
   const starting = useApp((s) => s.conductorStarting);
@@ -52,26 +34,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const now = useNow(1000);
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
 
-  /**
-   * What waits on me, newest first, by thread. A closed thread still counts. On a team server a
-   * thread we know nothing about yet waits until it is loaded (it may be someone else's); a tag is
-   * always for me.
-   */
-  const { waiting, unknown } = useMemo(() => {
-    const byThread = new Map<string, InboxItem[]>();
-    const unknown = new Set<string>();
-    for (const i of Object.values(inbox)) {
-      if (!forMe(i, me)) continue;
-      const t = threads[i.threadId] ?? done[i.threadId] ?? details[i.threadId]?.thread;
-      if (!t) unknown.add(i.threadId);
-      if (t ? !isMine(t, me) : me && i.kind !== 'mention') continue;
-      byThread.set(i.threadId, [...(byThread.get(i.threadId) ?? []), i]);
-    }
-    const waiting = [...byThread.entries()]
-      .map(([threadId, items]) => ({ threadId, items: items.sort((a, b) => b.createdAt - a.createdAt) }))
-      .sort((a, b) => b.items[0]!.createdAt - a.items[0]!.createdAt);
-    return { waiting, unknown: [...unknown] };
-  }, [inbox, threads, done, details, me]);
+  const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
   // A thread we know nothing about (closed, older than the Done list) is loaded once, for its
   // title and whose it is. Once only: the thread cache is small, so asking again whenever it was

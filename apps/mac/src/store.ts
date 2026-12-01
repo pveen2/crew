@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
 import type {
+  SearchHit,
   AgentActivity,
   AttachmentUpload,
   DocResponse,
@@ -106,6 +107,11 @@ declare global {
       /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
       defaultModel?: () => Promise<string>;
       setDefaultModel?: (ref: string) => Promise<void>;
+      /** A macOS notification; clicking it brings the window forward and calls onNotificationClick with `tag`. */
+      notify?: (n: { title: string; body: string; tag: string }) => Promise<void>;
+      onNotificationClick?: (cb: (tag: string) => void) => () => void;
+      /** The number on the Dock icon; 0 clears it. */
+      setBadge?: (count: number) => Promise<void>;
     };
   }
 }
@@ -200,6 +206,8 @@ export interface AppState {
   navOpen: boolean;
   /** Show what threads and agents spent (Settings). On unless switched off; kept on this Mac. */
   showSpend: boolean;
+  /** Notifications and the Dock badge (Settings). On unless switched off; kept on this device. */
+  notify: boolean;
   /**
    * The lead's model for new threads (Settings → Default model), `<engine>/<model>[@effort]`;
    * '' for the team's agent.ts. In ~/.crew/app.json in the Mac app, else kept on this device.
@@ -218,6 +226,8 @@ export interface AppState {
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
   loadErrors: Record<string, string>;
+  /** Threads closed in the app whose close is not sent yet: Undo can still take it back. */
+  closing: Record<string, true>;
 }
 
 function viewFromHash(): View {
@@ -289,6 +299,7 @@ export function personName(email: string, people: Person[] = state.people): stri
 
 const SIDEBAR_KEY = 'crew.sidebar.collapsed';
 const SHOW_SPEND_KEY = 'crew.settings.showSpend';
+const NOTIFY_KEY = 'crew.settings.notify';
 const DEFAULT_MODEL_KEY = 'crew.settings.defaultModel';
 const TOUCH_ICON_KEY = 'crew.settings.touchIcon';
 const PREVIEW_WIDTH_KEY = 'crew.preview.width';
@@ -390,6 +401,7 @@ let state: AppState = {
   sidebarCollapsed: loadFlag(SIDEBAR_KEY),
   navOpen: false,
   showSpend: loadFlag(SHOW_SPEND_KEY, true),
+  notify: loadFlag(NOTIFY_KEY, true),
   defaultModel: '',
   theme: loadTheme(),
   touchIcon: loadTouchIcon(),
@@ -398,6 +410,7 @@ let state: AppState = {
   docs: null,
   inboxRead: loadRead(),
   loadErrors: {},
+  closing: {},
 };
 if (linkedDocHash) linkedDocSince = place();
 
@@ -419,6 +432,12 @@ export function useApp<T>(select: (s: AppState) => T): T {
 }
 
 export const getState = () => state;
+
+/** Runs on every change to the state, outside React; returns an unsubscribe. */
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 // ---------------------------------------------------------------------------
 // Connection
@@ -527,7 +546,8 @@ function onMessage(msg: ServerMessage): void {
       set((s) => {
         const threads = { ...s.threads };
         const done = { ...s.done };
-        if (msg.thread.archived) {
+        // Closed in the app, not on the server yet: it stays with the done ones until Undo or the close.
+        if (msg.thread.archived || s.closing[msg.thread.id]) {
           delete threads[msg.thread.id];
           done[msg.thread.id] = msg.thread;
         } else {
@@ -843,6 +863,15 @@ export function setShowSpend(showSpend: boolean): void {
   set({ showSpend });
   try {
     localStorage.setItem(SHOW_SPEND_KEY, showSpend ? '1' : '0');
+  } catch {
+    /* storage unavailable: the choice lasts for this session */
+  }
+}
+
+export function setNotify(notify: boolean): void {
+  set({ notify });
+  try {
+    localStorage.setItem(NOTIFY_KEY, notify ? '1' : '0');
   } catch {
     /* storage unavailable: the choice lasts for this session */
   }
@@ -1201,6 +1230,48 @@ export function forMe(item: InboxItem, me: string | null = state.me): boolean {
   return item.kind !== 'mention' || !me || item.for === me;
 }
 
+/**
+ * What waits on me, newest first, by thread: the sidebar's "Needs you", the Dock badge and the
+ * notifications. A closed thread still counts. On a team server a thread we know nothing about yet
+ * waits until it is loaded (it may be someone else's); a tag is always for me.
+ */
+export function waitingByThread(
+  s: Pick<AppState, 'inbox' | 'threads' | 'done' | 'details' | 'me'> & { closing?: AppState['closing'] },
+): { waiting: Array<{ threadId: string; items: InboxItem[] }>; unknown: string[] } {
+  const byThread = new Map<string, InboxItem[]>();
+  const unknown = new Set<string>();
+  for (const i of Object.values(s.inbox)) {
+    if (!forMe(i, s.me) || s.closing?.[i.threadId]) continue;
+    const t = s.threads[i.threadId] ?? s.done[i.threadId] ?? s.details[i.threadId]?.thread;
+    if (!t) unknown.add(i.threadId);
+    if (t ? !isMine(t, s.me) : s.me && i.kind !== 'mention') continue;
+    byThread.set(i.threadId, [...(byThread.get(i.threadId) ?? []), i]);
+  }
+  const waiting = [...byThread.entries()]
+    .map(([threadId, items]) => ({ threadId, items: items.sort((a, b) => b.createdAt - a.createdAt) }))
+    .sort((a, b) => b.items[0]!.createdAt - a.items[0]!.createdAt);
+  return { waiting, unknown: [...unknown] };
+}
+
+/** One line for something that waits on me: "Developer: Open a pull request", "Juliette tagged you". */
+export function waitingLine(item: InboxItem, roles: Record<string, string>, by: string): string {
+  const who = roles[item.role] ?? item.role;
+  switch (item.kind) {
+    case 'approval':
+      return who ? `${who}: ${item.title}` : item.title;
+    case 'pull_request':
+      return `Pull request to review: ${item.title}`;
+    case 'mention':
+      return by ? `${by} tagged you` : 'You were tagged';
+    case 'interrupted':
+      return who ? `${who} was interrupted` : 'Interrupted';
+    case 'error':
+      return who ? `${who} failed` : 'Failed';
+    default:
+      return who ? `${who} asks: ${item.title}` : item.title;
+  }
+}
+
 /** Change a queued message before the agent has it. */
 export async function editQueuedMessage(messageId: number, text: string): Promise<void> {
   await api('POST', `/api/messages/${messageId}/edit`, { text });
@@ -1256,9 +1327,89 @@ export async function renameThread(threadId: string, title: string): Promise<voi
   await api('POST', `/api/threads/${threadId}/title`, { title });
 }
 
+/** Messages that contain `q`, in threads and in my DMs (⌘K). Empty on a conductor without search. */
+export async function searchMessages(q: string): Promise<SearchHit[]> {
+  try {
+    return (await api<{ hits: SearchHit[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`)).hits ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function archiveThread(threadId: string): Promise<void> {
   await api('POST', `/api/threads/${threadId}/archive`);
   if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'new' });
+}
+
+/** How long Undo is offered after closing a thread, before the close goes to the server. */
+export const CLOSE_UNDO_MS = 6000;
+/** The close goes anyway after this, should nothing send it sooner (the toast pauses while hovered). */
+const CLOSE_FALLBACK_MS = 60_000;
+const closeTimers = new Map<string, number>();
+
+/**
+ * Close a thread, with a moment to take it back: it leaves the list at once, and the close (which
+ * stops its agents and clears what waits) is sent when the moment is over. `undo` brings it back.
+ */
+export function closeThread(threadId: string, onError?: (err: Error) => void): { undo: () => void; commit: () => Promise<void> } {
+  const thread = state.threads[threadId];
+  set((s) => {
+    const threads = { ...s.threads };
+    const done = { ...s.done };
+    if (thread) {
+      delete threads[threadId];
+      done[threadId] = { ...thread, archived: true };
+    }
+    return { threads, done, closing: { ...s.closing, [threadId]: true } };
+  });
+  if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'new' });
+
+  const settle = () => {
+    window.clearTimeout(closeTimers.get(threadId));
+    closeTimers.delete(threadId);
+    set((s) => {
+      const closing = { ...s.closing };
+      delete closing[threadId];
+      return { closing };
+    });
+  };
+  const commit = async () => {
+    if (!closeTimers.has(threadId)) return;
+    settle();
+    try {
+      await api('POST', `/api/threads/${threadId}/archive`);
+    } catch (err) {
+      // Not closed after all: back in the list.
+      if (thread) set((s) => ({ threads: { ...s.threads, [threadId]: thread }, done: omit(s.done, threadId) }));
+      throw err;
+    }
+  };
+  const undo = () => {
+    if (!closeTimers.has(threadId)) return;
+    settle();
+    const now = state.done[threadId] ?? thread;
+    if (now) set((s) => ({ threads: { ...s.threads, [threadId]: { ...now, archived: false } }, done: omit(s.done, threadId) }));
+  };
+  closeTimers.set(threadId, window.setTimeout(() => void commit().catch((err: Error) => onError?.(err)), CLOSE_FALLBACK_MS));
+  return { undo, commit };
+}
+
+/** Closes still waiting for their moment are sent when the window goes (keepalive outlives the page). */
+window.addEventListener('pagehide', () => {
+  if (!conn || !closeTimers.size) return;
+  for (const threadId of closeTimers.keys()) {
+    void fetch(`${conn.url}/api/threads/${threadId}/archive`, {
+      method: 'POST',
+      keepalive: true,
+      headers: { ...(conn.token && { authorization: `Bearer ${conn.token}` }), 'content-type': 'application/json' },
+    }).catch(() => undefined);
+  }
+});
+
+function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 export async function resolveInbox(id: string): Promise<void> {

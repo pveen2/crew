@@ -216,6 +216,22 @@ const server = createServer(async (req, res) => {
   const post = req.method === 'POST';
 
   if (a === 'state') return send(res, 200, state());
+  // Search in what was said (⌘K): the newest matching message per thread or DM, as GET /api/search does.
+  if (a === 'search') {
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const hits = [];
+    if (q.length >= 2) {
+      for (const d of threads.values()) {
+        const m = [...d.events].reverse().find((e) => e.type === 'message' && e.text.toLowerCase().includes(q));
+        if (m) hits.push({ kind: 'thread', id: d.thread.id, by: m.role === 'user' ? 'you' : (d.sessions.find((x) => x.id === m.sessionId)?.role ?? 'gm'), snippet: m.text.replace(/[*_`]+/g, '').replace(/:?-{3,}:?|\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140), ts: m.ts });
+      }
+      for (const [dmId, list] of dmMessages) {
+        const m = [...list].reverse().find((x) => x.text.toLowerCase().includes(q));
+        if (m) hits.push({ kind: 'dm', id: dmId, by: m.by, snippet: m.text.slice(0, 140), ts: m.ts });
+      }
+    }
+    return send(res, 200, { hits: hits.sort((x, y) => y.ts - x.ts).slice(0, 20) });
+  }
   if (a === 'threads' && !id && post) {
     const b = await body(req);
     const n = threads.size + 1;

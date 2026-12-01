@@ -291,6 +291,18 @@ export interface AgentActivity {
 // ---------------------------------------------------------------------------
 // HTTP API
 
+/** A message that matches a search (GET /api/search?q=): the newest match per thread or DM. */
+export interface SearchHit {
+  kind: 'thread' | 'dm';
+  /** The thread's or the DM's id. */
+  id: string;
+  /** Who wrote it: a role ("gm") in a thread, an email in a DM, or "you" for the owner's own words in a thread. */
+  by: string;
+  /** The words around the match, on one line. */
+  snippet: string;
+  ts: number;
+}
+
 export interface StateResponse {
   /** The team this conductor runs (crew.config.ts). */
   team: { name: string; suggestions: string[] };

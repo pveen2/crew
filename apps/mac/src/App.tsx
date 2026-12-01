@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
-import { Banner, Button, IconButton } from '@crew/ui';
+import { Banner, Button, IconButton, Toasts } from '@crew/ui';
 import { isPhone, navigate, openExternal, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
@@ -24,6 +24,9 @@ export function App() {
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
+  // Search closes when the page changes under it (back/forward, a link, a notification).
+  const viewKey = JSON.stringify(view);
+  useEffect(() => setSearching(false), [viewKey]);
   useNavSwipe();
 
   // The web app: a web link would replace the app in its own window (on an iPhone
@@ -82,6 +85,7 @@ export function App() {
       </header>
       <ServerLoginDialog />
       <CommandPalette open={searching} onClose={() => setSearching(false)} />
+      <Toasts />
       <div className="app-body">
       <Sidebar
         onSearch={() => {

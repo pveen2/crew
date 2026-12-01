@@ -957,6 +957,40 @@ export class Store {
   eventsOfThread(threadId: string): CrewEvent[] {
     return this.all('SELECT * FROM events WHERE thread_id = ? ORDER BY id', threadId).map(toEvent);
   }
+  /**
+   * Messages (in threads, and in DMs) containing `q`, newest first: at most one per thread or DM,
+   * and `limit` in all. LIKE is case-insensitive for ASCII; the caller checks access.
+   */
+  searchMessages(q: string, limit = 20): Array<{ kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number }> {
+    const pattern = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const hits = new Map<string, { kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number }>();
+    // Newest first, enough rows to fill `limit` threads even when one thread matches a lot.
+    const events = this.all(
+      "SELECT e.thread_id, e.session_id, e.body, e.ts FROM events e WHERE e.type = 'message' AND e.body LIKE ? ESCAPE '\\' ORDER BY e.id DESC LIMIT 500",
+      pattern,
+    );
+    const needle = q.toLowerCase();
+    for (const r of events) {
+      const id = r.thread_id as string;
+      if (hits.has(`thread:${id}`)) continue;
+      const body = JSON.parse(r.body as string) as { role?: string; text?: string };
+      // The JSON can match on a key or an escape; the words themselves must.
+      if (typeof body.text !== 'string' || !body.text.toLowerCase().includes(needle)) continue;
+      const by = body.role === 'user' ? 'you' : (this.session(r.session_id as string)?.role ?? '');
+      hits.set(`thread:${id}`, { kind: 'thread', id, by, text: body.text, ts: r.ts as number });
+    }
+    const dms = this.all(
+      "SELECT dm_id, by_email, text, ts FROM dm_messages WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 500",
+      pattern,
+    );
+    for (const r of dms) {
+      const id = r.dm_id as string;
+      if (hits.has(`dm:${id}`)) continue;
+      hits.set(`dm:${id}`, { kind: 'dm', id, by: r.by_email as string, text: r.text as string, ts: r.ts as number });
+    }
+    return [...hits.values()].sort((a, b) => b.ts - a.ts).slice(0, limit);
+  }
+
   lastEventOfSession(sessionId: string, types: string[]): CrewEvent | undefined {
     const r = this.get(
       `SELECT * FROM events WHERE session_id = ? AND type IN (${types.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`,

@@ -8,6 +8,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import type {
+  SearchHit,
   AgentActivity,
   Attachment,
   AttachmentUpload,
@@ -565,6 +566,21 @@ export class Runtime {
     if (kind === 'session') return this.store.session(id)?.threadId;
     if (kind === 'inbox') return this.store.inboxItem(id)?.threadId;
     return this.doc(id)?.threadId;
+  }
+
+  /**
+   * Messages containing `q` that this person may see, newest first, one per thread or DM, with
+   * the words around the match. Threads are the team's; a DM only for its people.
+   */
+  search(q: string, email: string | null): SearchHit[] {
+    const query = q.trim().slice(0, 200);
+    if (query.length < 2) return [];
+    const me = email?.toLowerCase() ?? null;
+    return this.store
+      .searchMessages(query, 60)
+      .filter((h) => (h.kind === 'dm' ? Boolean(me && this.store.dmPeople(h.id).includes(me)) : this.canSee(h.id, email) && Boolean(this.store.thread(h.id))))
+      .slice(0, 20)
+      .map((h) => ({ kind: h.kind, id: h.id, by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts }));
   }
 
   /** The state for one person: their own DMs, and nothing from old DM threads. */
@@ -2143,4 +2159,22 @@ function mentionsSpecialist(text: string): boolean {
     return false;
   }
   return [...text.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|[\s.,;:!?)])/g)].some((m) => names.includes(m[1]!));
+}
+
+/** About 140 characters of `text` around the first `query`, on one line, with … where it was cut. */
+export function matchSnippet(text: string, query: string, width = 140): string {
+  // Markdown marks go, but a # inside a line stays ("PR #142").
+  const flat = text
+    .replace(/[*_`]+/g, '')
+    .replace(/^[ \t]*(#{1,6}|>+)[ \t]*/gm, '')
+    // Tables: the bars and the |---|---| line under the header.
+    .replace(/:?-{3,}:?/g, ' ')
+    .replace(/\|/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const at = flat.toLowerCase().indexOf(query.toLowerCase());
+  if (flat.length <= width) return flat;
+  const start = Math.max(0, Math.min(at - Math.floor((width - query.length) / 3), flat.length - width));
+  const cut = flat.slice(start, start + width);
+  return `${start > 0 ? '…' : ''}${cut}${start + width < flat.length ? '…' : ''}`;
 }

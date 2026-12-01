@@ -310,7 +310,10 @@ export function Elapsed({ since }: { since: number }) {
 export function oneLine(s: string, max = 140): string {
   const t = s
     .replace(/[*_`]+/g, '')
-    .replace(/[#>|]+/g, ' ')
+    // Markdown headings and quotes at the start of a line, and table bars. A # elsewhere
+    // stays: "PR #142", "C#", a colour.
+    .replace(/^[ \t]*(#{1,6}|>+)[ \t]*/gm, '')
+    .replace(/\|+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return t.length > max ? t.slice(0, max - 1) + '…' : t;

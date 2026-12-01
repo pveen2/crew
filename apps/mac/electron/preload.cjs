@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('crewHost', {
   defaultModel: () => ipcRenderer.invoke('crew:default-model'),
   setDefaultModel: (ref) => ipcRenderer.invoke('crew:default-model-set', ref),
   loginRelay: (port, loginId) => ipcRenderer.invoke('crew:login-relay', port, loginId),
+  notify: (n) => ipcRenderer.invoke('crew:notify', n),
+  setBadge: (count) => ipcRenderer.invoke('crew:badge', count),
+  /** A notification was clicked; returns an unsubscribe. */
+  onNotificationClick: (cb) => {
+    const listener = (_e, tag) => cb(tag);
+    ipcRenderer.on('crew:notification-click', listener);
+    return () => ipcRenderer.removeListener('crew:notification-click', listener);
+  },
   /** Web links clicked anywhere in the app; returns an unsubscribe. */
   onOpenUrl: (cb) => {
     const listener = (_e, url) => cb(url);

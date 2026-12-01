@@ -2,11 +2,53 @@ import { useEffect, useState } from 'react';
 import type { ConnectionStatus } from '@crew/protocol';
 import { BlockStack, Button, Card, ChipSelect, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
-import { personName, setDefaultModel, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
+import { askNotificationPermission, notificationPermission } from '../notify';
+import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
 import { PersonFace, useUpdateWaiting } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
 import { TEAM_MODEL, useLeadModelChoice } from './Screens';
+
+/**
+ * Notifications and the badge. In the Mac app macOS asks once, on the first one. On the web the
+ * browser has to allow them, which it only asks from a click.
+ */
+function NotificationsCard() {
+  const notify = useApp((s) => s.notify);
+  const [permission, setPermission] = useState(notificationPermission);
+  const ask = async () => {
+    await askNotificationPermission();
+    setPermission(notificationPermission());
+  };
+  const toggle = (on: boolean) => {
+    setNotify(on);
+    if (on && permission === 'default') void ask();
+  };
+  const where = window.crewHost ? 'the Dock icon' : 'the tab';
+  let help = `When Crew is not in front: an approval, a question, a tag, a message, or a thread of yours that finished. The number on ${where} counts what waits on you.`;
+  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings; the count on the tab still works.';
+  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications. The count on the tab still works.';
+  return (
+    <Card>
+      <InlineStack gap="400" className="settings-row">
+        <BlockStack className="settings-row__text">
+          <Text id="setting-notify" variant="bodyLg" weight="medium">
+            Notifications
+          </Text>
+          <Text id="setting-notify-help" variant="bodySm" tone="secondary">
+            {help}
+          </Text>
+        </BlockStack>
+        {notify && permission === 'default' ? (
+          <Button size="slim" onClick={() => void ask()}>
+            Allow
+          </Button>
+        ) : null}
+        <Switch checked={notify} onChange={toggle} labelledBy="setting-notify" describedBy="setting-notify-help" />
+      </InlineStack>
+    </Card>
+  );
+}
 
 /** App preferences. Kept on this Mac. */
 export function SettingsView() {
@@ -54,6 +96,8 @@ export function SettingsView() {
               />
             </InlineStack>
           </Card>
+
+          <NotificationsCard />
 
           <DefaultModelCard />
 

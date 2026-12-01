@@ -5,6 +5,7 @@ import { App } from './App';
 import { SharePage } from './components/SharePage';
 import { connect, getState } from './store';
 import { applyTouchIcon } from './touchIcon';
+import { startNotifications } from './notify';
 import './app.css';
 
 // A share link (/s/<token>) is a read-only page for anyone: no conductor connection.
@@ -21,6 +22,7 @@ if (shareToken) {
 
 function start(): void {
   void connect();
+  startNotifications();
 
   // The web app on a phone: size the app to what is visible, so the on-screen
   // keyboard pushes the composer up instead of covering it.

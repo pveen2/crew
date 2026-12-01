@@ -45,5 +45,11 @@ export function refLabel(ref: string): string {
 /** "Opus 5.5 · high" for a known model, else "opus · high". `reasoning`: '' or null leaves effort out. */
 export function modelLabel(engine: Engine, model: string, reasoning?: string | null): string {
   const ref = `${engine}/${model}${reasoning ? `@${reasoning}` : ''}`;
-  return LEAD_MODELS.find((m) => m.ref === ref)?.label ?? [model, reasoning].filter(Boolean).join(' · ');
+  const exact = LEAD_MODELS.find((m) => m.ref === ref);
+  if (exact) return exact.label;
+  // A known model at another (or no) effort: its name, then the effort if there is one.
+  const base = `${engine}/${model}`;
+  const known = LEAD_MODELS.find((m) => m.ref === base || m.ref.startsWith(`${base}@`));
+  const name = known ? known.label.split(' · ')[0]! : model;
+  return [name, reasoning].filter(Boolean).join(' · ');
 }

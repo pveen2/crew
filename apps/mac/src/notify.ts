@@ -1,0 +1,176 @@
+// Notifications and the badge: what waits on you reaches you when Crew is not in front.
+//
+// A notification for: an approval, a question, a tag, a failed agent (the sidebar's "Needs you"),
+// a DM from someone, and a thread of yours whose lead finished. Only while the window is not in
+// front: with Crew in front, the sidebar already shows it. The badge (Dock, or the tab title and
+// the home-screen icon on the web) counts the "Needs you" threads plus unread DMs.
+
+import type { InboxItem, Thread } from '@crew/protocol';
+import { dmName, dmUnread, getState, isMine, navigate, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
+
+/** What a notification opens: `thread:<id>` or `dm:<id>`. */
+type Tag = `thread:${string}` | `dm:${string}`;
+
+/** Kinds worth interrupting someone for. Drafts and pull requests show in the thread. */
+const NOTIFY_KINDS = new Set<InboxItem['kind']>(['approval', 'needs_you', 'mention', 'error']);
+
+/** More than this at once (back online after a while): one notification that sums them up. */
+const AT_ONCE = 3;
+
+let primed = false;
+const seenItems = new Set<string>();
+const dmLast = new Map<string, number>();
+const threadStatus = new Map<string, Thread['status']>();
+let lastBadge = -1;
+let lastTitle = '';
+
+/** Crew is in front: the owner sees the sidebar, no need to interrupt. */
+function inFront(): boolean {
+  return !document.hidden && document.hasFocus();
+}
+
+function labels(s: AppState): Record<string, string> {
+  return Object.fromEntries(s.roles.map((r) => [r.name, r.label]));
+}
+
+function open(tag: string): void {
+  if (tag.startsWith('thread:')) navigate({ name: 'thread', threadId: tag.slice(7) });
+  else if (tag.startsWith('dm:')) navigate({ name: 'dm', dmId: tag.slice(3) });
+}
+
+function show(title: string, body: string, tag: Tag): void {
+  const host = window.crewHost;
+  if (host?.notify) {
+    void host.notify({ title, body, tag }).catch(() => undefined);
+    return;
+  }
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => {
+      window.focus();
+      open(tag);
+      n.close();
+    };
+  } catch {
+    /* some browsers (Android Chrome) only notify from a service worker */
+  }
+}
+
+/** The count on the badge: threads that wait on me, and DMs I have not read. */
+export function badgeCount(s: AppState = getState()): number {
+  const waiting = waitingByThread(s).waiting.length;
+  const dms = Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length;
+  return waiting + dms;
+}
+
+function updateBadge(s: AppState): void {
+  const count = s.notify ? badgeCount(s) : 0;
+  const title = `${count ? `(${count}) ` : ''}${s.teamName || 'Crew'}`;
+  if (title !== lastTitle) document.title = lastTitle = title;
+  if (count === lastBadge) return;
+  lastBadge = count;
+  if (window.crewHost?.setBadge) void window.crewHost.setBadge(count).catch(() => undefined);
+  else if ('setAppBadge' in navigator) {
+    const nav = navigator as Navigator & { setAppBadge: (n?: number) => Promise<void>; clearAppBadge: () => Promise<void> };
+    void (count ? nav.setAppBadge(count) : nav.clearAppBadge()).catch(() => undefined);
+  }
+}
+
+/** Remembers what is there now, so only what comes after it notifies. */
+function remember(s: AppState): void {
+  for (const id of Object.keys(s.inbox)) seenItems.add(id);
+  for (const d of Object.values(s.dms)) if (d.last) dmLast.set(d.id, d.last.ts);
+  for (const t of Object.values(s.threads)) threadStatus.set(t.id, t.status);
+}
+
+/** The parts of the state this reads: the rest (streamed text, presence) changes often and is skipped. */
+let lastSeen: unknown[] = [];
+
+function check(): void {
+  const s = getState();
+  const watched = [s.connection, s.inbox, s.threads, s.done, s.details, s.dms, s.dmSeen, s.inboxRead, s.view, s.notify, s.teamName, s.me];
+  if (watched.length === lastSeen.length && watched.every((v, i) => v === lastSeen[i])) return;
+  lastSeen = watched;
+  updateBadge(s);
+  if (s.connection !== 'online') return;
+  if (!primed) {
+    // The first snapshot: what was already waiting is not news.
+    primed = true;
+    remember(s);
+    return;
+  }
+
+  const notes: Array<{ title: string; body: string; tag: Tag }> = [];
+  const roleLabels = labels(s);
+  const titleOf = (threadId: string) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title ?? 'Crew';
+
+  // Something new waits on me.
+  const waiting = waitingByThread(s).waiting;
+  for (const { threadId, items } of waiting) {
+    for (const item of items) {
+      if (seenItems.has(item.id)) continue;
+      seenItems.add(item.id);
+      if (!NOTIFY_KINDS.has(item.kind) || s.inboxRead[item.id]) continue;
+      notes.push({ title: titleOf(threadId), body: waitingLine(item, roleLabels, item.by ? personName(item.by, s.people) : ''), tag: `thread:${threadId}` });
+    }
+  }
+  // A DM from someone else.
+  for (const d of Object.values(s.dms)) {
+    const last = d.last;
+    if (!last) continue;
+    const before = dmLast.get(d.id) ?? 0;
+    if (last.ts <= before) continue;
+    dmLast.set(d.id, last.ts);
+    if (last.by === s.me || !dmUnread(d, s.dmSeen, s.me)) continue;
+    const name = dmName(d, s.me, s.people);
+    const group = d.people.filter((p) => p !== s.me).length > 1;
+    const text = last.text || 'Sent an image';
+    notes.push({ title: name, body: group ? `${personName(last.by, s.people)}: ${text}` : text, tag: `dm:${d.id}` });
+  }
+
+  // A thread of mine whose lead finished, and has nothing waiting (that notifies above).
+  for (const t of Object.values(s.threads)) {
+    const before = threadStatus.get(t.id);
+    threadStatus.set(t.id, t.status);
+    if (before !== 'running' || t.status !== 'idle' || !isMine(t, s.me)) continue;
+    const lead = roleLabels[t.roles[0] ?? ''] ?? 'The team';
+    notes.push({ title: t.title, body: `${lead} finished`, tag: `thread:${t.id}` });
+  }
+
+  if (!notes.length || !s.notify || inFront()) return;
+  if (notes.length > AT_ONCE) {
+    const first = notes[0]!;
+    show('Crew', `${notes.length} things for you, starting with “${first.title}”`, first.tag);
+    return;
+  }
+  for (const n of notes) show(n.title, n.body, n.tag);
+}
+
+/** Starts watching the store; once, at start-up. */
+export function startNotifications(): void {
+  window.crewHost?.onNotificationClick?.(open);
+  subscribe(check);
+  // Back in front: count again (reading can happen without a store change).
+  window.addEventListener('focus', () => {
+    lastSeen = [];
+    check();
+  });
+  check();
+}
+
+/** On the web: ask the browser once, from a click (Settings). True when allowed. */
+export async function askNotificationPermission(): Promise<boolean> {
+  if (window.crewHost) return true;
+  if (typeof Notification === 'undefined') return false;
+  if (Notification.permission === 'granted') return true;
+  if (Notification.permission === 'denied') return false;
+  return (await Notification.requestPermission()) === 'granted';
+}
+
+/** On the web: what the browser allows. In the Mac app macOS decides, and Crew asks there. */
+export function notificationPermission(): NotificationPermission | 'unsupported' | 'app' {
+  if (window.crewHost) return 'app';
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
