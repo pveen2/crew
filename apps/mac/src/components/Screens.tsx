@@ -212,13 +212,15 @@ export function DoneView() {
               // As in the sidebar: the status, else what it cost, so the faces keep their place on line two.
               subtitle={<ThreadSubtitle text={t.statusText || (showSpend ? usageLabel(t.usage) : '') || 'Closed'} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}
               trailing={
-                // The same pile as the thread's header: who started it first, then the agents, overlapping.
-                <span className="list-trailing face-pile">
-                  {me && t.createdBy && t.createdBy !== me ? <PersonFace email={t.createdBy} size={20} /> : null}
-                  {t.roles.map((r) => (
-                    <RoleFace key={r} role={r} size="sm" />
-                  ))}
-                </span>
+                // The same pile as the thread's header: who started it first, then the agents (up to four), overlapping.
+                (me && t.createdBy && t.createdBy !== me) || t.roles.length ? (
+                  <span className="list-trailing face-pile row-faces">
+                    {me && t.createdBy && t.createdBy !== me ? <PersonFace email={t.createdBy} size={20} /> : null}
+                    {t.roles.slice(0, 4).map((r) => (
+                      <RoleFace key={r} role={r} size="sm" />
+                    ))}
+                  </span>
+                ) : undefined
               }
             />
           ))}

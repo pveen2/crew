@@ -514,11 +514,11 @@ body,
 .face-pile {
   align-items: center;
 }
-/* In a list row: no gap, and the header's overlap scaled to the smaller faces. */
-.list-trailing.face-pile {
+/* A thread row: no gap, and the header's overlap scaled to the smaller faces. */
+.list-trailing.row-faces {
   gap: 0;
 }
-.list-trailing.face-pile > * + * {
+.list-trailing.row-faces > * + * {
   margin-left: calc(-1 * var(--cr-space-100));
 }
 .face-pile > * + * {

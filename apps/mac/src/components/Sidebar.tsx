@@ -343,11 +343,11 @@ function ThreadRow({
         </>
       }
       trailing={
-        thread ? (
-          // The same pile as the thread's header: their face first, then the agents, overlapping.
-          <span className="list-trailing face-pile">
+        thread && (theirs || thread.roles.length) ? (
+          // The same pile as the thread's header: their face first, then the agents (up to four), overlapping.
+          <span className="list-trailing face-pile row-faces">
             {theirs ? <PersonFace email={theirs} size={18} /> : null}
-            {thread.roles.map((r) => (
+            {thread.roles.slice(0, 4).map((r) => (
               <RoleFace key={r} role={r} size="xs" />
             ))}
           </span>
