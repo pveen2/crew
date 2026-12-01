@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { ConnectionStatus } from '@crew/protocol';
-import { BlockStack, Button, Card, ChipSelect, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
+import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
 import { personName, setDefaultModel, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
 import { PersonFace, useUpdateWaiting } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
-import { TEAM_MODEL, useLeadModelChoice } from './Screens';
+import { ModelPicker, TEAM_MODEL } from './ModelPicker';
 
 /** App preferences. Kept on this Mac. */
 export function SettingsView() {
@@ -111,8 +111,6 @@ function DefaultModelCard() {
   const defaultModel = useApp((s) => s.defaultModel);
   const lead = useApp((s) => s.roles.find((r) => r.isLead));
   const value = defaultModel || TEAM_MODEL;
-  // A default on an engine that is signed out stays, and shows as it is.
-  const { options: shown } = useLeadModelChoice(value);
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">
@@ -125,7 +123,8 @@ function DefaultModelCard() {
             Specialists keep their own.
           </Text>
         </BlockStack>
-        <ChipSelect label="Default model" value={value} options={shown} onChange={(v) => setDefaultModel(v === TEAM_MODEL ? '' : v)} />
+        {/* A default on an engine that is signed out stays, and shows as it is. */}
+        <ModelPicker label="Default model" value={value} onChange={(v) => setDefaultModel(v === TEAM_MODEL ? '' : v)} />
       </InlineStack>
     </Card>
   );

@@ -3,7 +3,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   BlockStack,
-  ChipSelect,
   Composer,
   FaceStack,
   Icon,
@@ -19,34 +18,8 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, age, engineName, useNow, usePersonName, useRoleLabels } from './common';
-import { engineReady, modelLabel, refEngine, refLabel, signedInModels } from '../models';
-
-/** The model picker's value for "the model in the team's agent.ts". */
-export const TEAM_MODEL = 'team';
-
-/**
- * The lead's model choices for `value` (a ref or `TEAM_MODEL`), grouped by engine: the team's
- * own first, then each model on a signed-in engine. A value that is not among them stays, so a
- * choice is never swapped for another; `signedOut` says when its engine is not signed in.
- */
-export function useLeadModelChoice(value: string): { options: Array<{ value: string; label: string; group?: string }>; signedOut: string | null } {
-  const roles = useApp((s) => s.roles);
-  const connections = useApp((s) => s.connections);
-  const lead = roles.find((r) => r.isLead);
-  return useMemo(() => {
-    const options: Array<{ value: string; label: string; group?: string }> = [
-      { value: TEAM_MODEL, label: lead ? `Team default (${modelLabel(lead.engine, lead.model)})` : 'Team default' },
-      ...signedInModels(connections).map((m) => ({ value: m.ref, label: m.label, group: engineName(m.engine) })),
-    ];
-    const engine = value === TEAM_MODEL ? null : refEngine(value);
-    const signedOut = engine && !engineReady(connections, engine) ? engineName(engine) : null;
-    if (!options.some((o) => o.value === value)) {
-      options.push({ value, label: signedOut ? `${refLabel(value)} (not signed in)` : refLabel(value), group: engine ? engineName(engine) : undefined });
-    }
-    return { options, signedOut };
-  }, [lead, connections, value]);
-}
+import { PersonFace, RoleFace, RoleFaces, age, useNow, usePersonName, useRoleLabels } from './common';
+import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
@@ -65,7 +38,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const defaultModel = useApp((s) => s.defaultModel);
   const [pickedModel, setPickedModel] = useState<string | null>(null);
   const model = pickedModel ?? (defaultModel || TEAM_MODEL);
-  const { options: modelOptions, signedOut } = useLeadModelChoice(model);
+  const { signedOut } = useLeadModelChoice(model);
   // A model whose engine is signed out stays picked, and the thread waits for another pick.
   const blocked = role === lead && signedOut !== null;
   // Only the lead calls specialists, so the team row is for threads it owns.
@@ -135,7 +108,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               leading={
                 <>
                   {images.button}
-                  {role === lead ? <ChipSelect label="Model for this thread" value={model} options={modelOptions} onChange={setPickedModel} disabled={busy} /> : null}
+                  {role === lead ? <ModelPicker label="Model for this thread" value={model} onChange={setPickedModel} disabled={busy} /> : null}
                   {specialists.length > 0 && (
                     <TeamMenu specialists={specialists} benched={benched} team={team.map((r) => r.name)} onToggle={toggle} />
                   )}
