@@ -351,6 +351,15 @@ export function DocPage({
   const selected = useApp((s) => s.preview[threadId]);
   const device = useApp((s) => s.previewDevice);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
+  // The chat hid with focus in it (its panel goes inert): focus comes back to the Chat button.
+  const wasShown = useRef(chatShown);
+  useEffect(() => {
+    const hid = wasShown.current && !chatShown;
+    wasShown.current = chatShown;
+    if (!hid) return;
+    const lost = document.activeElement === document.body || !!document.activeElement?.closest('.pane-chat-beside');
+    if (lost) document.querySelector<HTMLElement>('.pane-doc [data-chat-toggle]')?.focus();
+  }, [chatShown]);
 
   return (
     <Panel as="main" className="pane-main pane-doc" aria-label="Document">
@@ -358,7 +367,7 @@ export function DocPage({
         {/* In words, at the side the chat comes from. While it is out, its own ✕ hides it. */}
         {chatShown ? null : (
           <Tip content="Show the chat beside the doc" shortcut="mod+j">
-            <Button size="slim" icon="chats" onClick={onToggleChat}>
+            <Button size="slim" icon="chats" onClick={onToggleChat} data-chat-toggle="">
               Chat
             </Button>
           </Tip>
@@ -483,6 +492,25 @@ function SelectToAsk({
   };
 
   useEffect(() => () => void CSS.highlights?.delete('crew-quote'), []);
+  // The SDK only notices a hidden anchor when it is an element: close when the doc scrolls
+  // (the text moves away under the bar), or when the passage is no longer in the page.
+  useEffect(() => {
+    if (!picked) return;
+    const scroll = (e: Event) => {
+      const t = e.target as Node;
+      if (t === document || t.contains(area.current) || area.current?.contains(t)) close();
+    };
+    const gone = () => {
+      if (picked.range.collapsed || !area.current?.contains(picked.range.commonAncestorContainer)) close();
+    };
+    document.addEventListener('scroll', scroll, true);
+    const observer = new MutationObserver(gone);
+    if (area.current) observer.observe(area.current, { childList: true, subtree: true, characterData: true });
+    return () => {
+      document.removeEventListener('scroll', scroll, true);
+      observer.disconnect();
+    };
+  }, [picked]);
 
   const send = async (text: string) => {
     if (!picked || !text.trim() || busy) return;
@@ -567,7 +595,8 @@ export function ChatBeside({ title, leaving, onClose, children }: { title: strin
       as="aside"
       className={`pane-preview pane-chat-beside${leaving ? ' is-leaving' : ''}`}
       aria-label="Chat"
-      aria-hidden={leaving || undefined}
+      // Sliding out: no focus or clicks inside it any more.
+      inert={leaving || undefined}
       style={width ? { flex: `0 1 ${width}px` } : undefined}
     >
       <PanelHeader size="lg">

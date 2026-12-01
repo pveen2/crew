@@ -1437,7 +1437,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   }, [chatBeside, chatMounted]);
 
   useEffect(() => {
-    if (!reading) setChatBeside(false);
+    if (reading) return;
+    // Leaving the doc: no chat sliding out, so a doc opened right after starts full size.
+    setChatBeside(false);
+    setChatMounted(false);
   }, [reading]);
   // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
@@ -1589,7 +1592,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             <ChatBeside title={thread.title} leaving={!chatBeside} onClose={() => setChatBeside(false)}>
               {conversation}
             </ChatBeside>
-            <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            {/* Not while it slides out: a drag would outlive the handle. */}
+            {chatBeside ? (
+              <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            ) : null}
           </>
         ) : null}
         <DocPage

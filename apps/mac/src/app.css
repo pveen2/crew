@@ -2954,3 +2954,9 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A width saved on a wider window never squeezes the doc below its own minimum. */
+@container panes (min-width: 708px) {
+  .pane-chat-beside {
+    max-width: calc(100% - 380px);
+  }
+}
