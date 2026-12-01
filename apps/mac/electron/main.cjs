@@ -30,6 +30,7 @@ const PRELOAD = join(__dirname, 'preload.cjs');
  *   teamDir       the team folder the built-in conductor runs (default: the example team)
  *   env           extra environment for the built-in conductor, e.g. { "SHOPIFY_STORE": "…" }
  *   conductorUrl  + token: use a conductor elsewhere (a server) instead
+ *   lastServer    the server last chosen on the Team screen, kept when switching back to this Mac
  *   defaultModel  the lead's model for new threads, e.g. "codex/gpt-6.2-sol@high" (Settings);
  *                 sent with each new thread, so it also works with a conductor elsewhere
  */
@@ -291,7 +292,11 @@ ipcMain.handle('crew:default-model-set', (event, ref) => {
 ipcMain.handle('crew:where-info', () => {
   if (process.env.CREW_CONDUCTOR_URL) return { mode: 'server', url: process.env.CREW_CONDUCTOR_URL, fixed: true };
   const s = readSettings();
-  return s.conductorUrl ? { mode: 'server', url: s.conductorUrl, fixed: !app.isPackaged } : { mode: 'local', url: null, fixed: !app.isPackaged };
+  // lastServer: the server chosen before, so switching back to it needs no typing.
+  const lastServer = s.conductorUrl ?? s.lastServer ?? null;
+  return s.conductorUrl
+    ? { mode: 'server', url: s.conductorUrl, lastServer, fixed: !app.isPackaged }
+    : { mode: 'local', url: null, lastServer, fixed: !app.isPackaged };
 });
 ipcMain.handle('crew:where-set', async (event, next) => {
   const frame = event.senderFrame;
@@ -302,10 +307,12 @@ ipcMain.handle('crew:where-set', async (event, next) => {
     const url = serverUrl(next.url);
     if (!url) return 'Enter the server address, for example crew.example.com.';
     settings.conductorUrl = url;
+    settings.lastServer = url;
     delete settings.token;
     writeSettings(settings);
     await stopConductor();
   } else {
+    if (settings.conductorUrl) settings.lastServer = settings.conductorUrl;
     delete settings.conductorUrl;
     delete settings.token;
     writeSettings(settings);

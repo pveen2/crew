@@ -16,12 +16,12 @@ import { searchConsoleConnection } from './connection.ts';
 import { createSearchConsoleServer, defaultRange } from './server.ts';
 import { SEARCH_CONSOLE_TOOLS } from './tools.ts';
 
-const SITE = 'sc-domain:wakey.care';
-const EMAIL = 'crew-seo@wakey-crew.iam.gserviceaccount.com';
+const SITE = 'sc-domain:example.com';
+const EMAIL = 'crew-seo@example-crew.iam.gserviceaccount.com';
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const keyJson = JSON.stringify({
   type: 'service_account',
-  project_id: 'wakey-crew',
+  project_id: 'example-crew',
   private_key_id: 'abc123',
   private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
   client_email: EMAIL,
@@ -129,19 +129,19 @@ describe('service account key and JWT', () => {
 
 describe('site handling', () => {
   it('normalizes properties and checks URLs against them', () => {
-    assert.equal(normalizeSite('sc-domain:Wakey.care'), 'sc-domain:wakey.care');
-    assert.equal(normalizeSite('https://wakey.care'), 'https://wakey.care/');
-    assert.throws(() => normalizeSite('wakey.care'), /not a property/);
-    assert.ok(urlBelongsToSite('https://wakey.care/products/x', SITE));
-    assert.ok(urlBelongsToSite('http://www.wakey.care/', SITE));
-    assert.ok(!urlBelongsToSite('https://notwakey.care/', SITE));
-    assert.ok(!urlBelongsToSite('https://wakey.care.evil.com/', SITE));
-    assert.ok(urlBelongsToSite('https://wakey.care/nl/a', 'https://wakey.care/nl/'));
-    assert.ok(!urlBelongsToSite('https://wakey.care/de/a', 'https://wakey.care/nl/'));
+    assert.equal(normalizeSite('sc-domain:Example.com'), 'sc-domain:example.com');
+    assert.equal(normalizeSite('https://example.com'), 'https://example.com/');
+    assert.throws(() => normalizeSite('example.com'), /not a property/);
+    assert.ok(urlBelongsToSite('https://example.com/products/x', SITE));
+    assert.ok(urlBelongsToSite('http://www.example.com/', SITE));
+    assert.ok(!urlBelongsToSite('https://notexample.com/', SITE));
+    assert.ok(!urlBelongsToSite('https://example.com.evil.com/', SITE));
+    assert.ok(urlBelongsToSite('https://example.com/nl/a', 'https://example.com/nl/'));
+    assert.ok(!urlBelongsToSite('https://example.com/de/a', 'https://example.com/nl/'));
   });
 
   it('the connection passes the site and the key reference, and allows only the gsc tools', () => {
-    const c = searchConsoleConnection({ site: 'sc-domain:wakey.care' }) as any;
+    const c = searchConsoleConnection({ site: 'sc-domain:example.com' }) as any;
     assert.equal(c.env.CREW_GSC_SITE, SITE);
     assert.deepEqual(c.env.GOOGLE_SEARCH_CONSOLE_KEY, { fromEnv: 'GOOGLE_SEARCH_CONSOLE_KEY' });
     assert.deepEqual(c.tools.allow, [...SEARCH_CONSOLE_TOOLS]);
@@ -158,11 +158,11 @@ describe('tools against a mocked Search Console', () => {
     const { impl, calls } = mockFetch([
       tokenRoute,
       (c) =>
-        c.url.endsWith('/sites/sc-domain%3Awakey.care/searchAnalytics/query')
+        c.url.endsWith('/sites/sc-domain%3Aexample.com/searchAnalytics/query')
           ? {
               json: {
                 rows: [
-                  { keys: ['wakey nasal strips', 'nld'], clicks: 412, impressions: 3810, ctr: 0.10813648293963255, position: 1.8346456692913387 },
+                  { keys: ['acme nasal strips', 'nld'], clicks: 412, impressions: 3810, ctr: 0.10813648293963255, position: 1.8346456692913387 },
                   { keys: ['neusstrips', 'nld'], clicks: 97, impressions: 6120, ctr: 0.015849673202614378, position: 7.412091503267974 },
                 ],
                 responseAggregationType: 'byProperty',
@@ -203,7 +203,7 @@ describe('tools against a mocked Search Console', () => {
     assert.equal(r.json.site, SITE);
     assert.deepEqual(r.json.date_range, { start: '2026-10-27', end: '2026-11-23', time_zone: 'America/Los_Angeles' });
     assert.match(r.json.data_freshness, /2-3 days/);
-    assert.deepEqual(r.json.rows[0], { query: 'wakey nasal strips', country: 'nld', clicks: 412, impressions: 3810, ctr_pct: 10.81, position: 1.8 });
+    assert.deepEqual(r.json.rows[0], { query: 'acme nasal strips', country: 'nld', clicks: 412, impressions: 3810, ctr_pct: 10.81, position: 1.8 });
     assert.match(r.json.more_rows, /startRow 2/);
   });
 
@@ -223,7 +223,7 @@ describe('tools against a mocked Search Console', () => {
           ? {
               json: {
                 inspectionResult: {
-                  inspectionResultLink: 'https://search.google.com/search-console/inspect?resource_id=sc-domain:wakey.care&id=abc',
+                  inspectionResultLink: 'https://search.google.com/search-console/inspect?resource_id=sc-domain:example.com&id=abc',
                   indexStatusResult: {
                     verdict: 'PASS',
                     coverageState: 'Submitted and indexed',
@@ -231,16 +231,16 @@ describe('tools against a mocked Search Console', () => {
                     indexingState: 'INDEXING_ALLOWED',
                     lastCrawlTime: '2026-11-20T08:14:03Z',
                     pageFetchState: 'SUCCESSFUL',
-                    googleCanonical: 'https://wakey.care/products/nasal-strips',
-                    userCanonical: 'https://wakey.care/nl/products/nasal-strips',
-                    sitemap: ['https://wakey.care/sitemap.xml'],
-                    referringUrls: ['https://wakey.care/'],
+                    googleCanonical: 'https://example.com/products/nasal-strips',
+                    userCanonical: 'https://example.com/nl/products/nasal-strips',
+                    sitemap: ['https://example.com/sitemap.xml'],
+                    referringUrls: ['https://example.com/'],
                     crawledAs: 'MOBILE',
                   },
                   mobileUsabilityResult: { verdict: 'PASS', issues: [] },
                   richResultsResult: {
                     verdict: 'PASS',
-                    detectedItems: [{ richResultType: 'Product snippets', items: [{ name: 'Wakey Nasal Strips', issues: [{ issueMessage: 'Missing field "review"', severity: 'WARNING' }] }] }],
+                    detectedItems: [{ richResultType: 'Product snippets', items: [{ name: 'Acme Nasal Strips', issues: [{ issueMessage: 'Missing field "review"', severity: 'WARNING' }] }] }],
                   },
                 },
               },
@@ -248,29 +248,29 @@ describe('tools against a mocked Search Console', () => {
           : undefined,
     ]);
     const client = await connect(impl);
-    const r = await call(client, 'gsc_inspect_url', { url: 'https://wakey.care/nl/products/nasal-strips' });
+    const r = await call(client, 'gsc_inspect_url', { url: 'https://example.com/nl/products/nasal-strips' });
     assert.equal(r.isError, false, r.text);
-    assert.deepEqual(calls.at(-1)!.body, { inspectionUrl: 'https://wakey.care/nl/products/nasal-strips', siteUrl: SITE, languageCode: 'en-US' });
+    assert.deepEqual(calls.at(-1)!.body, { inspectionUrl: 'https://example.com/nl/products/nasal-strips', siteUrl: SITE, languageCode: 'en-US' });
     assert.equal(r.json.coverage, 'Submitted and indexed');
     assert.equal(r.json.canonical_mismatch, true);
     assert.equal(r.json.last_crawl, '2026-11-20T08:14:03Z');
     assert.deepEqual(r.json.rich_results.detected[0].items[0].issues, ['WARNING Missing field "review"']);
 
-    const outside = await call(client, 'gsc_inspect_url', { url: 'https://example.com/' });
+    const outside = await call(client, 'gsc_inspect_url', { url: 'https://other-shop.com/' });
     assert.equal(outside.isError, true);
-    assert.match(outside.text, /not part of the Search Console property sc-domain:wakey.care/);
+    assert.match(outside.text, /not part of the Search Console property sc-domain:example.com/);
   });
 
   it('gsc_sitemaps lists sitemaps with numbers from Google\'s string longs', async () => {
     const { impl } = mockFetch([
       tokenRoute,
       (c) =>
-        c.url.endsWith('/sites/sc-domain%3Awakey.care/sitemaps')
+        c.url.endsWith('/sites/sc-domain%3Aexample.com/sitemaps')
           ? {
               json: {
                 sitemap: [
                   {
-                    path: 'https://wakey.care/sitemap.xml',
+                    path: 'https://example.com/sitemap.xml',
                     lastSubmitted: '2026-10-01T09:00:00.000Z',
                     isPending: false,
                     isSitemapsIndex: true,
@@ -288,7 +288,7 @@ describe('tools against a mocked Search Console', () => {
     const r = await call(await connect(impl), 'gsc_sitemaps');
     assert.equal(r.isError, false, r.text);
     assert.deepEqual(r.json.sitemaps[0], {
-      path: 'https://wakey.care/sitemap.xml',
+      path: 'https://example.com/sitemap.xml',
       type: 'sitemap',
       is_index: true,
       status: 'processed',
@@ -304,7 +304,7 @@ describe('tools against a mocked Search Console', () => {
 describe('setup errors', () => {
   const forbidden: Route = (c) =>
     c.url.includes('/sites/sc-domain')
-      ? { status: 403, json: { error: { code: 403, message: "User does not have sufficient permission for site 'sc-domain:wakey.care'. See also: https://support.google.com/webmasters/answer/2451999.", status: 'PERMISSION_DENIED' } } }
+      ? { status: 403, json: { error: { code: 403, message: "User does not have sufficient permission for site 'sc-domain:example.com'. See also: https://support.google.com/webmasters/answer/2451999.", status: 'PERMISSION_DENIED' } } }
       : undefined;
 
   it('no key: says which variable to set', async () => {
@@ -325,11 +325,11 @@ describe('setup errors', () => {
     const { impl } = mockFetch([
       tokenRoute,
       forbidden,
-      (c) => (c.url.endsWith('/webmasters/v3/sites') ? { json: { siteEntry: [{ siteUrl: 'https://wakey.care/', permissionLevel: 'siteRestrictedUser' }] } } : undefined),
+      (c) => (c.url.endsWith('/webmasters/v3/sites') ? { json: { siteEntry: [{ siteUrl: 'https://example.com/', permissionLevel: 'siteRestrictedUser' }] } } : undefined),
     ]);
     const r = await call(await connect(impl), 'gsc_search_analytics');
     assert.equal(r.isError, true);
-    assert.match(r.text, /It can see: https:\/\/wakey.care\/ \(siteRestrictedUser\)/);
+    assert.match(r.text, /It can see: https:\/\/example.com\/ \(siteRestrictedUser\)/);
   });
 
   it('API not enabled in the Cloud project: says to enable it', async () => {

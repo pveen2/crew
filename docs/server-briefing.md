@@ -39,8 +39,8 @@ Crew.app (each teammate) ──HTTPS/WSS──► Cloudflare Access ──► Cl
 3. Cloudflare: an API token with *Account: Cloudflare Tunnel: Edit*, *Account:
    Access: Apps and Policies: Edit*, *Zone: DNS: Edit*, **or** they run
    `cloudflared tunnel login` themselves and create the Access app in the dashboard.
-4. Who may sign in: an email domain (e.g. `@askphill.com`) and/or a list of emails.
-5. The team repo, folder and branch (e.g. `askphill/wakey`, `crew`, `main`), and a
+4. Who may sign in: an email domain (e.g. `@example.com`) and/or a list of emails.
+5. The team repo, folder and branch (e.g. `your-org/your-repo`, `crew`, `main`), and a
    read-only GitHub deploy key or fine-grained token for the server to pull it
    (and `pveen2/crew` if it is private).
 6. Shopify store (if the team uses one).
@@ -139,7 +139,7 @@ something here can't be done, stop and ask instead of loosening it.
 
 - `nmap -Pn -p- <server IPv4>` and the IPv6 address from outside: everything
   filtered.
-- `crew.paul.studio` without Access login → Cloudflare login page; signed in
+- `crew.example.com` without Access login → Cloudflare login page; signed in
   without the token → 401.
 - `ssh.<domain>` works for the owner, is refused for a teammate's email.
 - Hetzner console login works (break-glass).
@@ -160,7 +160,7 @@ token when it is unset. Document `CREW_TOKEN` in `.env.example`.
 
 ### A2. Trust Cloudflare Access (per-person identity)
 
-When `CREW_ACCESS_TEAM_DOMAIN` (e.g. `askphill.cloudflareaccess.com`) and
+When `CREW_ACCESS_TEAM_DOMAIN` (e.g. `your-team.cloudflareaccess.com`) and
 `CREW_ACCESS_AUD` (the Access application's AUD tag) are set:
 
 - In `apps/conductor/src/server.ts`, on every `/api/*` request and on the `/ws`
@@ -312,9 +312,9 @@ header too; test that through the tunnel.)
 
 - Install `cloudflared`, create a remotely managed tunnel, and run it with its
   token (`cloudflared service install <token>`). Public hostnames:
-  `crew.paul.studio` → `http://127.0.0.1:4317` and `ssh.<domain>` → `ssh://localhost:22`.
+  `crew.example.com` → `http://127.0.0.1:4317` and `ssh.<domain>` → `ssh://localhost:22`.
   WebSockets work through tunnels by default.
-- Zero Trust → Access → Applications → self-hosted app on `crew.paul.studio` for
+- Zero Trust → Access → Applications → self-hosted app on `crew.example.com` for
   the team and a separate one on `ssh.<domain>` for the owner only, with the
   policies from the Security baseline (MFA identity provider, no PIN-only,
   binding cookie). Copy the app's **AUD tag**
@@ -377,9 +377,10 @@ days, on top of Hetzner backups.
 Give each teammate:
 
 1. Crew.app (DMG from Releases).
-2. Team screen → Server: `https://crew.paul.studio` and the `CREW_TOKEN` (share it
-   through a password manager). Before A4's Server field ships:
-   `~/.crew/app.json` → `{ "conductorUrl": "https://crew.paul.studio", "token": "…" }`.
+2. The server's address (for example `crew.example.com`): Team screen → Where
+   Crew runs → **Server**, enter it and **Connect**. Crew remembers it when you
+   switch back to This Mac. Or by hand: `~/.crew/app.json` →
+   `{ "conductorUrl": "https://crew.example.com", "token": "…" }`.
 3. First launch opens the Cloudflare sign-in.
 
 Teammates don't install or sign in to any engine CLI themselves; the server does

@@ -1,4 +1,4 @@
-/** Where the Mac app is downloaded from, for the web app (crew.paul.studio). */
+/** Where the Mac app is downloaded from, for the web app (the team server). */
 export const MAC_RELEASES = 'https://github.com/pveen2/crew/releases/latest';
 
 export interface MacDownloads {

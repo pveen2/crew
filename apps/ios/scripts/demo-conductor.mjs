@@ -146,7 +146,7 @@ const broadcast = (msg) => {
 function state() {
   const all = [...threads.values()].map((d) => d.thread);
   return {
-    team: { name: 'Wakey', suggestions: ['Which products should go in the summer sale?', 'What are people on X saying about linen this month?', 'Check the store for products without a description'] },
+    team: { name: 'Acme', suggestions: ['Which products should go in the summer sale?', 'What are people on X saying about linen this month?', 'Check the store for products without a description'] },
     threads: all.filter((t) => !t.archived).sort((a, b) => b.updatedAt - a.updatedAt),
     done: all.filter((t) => t.archived),
     inbox: [...inbox.values()].filter((i) => i.status === 'open'),

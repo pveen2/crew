@@ -1,7 +1,7 @@
 // Read-only Studio MCP server (stdio). Started by the agent CLI through
 // connection.ts (studioConnection). It forwards reads to the remote Studio MCP
 // and adds wait_for_generation and look_at_output. list_files needs a Studio
-// that offers it (Wakey Studio since November 2026). Generating images is not here: that spends
+// that offers it (newer Studio versions). Generating images is not here: that spends
 // money and goes through the studio_generate tool, which asks the owner first.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

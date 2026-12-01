@@ -9,8 +9,8 @@ export const WEBMASTERS_API = 'https://www.googleapis.com/webmasters/v3';
 export const INSPECT_URL = 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect';
 
 /**
- * The property as Search Console names it: `sc-domain:wakey.care` (a domain
- * property) or a URL prefix ending in `/` (`https://wakey.care/`; the slash is added).
+ * The property as Search Console names it: `sc-domain:example.com` (a domain
+ * property) or a URL prefix ending in `/` (`https://example.com/`; the slash is added).
  */
 export function normalizeSite(site: string): string {
   const s = site.trim();

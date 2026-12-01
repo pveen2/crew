@@ -1,0 +1,93 @@
+# Security
+
+Crew's agents read and draft. Changes to a live system wait for the owner's
+approval, and code agents work in a sandboxed clone and open pull requests;
+they never merge.
+
+## Approvals
+
+An agent's `approval({ toolName, input })` callback (or a tool's own
+`approval: 'user-approval'`) returns `'user-approval'` to pause the call, or
+`'deny'`. The call waits for the owner: in the thread itself and under
+**Needs you** in the app's sidebar, or `pnpm crew approve|deny <id>`.
+
+- `approvalTitle(input)` sets the card's title (what changes, what it costs).
+- `alwaysAsk: true` makes every call wait again, even after "approve all in
+  this thread"; only "always allow this tool", chosen on that tool's own card,
+  lets it through (Studio generations, Meta ad changes, Shopify changes).
+- A tool runs in the agent's bridge process and gets nothing from the
+  conductor's environment except the variables it names in `env` (for example
+  `['STUDIO_MCP_TOKEN']`), on every engine.
+- External MCP connections cannot be paused mid-call; they are limited with
+  `tools: { allow: [...] }`.
+
+## Per engine
+
+- Claude Code and Grok run with `dontAsk`, no shell, and only the tools an agent
+  needs; draft roles may write only in `drafts/`.
+- Codex runs in its read-only or workspace-write sandbox.
+- Antigravity runs with per-run settings (`--settings`, never saved): anything
+  not allowed is soft-denied in headless mode, and the allow rules are reading
+  the session folder, `mcp(crew/*)`, the connection's allow-listed tools and,
+  for draft agents, writing in `drafts/`; shell commands, Crew's deny paths and
+  (without web access) URLs are denied.
+
+## Files and environment
+
+- One deny list (`denyPaths()` in `apps/conductor/src/config.ts`) keeps Claude
+  Code and Grok agents out of this repo (the team folder, `.env.local`), Crew's
+  engine folders, `conductor.json` (the app token), `crew.db`, `~/.ssh`,
+  `~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`, `~/.agents`, `~/.config` and
+  `~/Library`.
+- Codex's sandbox blocks writes and network, but **not reads**: a Codex agent
+  could still `cat` a file elsewhere on disk. Containers per session are out of
+  scope.
+- Agents inherit only basic environment variables (PATH, HOME, locale, proxy
+  settings); nothing from `.env.local`. Codex shells get only the core set.
+- Roles with a store connection (the store manager) get no web search or web
+  fetch, so store and customer data cannot be sent out.
+
+## Code agents
+
+`permissions: 'code'`, Claude Code only.
+
+- They work in their own clone of the team's code repo (`code.repo` in
+  `crew.config.ts`) in `repo/` of their session folder, on a `crew/<thread>`
+  branch made from the base branch at the start of the thread.
+- Their shell runs only in the CLI's own OS sandbox (Seatbelt on macOS,
+  bubblewrap on Linux, set to refuse to start without it and never retry
+  outside it): it writes only in the session folder (not its `AGENTS.md`,
+  `.claude/`, `.agents/`, `context/` or `attachments/`), reads none of the deny
+  paths, has no network and gets no credentials (MCP secrets go in its MCP
+  config in `~/.crew/run`, not its environment).
+- Codex is not allowed: its sandbox does not block reads.
+- Anything that needs a credential runs in the conductor as a Crew tool, on the
+  conductor's own git directory per session (in `~/.crew/run`, with its own
+  branch, no hooks, no global config), reading `repo/` only as a work tree.
+  Previews and reviews use a snapshot without symlinks or tool config
+  (`shopify.theme.toml`, `.claude/`):
+  - `theme_preview`: Shopify CLI `theme push --development`, never the live or
+    a shared theme; Theme Access password in `SHOPIFY_CLI_THEME_TOKEN`.
+  - `open_pull_request`: commits, pushes the branch and opens or updates its
+    pull request, which then waits for the owner.
+  - `code_review`: the `code.reviewer` model reads the diff, read-only.
+- GitHub access is a GitHub App installed on the repo (Contents and Pull
+  requests read/write), with one-hour tokens passed to git in the environment,
+  never in a URL or on disk; without one Crew uses `gh auth token`.
+- Agents never merge: protect the base branch on GitHub.
+
+## The local API
+
+The local API binds to 127.0.0.1 and needs the token from `conductor.json` as a
+header (the WebSocket takes it as `?token=`). The Electron window only ever
+loads the app itself, and only that page can ask for the token.
+
+For a shared conductor on a server behind Cloudflare Access, see
+[server-briefing.md](server-briefing.md).
+
+## Known gaps
+
+- Grok has no way to pass an MCP server's env by name, so the per-session
+  bridge token sits in that session's own `.grok/config.toml`. It works for
+  that session only.
+- Codex agents can read files outside their session folder (see above).
