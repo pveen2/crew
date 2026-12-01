@@ -96,8 +96,8 @@ export function TeamView() {
                 <TextField showLabel label="Branch" value={branch} onChange={setBranch} className="grow" />
               </InlineStack>
               <Text variant="caption" tone="secondary">
-                Crew keeps its own copy in ~/.crew/teams, made with your git sign-in, and shows Update team in the sidebar when the team
-                folder (or the brand files it uses) changes on this branch. Your own checkouts are never touched.
+                Crew keeps its own copy in ~/.crew/teams, made with your git sign-in, and follows this branch by itself: a new commit is
+                in use within a minute, from the next turn on, without a restart. Your own checkouts are never touched.
               </Text>
             </BlockStack>
           )}

@@ -109,9 +109,9 @@ name at the top of the sidebar):
 
 - **From GitHub**: a repo, the team folder in it and a branch, for example
   `askphill/wakey`, `crew`, `main`. Crew keeps its own copy in `~/.crew/teams`
-  (made with your git sign-in) and shows **Update team** in the sidebar when
-  the team folder, or a brand file its `crew.config.ts` points at, changes on
-  that branch. One click updates and restarts the conductor.
+  (made with your git sign-in) and follows that branch by itself: within a
+  minute of a new commit, the next turn runs on it, with no click and no
+  restart.
 - **Folder on this Mac**: run a folder as it is; you keep it up to date.
 - **Example team**: the GM and Web researcher in this repo.
 

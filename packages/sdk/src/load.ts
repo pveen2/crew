@@ -6,7 +6,7 @@
 // agent/subagents/ is a specialist, a tool's name is its file name, a skill's
 // name is its folder. Subagents inherit nothing from the lead.
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Engine, Permissions } from '@crew/protocol';
@@ -88,7 +88,9 @@ const NAME = /^[a-z][a-z0-9-]*$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 
 async function importDefault(file: string): Promise<unknown> {
-  const url = pathToFileURL(file);
+  // By real path: a team behind a symlink that moved to a new snapshot loads
+  // fresh modules, lib/ helpers included (they resolve from the real path).
+  const url = pathToFileURL(realpathSync(file));
   url.searchParams.set('v', String(statSync(file).mtimeMs));
   const mod = (await import(url.href)) as { default?: unknown };
   if (mod.default === undefined) throw new Error(`${file} must have a default export`);
@@ -240,6 +242,9 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
 }
 
 export async function loadCrew(root: string = TEAM_ROOT): Promise<LoadedCrew> {
+  // The real folder, once: a turn keeps using this snapshot even when the
+  // team's symlink moves on (see apps/conductor/src/team-sync.ts).
+  if (existsSync(root)) root = realpathSync(root);
   const leadDir = join(root, 'agent');
   if (!existsSync(join(leadDir, 'agent.ts'))) throw new Error(`${leadDir}/agent.ts is missing`);
   const leadDef = (await importDefault(join(leadDir, 'agent.ts'))) as AgentDefinition;

@@ -10,8 +10,8 @@
 // Plus context/brand/ (read-only copy) and, for draft permissions, drafts/. The
 // conductor adds attachments/ (the thread's images, read-only) before each turn.
 
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import type { Engine } from '@crew/protocol';
 import { subagentToolName, type LoadedAgent, type LoadedCrew } from '@crew/sdk/load';
 
@@ -64,8 +64,53 @@ function makeReadOnly(path: string): void {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     const p = join(path, entry.name);
     if (entry.isDirectory()) makeReadOnly(p);
-    else chmodSync(p, 0o444);
+    else if (entry.isFile()) chmodSync(p, 0o444); // never through a link into the team
   }
+}
+
+const skippedLinks = new Set<string>();
+
+/** The folder team files may come from: the deepest one holding the team and every brand source. */
+function teamFilesRoot(crew: LoadedCrew): string {
+  let root = realpathSync(crew.root);
+  for (const { from } of crew.brand) {
+    let real: string;
+    try {
+      real = realpathSync(from);
+    } catch {
+      continue;
+    }
+    while (relative(root, real).startsWith('..')) root = dirname(root);
+  }
+  return root;
+}
+
+/**
+ * Copies a team file or folder as plain files. A link is followed only when
+ * its real path stays inside root; one that points elsewhere (a host secret,
+ * say) or nowhere is skipped and logged once, never copied and never fatal.
+ */
+function copyTeamFiles(from: string, dest: string, root: string): boolean {
+  let real: string;
+  try {
+    real = realpathSync(from);
+  } catch {
+    real = '';
+  }
+  if (!real || (real !== root && !real.startsWith(root + sep))) {
+    if (!skippedLinks.has(from)) console.log(`[team] skipped ${from}: ${real ? 'it links outside the team' : 'broken link'}`);
+    skippedLinks.add(from);
+    return false;
+  }
+  const st = statSync(real);
+  if (st.isDirectory()) {
+    mkdirSync(dest, { recursive: true });
+    for (const name of readdirSync(from)) copyTeamFiles(join(from, name), join(dest, name), root);
+  } else if (st.isFile()) {
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(real, dest);
+  }
+  return true;
 }
 
 function resetDir(dir: string): void {
@@ -162,11 +207,12 @@ export function translateAgent(opts: TranslateOptions): string[] {
   writeFresh(instrFile, instructionsMarkdown(opts));
   written.push(instrFile);
 
+  const root = teamFilesRoot(crew);
   const skillsDir = join(workdir, SKILLS_DIR);
   resetDir(skillsDir);
   for (const s of agent.skills) {
     const dest = join(skillsDir, s.name);
-    cpSync(s.dir, dest, { recursive: true });
+    copyTeamFiles(s.dir, dest, root);
     written.push(join(dest, 'SKILL.md'));
   }
 
@@ -175,10 +221,8 @@ export function translateAgent(opts: TranslateOptions): string[] {
   let copied = false;
   for (const { from, to } of crew.brand) {
     if (!existsSync(from)) continue;
-    const dest = join(brandDest, to);
-    mkdirSync(statSync(from).isDirectory() ? dest : dirname(dest), { recursive: true });
-    cpSync(from, dest, { recursive: true });
-    copied = true;
+    // Plain copies, never links into the team's read-only snapshot or out of the team.
+    if (copyTeamFiles(from, join(brandDest, to), root)) copied = true;
   }
   if (copied) {
     makeReadOnly(brandDest);

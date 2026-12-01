@@ -395,8 +395,7 @@ export function usePersonName(email: string | null | undefined): string {
 
 /**
  * An update that is waiting, or null. "Update Crew": new commits on main, or a new release of
- * the installed app. "Update team": new commits for a team from GitHub. Checked every ten
- * minutes, and again when Settings finds one.
+ * the installed app. Checked every ten minutes, and again when Settings finds one.
  */
 export function useUpdateWaiting(check: (() => Promise<UpdateInfo | null>) | undefined): UpdateInfo | null {
   const [info, setInfo] = useState<UpdateInfo | null>(null);

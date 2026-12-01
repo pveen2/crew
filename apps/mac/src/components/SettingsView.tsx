@@ -32,8 +32,6 @@ export function SettingsView() {
 
           {window.crewHost?.updateCheckNow && <UpdatesCard />}
 
-          <TeamUpdateCard />
-
           <Card>
             <InlineStack gap="400" className="settings-row">
               <BlockStack className="settings-row__text">
@@ -224,40 +222,6 @@ function UpdatesCard() {
             {checking ? 'Checking…' : 'Check again'}
           </Button>
         )}
-      </InlineStack>
-    </Card>
-  );
-}
-
-/** A team from GitHub: shown only while it has new commits to pull. */
-function TeamUpdateCard() {
-  const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
-  const update = useUpdateWaiting(window.crewHost?.teamCheck);
-  const [busy, setBusy] = useState(false);
-  if (!update) return null;
-  const apply = async () => {
-    if (update.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
-    setBusy(true);
-    const error = await window.crewHost!.teamApply!();
-    setBusy(false);
-    if (error) window.alert(`Could not update:\n${error}`);
-    // The sidebar's dot and this card check again.
-    else window.dispatchEvent(new Event(UPDATE_FOUND_EVENT));
-  };
-  return (
-    <Card>
-      <InlineStack gap="400" className="settings-row">
-        <BlockStack className="settings-row__text">
-          <Text variant="bodyLg" weight="medium">
-            Team update
-          </Text>
-          <Text variant="bodySm" tone="secondary" role="status">
-            {update.title.replace(/ Click to.*$/, '')}
-          </Text>
-        </BlockStack>
-        <Button size="slim" variant="primary" disabled={busy} onClick={() => void apply()}>
-          {busy ? <Spinner size={11} label="Updating" /> : `Update team · ${update.badge}`}
-        </Button>
       </InlineStack>
     </Card>
   );

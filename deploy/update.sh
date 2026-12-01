@@ -1,9 +1,9 @@
 #!/bin/bash
 # Installed as /usr/local/sbin/crew-update (root-owned) and run by
-# crew-update.timer. Pulls the team and Crew itself from GitHub:
-# - team changes are live at once (team files are read on every call);
-# - Crew changes are typechecked, then the conductor restarts once no agent
-#   is working (or after 30 minutes).
+# crew-update.timer. Pulls Crew itself from GitHub: changes are typechecked,
+# then the conductor restarts once no agent is working (or after 30 minutes).
+# The team is not pulled here: the conductor fast-forwards it itself between
+# turns, without a restart (CREW_TEAM_AUTO_UPDATE=1 in .env.local).
 # This copy in the repo is not what runs: an agent could edit the checkout,
 # so root only runs the copy in /usr/local/sbin. Update that by hand.
 set -euo pipefail
@@ -11,19 +11,8 @@ exec 9>/run/crew-update.lock
 flock -n 9 || exit 0
 
 APP=/home/crew/crew-app
-TEAM_REPO=${TEAM_REPO:-/home/crew/team}
-TEAM_BRANCH=${TEAM_BRANCH:-main}
 as_crew() { runuser -u crew -- bash -lc "$*"; }
 log() { echo "[crew-update] $*"; }
-
-# The team: plain fast-forward to the branch, no restart.
-if [ -d "$TEAM_REPO/.git" ]; then
-  as_crew "git -C '$TEAM_REPO' fetch -q origin '$TEAM_BRANCH'"
-  if [ "$(as_crew "git -C '$TEAM_REPO' rev-parse HEAD")" != "$(as_crew "git -C '$TEAM_REPO' rev-parse 'origin/$TEAM_BRANCH'")" ]; then
-    as_crew "git -C '$TEAM_REPO' reset -q --hard 'origin/$TEAM_BRANCH'"
-    log "team updated to $(as_crew "git -C '$TEAM_REPO' rev-parse --short HEAD")"
-  fi
-fi
 
 # Crew itself.
 as_crew "git -C '$APP' fetch -q origin main"

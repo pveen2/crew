@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PORT } from '@crew/protocol';
 import { TEAM_ROOT } from '@crew/sdk/load';
+import { teamCopies } from './team-sync.ts';
 
 export const CONDUCTOR_SRC = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(CONDUCTOR_SRC, '../../..');
@@ -138,6 +139,7 @@ export function denyPaths(): string[] {
     REPO_ROOT,
     // The team definition (instructions, tools, evals) may sit in another repo.
     TEAM_ROOT,
+    ...teamCopies,
     paths.engines.claude,
     paths.engines.codex,
     paths.engines.grok,
