@@ -16,14 +16,30 @@ export const LEAD_MODELS: LeadModel[] = [
   { ref: 'codex/gpt-6.2-sol@high', engine: 'codex', label: 'GPT-6.2 Sol · high' },
   { ref: 'codex/gpt-6.2-astra@high', engine: 'codex', label: 'GPT-6.2 Astra · high' },
   { ref: 'antigravity/gemini-4-neon-high', engine: 'antigravity', label: 'Gemini 4 Neon · high' },
+  { ref: 'grok/grok-4.6', engine: 'grok', label: 'Grok 4.6' },
 ];
 
 const CONNECTION: Record<Engine, ConnectionStatus['id']> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', antigravity: 'antigravity' };
 
-/** Models on engines the conductor is signed in to. Before the first check, all of them. */
+/** The conductor is signed in to this engine. Before the first check, every engine counts. */
+export function engineReady(connections: ConnectionStatus[], engine: Engine): boolean {
+  if (!connections.length) return true;
+  return connections.some((c) => c.id === CONNECTION[engine] && c.status === 'connected');
+}
+
+/** Models on engines the conductor is signed in to. */
 export function signedInModels(connections: ConnectionStatus[]): LeadModel[] {
-  if (!connections.length) return LEAD_MODELS;
-  return LEAD_MODELS.filter((m) => connections.some((c) => c.id === CONNECTION[m.engine] && c.status === 'connected'));
+  return LEAD_MODELS.filter((m) => engineReady(connections, m.engine));
+}
+
+/** The engine of a `<engine>/<model>[@effort]` ref. */
+export function refEngine(ref: string): Engine {
+  return ref.slice(0, ref.indexOf('/')) as Engine;
+}
+
+/** "Opus 5.5 · high" for a known ref, else the ref itself. */
+export function refLabel(ref: string): string {
+  return LEAD_MODELS.find((m) => m.ref === ref)?.label ?? ref;
 }
 
 /** "Opus 5.5 · high" for a known model, else "opus · high". `reasoning`: '' or null leaves effort out. */

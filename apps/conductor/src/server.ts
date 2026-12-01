@@ -7,7 +7,6 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMessage, CreateThreadRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import type { Runtime } from './runtime.ts';
-import { parseModel } from '@crew/sdk/define';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
@@ -298,9 +297,9 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'POST' && !id) {
           const body = await readJson<CreateThreadRequest>(req);
           if (!body.text?.trim() && !body.attachments?.length) return send(res, 400, { error: 'text or an image is required' });
-          const model = typeof body.model === 'string' ? body.model : undefined;
+          let model: string | undefined;
           try {
-            if (model?.trim()) parseModel(model.trim());
+            model = await runtime.checkThreadModel(body.model, body.role);
           } catch (err) {
             return send(res, 400, { error: (err as Error).message });
           }

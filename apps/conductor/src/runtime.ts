@@ -39,6 +39,7 @@ import type {
 } from '@crew/protocol';
 import { namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
+import { connections } from './connections.ts';
 import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCrew, type LoadedTool } from '@crew/sdk/load';
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
@@ -795,6 +796,27 @@ export class Runtime {
     return session;
   }
 
+  /**
+   * Checks a model picked for a new thread: a ModelRef string, for a thread that starts
+   * with the lead, on an engine that is signed in. Returns it trimmed, or undefined for none.
+   * Throws a message for the owner.
+   */
+  async checkThreadModel(model: unknown, roleName?: string): Promise<string | undefined> {
+    if (model === undefined || model === null || model === '') return undefined;
+    if (typeof model !== 'string') throw new Error('model must be a string like "codex/gpt-6.2-sol@high"');
+    const ref = model.trim();
+    const { engine } = parseModel(ref);
+    const crew = await loadCrew();
+    if (roleName && roleName !== crew.lead) throw new Error(`Only the lead (${crew.lead}) can start on a picked model; ${roleName} keeps its own.`);
+    const id = engine === 'claude-code' ? 'claude' : engine;
+    const status = (await connections()).find((c) => c.id === id)?.status;
+    // 'unknown' (the check failed or timed out) is let through: the turn says so if it is not signed in.
+    if (status === 'signed_out' || status === 'missing') {
+      throw new Error(`${engine} is ${status === 'missing' ? 'not installed' : 'not signed in'} on this conductor. Pick another model.`);
+    }
+    return ref;
+  }
+
   /** `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); default: its agent.ts. */
   async createThread(
     text: string,
@@ -808,7 +830,7 @@ export class Runtime {
     const role = roleName ?? crew.lead;
     if (!crew.agents[role]) throw new Error(`Unknown agent "${role}". Agents: ${Object.keys(crew.agents).join(', ')}`);
     const pick = model?.trim() ? parseModel(model.trim()) : undefined;
-    if (pick && crew.agents[role]!.permissions === 'code' && pick.engine !== 'claude-code') throw new Error(`The ${role} runs on claude-code only`);
+    if (pick && role !== crew.lead) throw new Error(`Only the lead (${crew.lead}) can start on a picked model; ${role} keeps its own.`);
     const benched = [...new Set(benchedNames)];
     for (const name of benched) {
       const a = crew.agents[name];

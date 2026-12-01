@@ -236,7 +236,9 @@ async function main() {
 
     case 'ask': {
       const role = flag('role');
+      const hasModel = argv.includes('--model');
       const model = flag('model');
+      if (hasModel && (!model || model.startsWith('--'))) throw new Error('--model needs a value, e.g. --model codex/gpt-6.2-sol@high');
       const text = argv.join(' ').trim();
       if (!text) throw new Error('Usage: pnpm crew ask "<text>" [--role gm] [--model <engine>/<model>[@effort]]');
       const thread = await api<Thread>('POST', '/api/threads', { text, role, model });

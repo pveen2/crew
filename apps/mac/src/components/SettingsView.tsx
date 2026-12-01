@@ -6,7 +6,7 @@ import { personName, setDefaultModel, setShowSpend, setTheme, setTouchIcon, sign
 import { PersonFace, useUpdateWaiting } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
-import { TEAM_MODEL, useLeadModelOptions } from './Screens';
+import { TEAM_MODEL, useLeadModelChoice } from './Screens';
 
 /** App preferences. Kept on this Mac. */
 export function SettingsView() {
@@ -112,10 +112,9 @@ export function SettingsView() {
 function DefaultModelCard() {
   const defaultModel = useApp((s) => s.defaultModel);
   const lead = useApp((s) => s.roles.find((r) => r.isLead));
-  const options = useLeadModelOptions();
   const value = defaultModel || TEAM_MODEL;
   // A default on an engine that is signed out stays, and shows as it is.
-  const shown = options.some((o) => o.value === value) ? options : [...options, { value, label: `${value} (not signed in)` }];
+  const { options: shown } = useLeadModelChoice(value);
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">

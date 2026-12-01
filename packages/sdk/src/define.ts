@@ -42,8 +42,8 @@ const REASONING: readonly Reasoning[] = ['low', 'medium', 'high', 'xhigh', 'max'
 export function parseModel(ref: string): { engine: Engine; model: string; reasoning?: Reasoning } {
   const slash = ref.indexOf('/');
   const engine = ref.slice(0, slash) as Engine;
-  const [model, reasoning] = ref.slice(slash + 1).split('@');
-  if (slash < 0 || !ENGINES.includes(engine) || !model) {
+  const [model, reasoning, ...extra] = ref.slice(slash + 1).split('@');
+  if (slash < 0 || !ENGINES.includes(engine) || !model || extra.length) {
     throw new Error(`model "${ref}" must be <engine>/<model>[@reasoning] with engine ${ENGINES.join(', ')}`);
   }
   if (reasoning !== undefined && !REASONING.includes(reasoning as Reasoning)) {

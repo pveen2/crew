@@ -13,8 +13,8 @@ export interface McpServerSpec {
   secretEnv: Record<string, string>;
   toolTimeoutSec: number;
   /**
-   * 'all': every tool is approved (Crew's own bridge).
-   * 'read-only': only tools annotated readOnlyHint run; others are refused (external connections).
+   * 'all': Crew's own bridge. 'read-only': an external connection. Every engine runs every tool
+   * the server lets through (allowTools); limit an external connection with tools.allow.
    */
   approve: 'all' | 'read-only';
   /** Only these tools of the server may be used (the connection's tools.allow). Undefined: all of them. */

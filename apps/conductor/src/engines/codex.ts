@@ -7,7 +7,8 @@
 // Crew's own config folder via CODEX_HOME. The app server is marked
 // experimental in the CLI, so a Codex update can change this protocol.
 
-import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate, type StdinHandle } from './process.ts';
 import type { EngineAdapter, EngineEvent, EngineResult, EngineRunOptions } from './types.ts';
@@ -38,6 +39,44 @@ function inputOf(text: string, images: string[] = []): UserInput[] {
   return [{ type: 'text', text, text_elements: [] }, ...images.filter((path) => !path.endsWith('.pdf')).map((path) => ({ type: 'localImage' as const, path }))];
 }
 
+/**
+ * The sandbox as a Codex permission profile: read-only or workspace-write as before, network
+ * off, plus "deny" for each path no agent may read or write (the other engines refuse them
+ * too). A folder of the agent's own inside a denied one (the code reviewer's snapshot under
+ * run/) stays open: the more specific entry wins.
+ */
+function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir'>): Record<string, unknown> {
+  const filesystem: Record<string, string> = Object.fromEntries(opts.denyPaths.map((p) => [p, 'deny']));
+  if (opts.denyPaths.some((p) => opts.workdir === p || opts.workdir.startsWith(`${p}/`))) {
+    filesystem[opts.workdir] = opts.permissions === 'draft' ? 'write' : 'read';
+  }
+  return { extends: opts.permissions === 'draft' ? ':workspace' : ':read-only', filesystem, network: { enabled: false } };
+}
+
+/**
+ * Permission profiles with "deny" are recent (checked with codex-cli 0.172.0). Asked once per
+ * conductor: the installed Codex validates a profile like Crew's, with Crew's environment.
+ * An older Codex runs with sandbox_mode as before, without the denied paths.
+ */
+let profilesSupported: Promise<boolean> | null = null;
+function supportsProfiles(env: Record<string, string>): Promise<boolean> {
+  profilesSupported ??= new Promise((resolve) => {
+    const probe = profile({ permissions: 'read-only', denyPaths: [paths.run], workdir: paths.run + '/probe' });
+    const args = ['app-server', '--print-startup-config', '-c', 'default_permissions="crew_probe"', '-c', `permissions.crew_probe=${toml(probe)}`];
+    execFile('codex', args, { env, timeout: 30_000 }, (err) => {
+      if (!err) return resolve(true);
+      execFile('codex', ['--version'], { env, timeout: 10_000 }, (_e, out) => {
+        console.warn(
+          `[crew] ${String(out ?? '').trim() || 'This Codex'} does not take a permission profile with "deny" ` +
+            '(codex-cli 0.172.0 does): Codex agents run without the denied paths. Update Codex to enforce them.',
+        );
+        resolve(false);
+      });
+    });
+  });
+  return profilesSupported;
+}
+
 interface RpcError {
   code?: number;
   message?: string;
@@ -59,17 +98,21 @@ export const codex: EngineAdapter = {
       env.HOME = paths.engines.codexHome;
     }
 
-    const cfg: Array<[string, unknown]> = [
-      // A permission profile instead of sandbox_mode (the two do not mix): the same read-only or
-      // workspace-write sandbox, plus the paths no agent may read or write, as the other engines
-      // have. Codex's sandbox (Seatbelt on macOS, Landlock on Linux) refuses them to every command.
-      ['default_permissions', 'crew'],
-      ['permissions.crew.extends', opts.permissions === 'draft' ? ':workspace' : ':read-only'],
-      ['permissions.crew.filesystem', Object.fromEntries(opts.denyPaths.map((p) => [p, 'deny']))],
+    const cfg: Array<[string, unknown]> = [];
+    if (await supportsProfiles(env)) {
+      // A profile instead of sandbox_mode (the two do not mix), which Codex's sandbox (Seatbelt on
+      // macOS, Landlock on Linux) enforces on every command. A name of its own for this run: Codex
+      // merges a profile with one of the same name in config.toml, which could open a denied path.
+      const name = `crew_${randomBytes(6).toString('hex')}`;
+      cfg.push(['default_permissions', name], [`permissions.${name}`, profile(opts)]);
+    } else {
+      cfg.push(['sandbox_mode', opts.permissions === 'draft' ? 'workspace-write' : 'read-only']);
+    }
+    cfg.push(
       ['approval_policy', 'never'],
       // Shell commands get only the core variables (PATH, HOME, …), never anything else.
       ['shell_environment_policy.inherit', 'core'],
-    ];
+    );
     if (!opts.webAccess) cfg.push(['web_search', 'disabled']);
     if (opts.reasoning) cfg.push(['model_reasoning_effort', opts.reasoning]);
     for (const [name, s] of Object.entries(opts.mcpServers)) {
@@ -79,8 +122,9 @@ export const codex: EngineAdapter = {
       if (Object.keys(s.secretEnv).length) cfg.push([`${key}.env_vars`, Object.keys(s.secretEnv)]);
       cfg.push([`${key}.tool_timeout_sec`, s.toolTimeoutSec], [`${key}.startup_timeout_sec`, 30]);
       if (s.allowTools) cfg.push([`${key}.enabled_tools`, s.allowTools]);
-      // With approval_policy=never, anything that needs approval is refused.
-      cfg.push([`${key}.default_tools_approval_mode`, s.approve === 'all' ? 'approve' : 'writes']);
+      // With approval_policy=never Codex refuses any tool that needs its approval, so every tool
+      // Crew lets through runs, as on the other engines. Crew itself asks the owner for changes.
+      cfg.push([`${key}.default_tools_approval_mode`, 'approve']);
     }
 
     const args = ['app-server'];
