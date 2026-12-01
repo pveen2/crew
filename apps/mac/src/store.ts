@@ -164,8 +164,6 @@ export interface AppState {
   inbox: Record<string, InboxItem>;
   roles: RoleSummary[];
   teamName: string;
-  /** Example questions on the New thread screen, from the team. */
-  suggestions: string[];
   activity: AgentActivity[];
   /** Threads can get a read-only share link (a team server). */
   sharing: boolean;
@@ -377,7 +375,6 @@ let state: AppState = {
   inbox: {},
   roles: [],
   teamName: '',
-  suggestions: [],
   activity: [],
   sharing: false,
   shares: {},
@@ -530,7 +527,6 @@ async function refreshState(): Promise<void> {
     inbox: Object.fromEntries(s.inbox.map((i) => [i.id, i])),
     roles: s.roles,
     teamName: s.team.name,
-    suggestions: s.team.suggestions,
     activity: s.activity,
     sharing: Boolean(s.sharing),
     me: s.me ?? null,

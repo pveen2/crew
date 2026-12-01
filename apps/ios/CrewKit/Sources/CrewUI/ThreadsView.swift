@@ -149,20 +149,6 @@ struct NewThreadSheet: View {
             .lineLimit(4...)
             .focused($focused)
           PickedImagesTray(images: images)
-          if text.isEmpty && !model.suggestions.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-              Text("Try").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-              ForEach(model.suggestions.prefix(4), id: \.self) { s in
-                Button { text = s } label: {
-                  Text(s).font(.subheadline).multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-              }
-            }
-          }
           if let error {
             Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.footnote)
           }
