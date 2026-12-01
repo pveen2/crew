@@ -41,6 +41,9 @@ import {
   resumeThread,
   selectPreview,
   sendMessage,
+  forgetPreview,
+  getState,
+  setChatBeside,
   setPreviewWidth,
   stopSession,
   openShareDialog,
@@ -1418,8 +1421,6 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const previewOpen = useApp((s) => s.previewOpen);
   const showSpend = useApp((s) => s.showSpend);
   const docs = usePreviewDocs(threadId, true);
-  // Web pages and results opened from a link or a subagent have no card in the chat: a header button opens them again.
-  const cardless = useApp((s) => s.extraPreviews[threadId]?.length ?? 0);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // The lead's chat is the same with or without its id in the route.
@@ -1437,7 +1438,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
   const reading = previewOpen && docs.length > 0;
-  const [chatBeside, setChatBeside] = useState(false);
+  const chatBeside = useApp((s) => s.chatBeside);
   const chatShown = !reading || chatBeside;
 
   // The chat slides out from the left; on hide it stays mounted while it slides back.
@@ -1452,16 +1453,40 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (reading) return;
     // Leaving the doc: no chat sliding out, so a doc opened right after starts full size.
-    setChatBeside(false);
+    // (Closing the doc clears the chat beside it in the store; a thread still loading keeps the one it reopens with.)
     setChatMounted(false);
   }, [reading]);
+  // Reopened on a doc that is gone (a browser tab does not outlive the app): the chat instead.
+  // Not another doc of the thread either: the chat it was left beside belongs to that one.
+  const loaded = Boolean(data);
+  const allDocs = usePreviewDocs(threadId);
+  const selectedDoc = useApp((s) => s.preview[threadId]);
+  const selectedGone = Boolean(selectedDoc) && !allDocs.some((d) => d.id === selectedDoc);
+  useEffect(() => {
+    if (!loaded || !previewOpen) return;
+    if (selectedGone) forgetPreview(threadId);
+    else if (docs.length === 0) togglePreview(false);
+  }, [loaded, previewOpen, docs.length, selectedGone, threadId]);
+  // ⌘J in the chat: the thread's doc (the one last open, else the newest).
+  const hasDocs = docs.length > 0;
+  useEffect(() => {
+    if (reading || !hasDocs) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'j') return;
+      e.preventDefault();
+      // A held key opens the doc once, and does not go on to toggle the chat beside it.
+      if (!e.repeat) togglePreview(true);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [reading, hasDocs]);
   // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
     if (!reading) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
-        setChatBeside((v) => !v);
+        if (!e.repeat) setChatBeside(!getState().chatBeside);
         return;
       }
       if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return;
@@ -1694,7 +1719,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           <IconButton icon="check" tone="outline" size="md" label="Mark done" shortcut="mod+shift+d" onClick={() => closeWithUndo(threadId)} />
         )}
         <ShareButton threadId={threadId} canShare={session.depth === 0} />
-        {cardless ? <IconButton icon="document" tone="outline" size="md" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
+        {/* The thread's doc, one click (or ⌘J) away: the one last open, else the newest. Outlined, like Share. */}
+        {docs.length ? <IconButton icon="document" tone="outline" size="md" label="Open the document" shortcut="mod+j" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>
 
       {conversation}
