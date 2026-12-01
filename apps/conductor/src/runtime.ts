@@ -694,7 +694,7 @@ export class Runtime {
   async shareDoc(docId: string, by: string | null): Promise<{ token: string; docId: string; sharedAt: number }> {
     const a = this.store.artifact(docId);
     if (!a?.shownAt) throw new Error('No such doc');
-    if (a.format !== 'markdown' && a.format !== 'html') throw new Error('Only Markdown and HTML docs can be shared.');
+    if ((a.format !== 'markdown' && a.format !== 'html') || a.fromConcepts) throw new Error('Only Markdown and HTML docs can be shared.');
     const crew = await loadCrew();
     const agent = crew.agents[a.agent]?.label || a.agent;
     const snapshot: SharedDoc = { kind: 'doc', team: crew.config.name, title: a.title, agent, format: a.format, content: a.content, status: a.status ?? 'draft', sharedAt: Date.now() };
@@ -750,7 +750,7 @@ export class Runtime {
         const options = e.options?.length ? '\n\n' + e.options.map((o) => `- ${o.label}${o.detail ? ` (${o.detail})` : ''}`).join('\n') : '';
         items.push({ kind: 'message', from: 'agent', agent, text: e.question + options, ts: e.ts });
       } else if (e.type === 'preview') {
-        items.push({ kind: 'doc', agent, title: e.title, format: e.format, ...(e.format === 'markdown' ? { content: e.content } : {}), ts: e.ts });
+        items.push({ kind: 'doc', agent, title: e.title, format: e.format, ...(e.format === 'markdown' && !e.fromConcepts ? { content: e.content } : {}), ts: e.ts });
       }
     }
     return { team: crew.config.name, title: thread.title, createdAt: thread.createdAt, sharedAt: Date.now(), items };

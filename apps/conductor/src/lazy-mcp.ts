@@ -38,49 +38,82 @@ const ALLOW = new Set(spec.allow.filter((t) => !REFERENCE.has(t)));
 const childEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'CREW_LAZY') childEnv[k] = v;
 
+const TIMEOUT_MS = spec.timeoutSec * 1000;
+
 let client: Promise<Client> | undefined;
-let listed: Promise<Tool[]> | undefined;
+/** Bumped when the server's tool list changes or the server restarts: older lists are stale. */
+let generation = 0;
+let listed: { generation: number; tools: Promise<Tool[]> } | undefined;
+/** Server processes that have not exited yet, killed when this proxy stops. */
+const running = new Set<number>();
+
 /** The connection's server, started on first use and again after it exited. */
 function connect(): Promise<Client> {
   if (client) return client;
-  const current: Promise<Client> = (async () => {
-    const c = new Client({ name: `crew-lazy-${spec.name}`, version: '0.1.0' });
-    // The server changed its tools (one may no longer be read-only): list them again before the next find or call.
-    c.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
-      listed = undefined;
-    });
-    c.onclose = () => {
-      if (client === current) {
-        client = undefined;
-        listed = undefined;
-      }
-    };
-    await c.connect(new StdioClientTransport({ command: spec.command, args: spec.args, env: childEnv, stderr: 'inherit' }));
-    return c;
-  })();
+  const c = new Client({ name: `crew-lazy-${spec.name}`, version: '0.1.0' });
+  // The server changed its tools (one may no longer be read-only): list them again before trusting them.
+  c.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    generation++;
+  });
+  const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env: childEnv, stderr: 'inherit' });
+  const current: Promise<Client> = c.connect(transport, { timeout: TIMEOUT_MS }).then(() => c);
+  // connect() spawns the process before its first await, so the pid is known now.
+  const pid = transport.pid;
+  if (pid) running.add(pid);
+  transport.onclose = () => {
+    if (pid) running.delete(pid);
+    if (client === current) {
+      client = undefined;
+      generation++;
+    }
+  };
   client = current;
   current.catch(() => {
     if (client === current) client = undefined;
+    void transport.close();
   });
   return current;
 }
 
-function tools(): Promise<Tool[]> {
-  listed ??= (async () => {
-    const c = await connect();
-    const all: Tool[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await c.listTools(cursor ? { cursor } : {});
-      all.push(...page.tools);
-      cursor = page.nextCursor;
-    } while (cursor);
-    return all.filter((t) => ALLOW.has(t.name) || REFERENCE.has(t.name));
-  })().catch((err) => {
-    listed = undefined;
-    throw err;
+/** Settles with `p`, or fails when the call's time is up or the agent cancels it. */
+function within<T>(p: Promise<T>, deadline: number, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${spec.name} did not answer within ${spec.timeoutSec} s.`)), Math.max(0, deadline - Date.now()));
+    const abort = () => reject(new Error('Cancelled.'));
+    if (signal.aborted) abort();
+    signal.addEventListener('abort', abort, { once: true });
+    p.then(resolve, reject).finally(() => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    });
   });
-  return listed;
+}
+
+/** The allowed and reference tools, from a list fetched after the latest change. */
+async function tools(deadline: number, signal: AbortSignal): Promise<Tool[]> {
+  for (;;) {
+    const gen = generation;
+    if (listed?.generation !== gen) {
+      const fetching = (async () => {
+        const c = await connect();
+        const all: Tool[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await c.listTools(cursor ? { cursor } : {}, { timeout: TIMEOUT_MS });
+          all.push(...page.tools);
+          cursor = page.nextCursor;
+        } while (cursor);
+        return all.filter((t) => ALLOW.has(t.name) || REFERENCE.has(t.name));
+      })();
+      listed = { generation: gen, tools: fetching };
+      fetching.catch(() => {
+        if (listed?.tools === fetching) listed = undefined;
+      });
+    }
+    const all = await within(listed!.tools, deadline, signal);
+    // The list changed (or the server restarted) while this one was on its way: list again.
+    if (gen === generation) return all;
+  }
 }
 
 /** The first sentence of a description, at most 200 characters. */
@@ -101,12 +134,13 @@ function describe(t: Tool, withSchema: boolean) {
 
 /**
  * Tools whose name or description has the query's words, best first, at most 8. A name hit
- * counts more, and a word most tools have (like "ads") counts little.
+ * counts more, and so does a rarer word.
  */
 function search(all: Tool[], query: string): Tool[] {
   const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
   const docs = all.map((t) => ({ t, name: t.name.toLowerCase(), text: (t.description ?? '').toLowerCase() }));
-  const rarity = (w: string) => Math.log((docs.length + 1) / (1 + docs.filter((d) => d.name.includes(w) || d.text.includes(w)).length));
+  // Rarer words count more, but a word every tool has still counts.
+  const rarity = (w: string) => 1 + Math.log((docs.length + 1) / (1 + docs.filter((d) => d.name.includes(w) || d.text.includes(w)).length));
   const weights = words.map((w) => [w, rarity(w)] as const);
   return docs
     .map((d) => ({ t: d.t, score: weights.reduce((n, [w, r]) => n + (d.name.includes(w) ? 3 : d.text.includes(w) ? 1 : 0) * r, 0) }))
@@ -132,9 +166,9 @@ server.registerTool(
     inputSchema: { query: z.string().describe('Words for what you need, or a tool name. Empty: list all tools.') },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
-  async ({ query }) => {
+  async ({ query }, extra) => {
     try {
-      const all = await tools();
+      const all = await tools(Date.now() + TIMEOUT_MS, extra.signal);
       const q = query.trim();
       if (!q) return text(JSON.stringify(all.map((t) => describe(t, false))));
       const exact = all.find((t) => t.name === q);
@@ -157,15 +191,19 @@ server.registerTool(
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
-  async ({ tool, arguments: args }) => {
+  async ({ tool, arguments: args }, extra) => {
     try {
+      // One time budget for the whole call, discovery included.
+      const deadline = Date.now() + TIMEOUT_MS;
       if (REFERENCE.has(tool)) return fail(`${tool} cannot run here. ${spec.note}`);
       if (!ALLOW.has(tool)) return fail(`${tool} is not one of the ${spec.name} tools here. Look it up with ${FIND}.`);
-      const t = (await tools()).find((x) => x.name === tool);
+      const t = (await tools(deadline, extra.signal)).find((x) => x.name === tool);
       if (!t) return fail(`The ${spec.name} server does not offer ${tool} now.`);
       if (t.annotations?.readOnlyHint !== true) return fail(`Refused: ${tool} changes something, and this connection only reads.`);
-      const options = { timeout: spec.timeoutSec * 1000 };
-      return (await (await connect()).callTool({ name: tool, arguments: args ?? {} }, undefined, options)) as CallToolResult;
+      const c = await within(connect(), deadline, extra.signal);
+      const left = deadline - Date.now();
+      if (left <= 0) return fail(`${spec.name} did not answer within ${spec.timeoutSec} s.`);
+      return (await c.callTool({ name: tool, arguments: args ?? {} }, undefined, { timeout: left, signal: extra.signal })) as CallToolResult;
     } catch (err) {
       return fail(String((err as Error)?.message ?? err));
     }
@@ -174,12 +212,19 @@ server.registerTool(
 
 // The CLI closed our stdin (or the session ended): stop the connection's server and exit.
 let stopping = false;
-async function stop(): Promise<void> {
+function stop(): void {
   if (stopping) return;
   stopping = true;
-  await client?.then((c) => c.close()).catch(() => {});
+  // Kill rather than wait: the server may still be starting, or half closed after a failed start.
+  for (const pid of running) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // Already gone.
+    }
+  }
   process.exit(0);
 }
-server.server.onclose = () => void stop();
-process.stdin.on('end', () => void stop());
+server.server.onclose = stop;
+process.stdin.on('end', stop);
 await server.connect(new StdioServerTransport());

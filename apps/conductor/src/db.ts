@@ -288,37 +288,49 @@ function toTurn(r: Row): Turn {
 
 /**
  * Docs saved in the removed `concepts` format (ad concepts as JSON) read as Markdown: a heading
- * per concept with its fields and headlines. Anything unreadable is shown as it is.
+ * per concept with its fields and headlines (the starred one marked). When nothing converts,
+ * the stored text is shown as it is.
  */
 export function conceptsToMarkdown(json: string): string {
+  let b: { intro?: unknown; concepts?: unknown };
   try {
-    const b = JSON.parse(json) as { intro?: string; concepts?: Array<Record<string, unknown>> };
-    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '');
-    const out: string[] = [];
-    if (str(b.intro)) out.push(str(b.intro), '');
-    (b.concepts ?? []).forEach((c, i) => {
-      out.push(`## ${i + 1}. ${str(c.name) || 'Concept'}`, '');
-      if (str(c.angle)) out.push(str(c.angle), '');
-      const image = c.image as Record<string, unknown> | undefined;
-      const fields: Array<[string, unknown]> = [
-        ['Tells', c.tells], ['Stop', c.stop], ['Click', c.click], ['Audience', c.audience], ['Image', image?.description],
-        ['Primary text', c.primaryText], ['Link headline', c.linkHeadline], ['Notes', c.notes],
-      ];
-      for (const [k, v] of fields) if (str(v)) out.push(`- **${k}:** ${str(v)}`);
-      const headlines = Array.isArray(c.headlines) ? c.headlines.map((h) => (typeof h === 'string' ? h : str((h as { text?: unknown })?.text))).filter(Boolean) : [];
-      if (headlines.length) out.push('- **Headlines:**', ...headlines.map((h) => `  - ${h}`));
-      out.push('');
-    });
-    return out.join('\n').trim();
+    b = JSON.parse(json) as typeof b;
   } catch {
     return json;
   }
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const out: string[] = [];
+  if (str(b?.intro)) out.push(str(b.intro), '');
+  const concepts = Array.isArray(b?.concepts) ? b.concepts : [];
+  concepts.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') return;
+    const c = raw as Record<string, unknown>;
+    out.push(`## ${i + 1}. ${str(c.name) || 'Concept'}`, '');
+    if (str(c.angle)) out.push(str(c.angle), '');
+    const image = (c.image && typeof c.image === 'object' ? c.image : {}) as Record<string, unknown>;
+    const fields: Array<[string, unknown]> = [
+      ['Tells', c.tells], ['Stop', c.stop], ['Click', c.click], ['Audience', c.audience],
+      ['Image', image.description], ['Image file', image.file],
+      ['Primary text', c.primaryText], ['Link headline', c.linkHeadline], ['Notes', c.notes],
+    ];
+    for (const [k, v] of fields) if (str(v)) out.push(`- **${k}:** ${str(v)}`);
+    const headlines = (Array.isArray(c.headlines) ? c.headlines : [])
+      .map((h) => (typeof h === 'string' ? { text: h.trim(), star: false } : { text: str((h as { text?: unknown })?.text), star: (h as { star?: unknown })?.star === true }))
+      .filter((h) => h.text);
+    if (headlines.length) out.push('- **Headlines:**', ...headlines.map((h) => `  - ${h.text}${h.star ? ' ★' : ''}`));
+    out.push('');
+  });
+  const md = out.join('\n').trim();
+  return md || json;
 }
 
-/** A stored doc as served: the old `concepts` format becomes Markdown. */
+/**
+ * A stored doc as the owner sees it: the old `concepts` format becomes Markdown, marked
+ * fromConcepts so share links keep leaving it out, as they did.
+ */
 function readableDoc<T extends { format?: string; content?: string }>(d: T): T {
   if (d.format !== 'concepts') return d;
-  return { ...d, format: 'markdown', ...(typeof d.content === 'string' ? { content: conceptsToMarkdown(d.content) } : {}) };
+  return { ...d, format: 'markdown', fromConcepts: true, ...(typeof d.content === 'string' ? { content: conceptsToMarkdown(d.content) } : {}) };
 }
 
 function toEvent(r: Row): CrewEvent {
@@ -359,6 +371,8 @@ export interface ArtifactRow {
   agent: string;
   title: string;
   format: DocFormat;
+  /** Saved in the removed concepts format, now served as Markdown. Never shared by link. */
+  fromConcepts?: boolean;
   content: string;
   createdAt: number;
   status?: DocStatus;

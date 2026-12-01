@@ -204,7 +204,7 @@ export type CrewEventBody =
   | { type: 'approval'; inboxId: string; toolName: string; input: unknown }
   /** stopped: nobody decided; the turn was stopped or ended while it waited. */
   | { type: 'approval_done'; inboxId: string; toolName: string; approved: boolean; stopped?: boolean }
-  | { type: 'preview'; previewId: string; title: string; format: DocFormat; content: string; /** The doc behind it (Docs tab). Missing on previews from older builds. */ artifactId?: string }
+  | { type: 'preview'; previewId: string; title: string; format: DocFormat; content: string; /** The doc behind it (Docs tab). Missing on previews from older builds. */ artifactId?: string; /** Saved in the removed concepts format, shown as Markdown; share links leave its text out. */ fromConcepts?: boolean }
   | {
       type: 'turn_started';
       prompt: string;
