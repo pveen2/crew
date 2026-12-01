@@ -1398,6 +1398,8 @@ function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
 
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
+  /** Marked done, its Undo moment still running. */
+  const closing = useApp((s) => Boolean(s.closing[threadId]));
   const loadError = useApp((s) => s.loadErrors[threadId]);
   const data = useApp((s) => s.details[threadId]);
   const previewOpen = useApp((s) => s.previewOpen);
@@ -1649,8 +1651,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           ))}
         </span>
         {/* In plain words, so it is clear what it does: the thread goes to Done (with Undo). */}
-        {/* Not on a thread that is already done (opened from Done or search). */}
-        {thread.archived ? null : (
+        {/* Not on a thread that is already done (opened from Done or search), or being marked done. */}
+        {thread.archived || closing ? null : (
           <Tip content="Mark this thread done" shortcut="mod+shift+d">
             <Button size="slim" icon="check" onClick={() => closeWithUndo(threadId)}>
               Mark done

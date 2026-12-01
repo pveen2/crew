@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from '@ui-sdk/react/command';
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
@@ -198,7 +198,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           {
             value: `here:done:${here.id}`,
             label: 'Mark done',
-            keywords: ['close', 'archive', 'finish', 'complete', 'thread'],
+            keywords: ['close', 'archive', 'finish', 'complete'],
             icon: icon('check'),
             keys: '⌘⇧D',
             run: () => closeWithUndo(here.id),
@@ -318,11 +318,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
 /** Every shortcut in one list; Backspace or ← goes back to search, Escape closes. */
 function ShortcutsPage({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
+  const page = useRef<HTMLDivElement>(null);
+  // Once, when it opens: the keys below work at once (later renders leave focus where it is).
+  useEffect(() => page.current?.focus(), []);
   return (
     <div
       className="palette-keys"
       tabIndex={-1}
-      ref={(el) => el?.focus()}
+      ref={page}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
