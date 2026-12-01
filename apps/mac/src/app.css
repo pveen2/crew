@@ -514,6 +514,13 @@ body,
 .face-pile {
   align-items: center;
 }
+/* In a list row: no gap, and the header's overlap scaled to the smaller faces. */
+.list-trailing.face-pile {
+  gap: 0;
+}
+.list-trailing.face-pile > * + * {
+  margin-left: calc(-1 * var(--cr-space-100));
+}
 .face-pile > * + * {
   margin-left: calc(-1 * var(--cr-space-150));
 }
