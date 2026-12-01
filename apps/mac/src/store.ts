@@ -196,6 +196,8 @@ export interface AppState {
   /** Preview selected per thread. */
   preview: Record<string, string | undefined>;
   previewOpen: boolean;
+  /** The chat slid out beside the open doc (⌘J). */
+  chatBeside: boolean;
   /** Extra preview docs not produced by show_preview (subagent results opened from a card). */
   extraPreviews: Record<string, PreviewDoc[]>;
   /** Preview tabs the owner closed, per thread. Opening the document again brings it back. */
@@ -303,6 +305,31 @@ const NOTIFY_KEY = 'crew.settings.notify';
 const DEFAULT_MODEL_KEY = 'crew.settings.defaultModel';
 const TOUCH_ICON_KEY = 'crew.settings.touchIcon';
 const PREVIEW_WIDTH_KEY = 'crew.preview.width';
+const DOC_PLACES_KEY = 'crew.thread.docPlaces';
+
+/**
+ * A thread reopens the way it was left: the doc that was open, with or without the chat beside it.
+ * By thread; a thread left in its chat has no entry. Kept on this Mac.
+ */
+type DocPlace = { doc: string; chat: boolean };
+const docPlaces: Record<string, DocPlace> = loadDocPlaces();
+function loadDocPlaces(): Record<string, DocPlace> {
+  try {
+    const v = JSON.parse(localStorage.getItem(DOC_PLACES_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Record<string, DocPlace>) : {};
+  } catch {
+    return {};
+  }
+}
+/** What a view opens with: the doc it was left on, or its chat. */
+function placeFor(view: View, preview: Record<string, string | undefined>): Pick<AppState, 'previewOpen' | 'chatBeside' | 'preview'> {
+  const p = view.name === 'thread' && !view.sessionId ? docPlaces[view.threadId] : undefined;
+  return {
+    previewOpen: Boolean(p),
+    chatBeside: p?.chat ?? false,
+    preview: p?.doc && view.name === 'thread' ? { ...preview, [view.threadId]: p.doc } : preview,
+  };
+}
 function loadWidth(key: string): number | null {
   try {
     const n = Number(localStorage.getItem(key));
@@ -396,6 +423,7 @@ let state: AppState = {
   preview: {},
   // On a phone the preview covers the thread, so it opens only when asked.
   previewOpen: false,
+  chatBeside: false,
   extraPreviews: {},
   closedPreviews: {},
   sidebarCollapsed: loadFlag(SIDEBAR_KEY),
@@ -412,6 +440,8 @@ let state: AppState = {
   loadErrors: {},
   closing: {},
 };
+// The thread the app opens on, the way it was left.
+state = { ...state, ...placeFor(state.view, state.preview) };
 if (linkedDocHash) linkedDocSince = place();
 
 const listeners = new Set<() => void>();
@@ -811,7 +841,8 @@ export function navigate(view: View): void {
     view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId && state.view.sessionId === view.sessionId;
   // The share dialog stays open in its own thread (a reconnect navigates to the same view), not elsewhere.
   const keepShare = view.name === 'thread' && view.threadId === state.shareDialog;
-  set({ view, navOpen: false, ...(keepShare ? {} : { shareDialog: null }), ...(sameThread ? {} : { previewOpen: false }) });
+  // Another thread (or agent) opens the way it was left: its doc, or its chat.
+  set({ view, navOpen: false, ...(keepShare ? {} : { shareDialog: null }), ...(sameThread ? {} : placeFor(view, state.preview)) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
@@ -1546,8 +1577,33 @@ export function openShareDialog(threadId: string | null): void {
 }
 
 export function togglePreview(open?: boolean): void {
-  set((s) => ({ previewOpen: open ?? !s.previewOpen }));
+  set((s) => {
+    const previewOpen = open ?? !s.previewOpen;
+    return { previewOpen, ...(previewOpen ? {} : { chatBeside: false }) };
+  });
 }
+
+export function setChatBeside(chatBeside: boolean): void {
+  set({ chatBeside });
+}
+
+// Keeps the thread on screen's place: which doc is open in it, if any, and the chat beside it.
+subscribe(() => {
+  const v = state.view;
+  if (v.name !== 'thread' || v.sessionId) return;
+  const id = v.threadId;
+  const doc = state.preview[id];
+  const want: DocPlace | undefined = state.previewOpen && doc ? { doc, chat: state.chatBeside } : undefined;
+  const had = docPlaces[id];
+  if (had?.doc === want?.doc && had?.chat === want?.chat) return;
+  if (want) docPlaces[id] = want;
+  else delete docPlaces[id];
+  try {
+    localStorage.setItem(DOC_PLACES_KEY, JSON.stringify(docPlaces));
+  } catch {
+    /* storage unavailable: the place lasts for this session */
+  }
+});
 
 export function roleOf(name: string): RoleSummary | undefined {
   return state.roles.find((r) => r.name === name);
