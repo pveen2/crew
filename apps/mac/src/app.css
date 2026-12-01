@@ -118,6 +118,61 @@ body,
   top: var(--cr-space-100);
   right: var(--cr-space-100);
 }
+/* The threads and chats icons: hover shows them in a card beside the rail (HoverPeek). */
+.sidebar-rail-threads {
+  position: relative;
+}
+.sidebar-rail-threads .cr-dot--notification {
+  top: var(--cr-space-100);
+  right: var(--cr-space-100);
+}
+.sidebar-peek__heading {
+  display: flex;
+  gap: var(--cr-space-150);
+  padding: var(--cr-space-150) var(--cr-space-250) var(--cr-space-100);
+  font-size: var(--cr-font-size-288);
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text-secondary);
+}
+.sidebar-peek__heading--action {
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--cr-space-050);
+}
+.sidebar-peek__heading--divided {
+  margin-top: var(--cr-space-100);
+  padding-top: var(--cr-space-250);
+  border-top: 1px solid var(--cr-color-border);
+}
+.sidebar-peek__empty {
+  display: block;
+  padding: var(--cr-space-100) var(--cr-space-250) var(--cr-space-200);
+}
+.sidebar-peek__footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: var(--cr-space-100);
+  border-top: 1px solid var(--cr-color-border);
+  padding-top: var(--cr-space-050);
+}
+.sidebar-peek__more {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-secondary);
+  padding: var(--cr-space-150) var(--cr-space-250);
+  border-radius: var(--cr-radius-200);
+  cursor: pointer;
+}
+.sidebar-peek__more:hover {
+  color: var(--cr-color-text);
+}
+/* In the light card, what waits on you reads in full ink like in the sidebar. */
+.cr-peek .sidebar-status-strong,
+.cr-peek .sidebar-waiting .cr-list-item__title {
+  color: var(--cr-color-text);
+}
 .sidebar-rail-conn {
   display: inline-flex;
   align-items: center;
