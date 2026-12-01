@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text } from '@crew/ui';
+import { Button, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
+import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -323,7 +324,7 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
 /**
  * A document from the thread, read as a page in place of the chat: back to the thread, the
  * thread's name and the doc's, its source and Approve. With several docs, a menu next to the
- * doc's name switches. ⌘J opens the chat beside it.
+ * doc's name switches. ⌘J slides the chat out on its left.
  */
 export function DocPage({
   threadId,
@@ -350,10 +351,27 @@ export function DocPage({
   const selected = useApp((s) => s.preview[threadId]);
   const device = useApp((s) => s.previewDevice);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
+  // The chat hid with focus in it (its panel goes inert): focus comes back to the Chat button.
+  const wasShown = useRef(chatShown);
+  useEffect(() => {
+    const hid = wasShown.current && !chatShown;
+    wasShown.current = chatShown;
+    if (!hid) return;
+    const lost = document.activeElement === document.body || !!document.activeElement?.closest('.pane-chat-beside');
+    if (lost) document.querySelector<HTMLElement>('.pane-doc [data-chat-toggle]')?.focus();
+  }, [chatShown]);
 
   return (
     <Panel as="main" className="pane-main pane-doc" aria-label="Document">
       <PanelHeader size="lg">
+        {/* In words, at the side the chat comes from. While it is out, its own ✕ hides it. */}
+        {chatShown ? null : (
+          <Tip content="Show the chat beside the doc" shortcut="mod+j">
+            <Button size="slim" icon="chats" onClick={onToggleChat} data-chat-toggle="">
+              Chat
+            </Button>
+          </Tip>
+        )}
         <IconButton icon="chevronLeft" label="Back to the thread (Esc)" onClick={() => togglePreview(false)} />
         <nav className="doc-crumbs" aria-label="Breadcrumb">
           <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
@@ -375,7 +393,6 @@ export function DocPage({
         ) : null}
         <span className="cr-spacer" />
         {doc ? <DocShare doc={doc} /> : null}
-        <IconButton icon="chats" label={chatShown ? 'Hide the chat' : 'Show the chat'} shortcut="mod+j" pressed={chatShown} onClick={onToggleChat} />
       </PanelHeader>
       {/* Every browser tab stays mounted, hidden when another doc is shown, so its page and history survive. */}
       {docs
@@ -446,8 +463,17 @@ function SelectToAsk({
   children: ReactNode;
 }) {
   const area = useRef<HTMLDivElement>(null);
-  const bar = useRef<HTMLDivElement>(null);
-  const [picked, setPicked] = useState<{ text: string; top: number; left: number; above: boolean } | null>(null);
+  // Still on screen: a send that finishes after leaving the doc does not bring the chat back.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // The selection's range is the popover's anchor: the UI SDK reads it on every check, so the
+  // bar follows the text when the layout moves (the chat sliding out, a resize, scrolling).
+  const [picked, setPicked] = useState<{ text: string; range: Range } | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -466,43 +492,33 @@ function SelectToAsk({
     if (!area.current?.contains(range.commonAncestorContainer)) return;
     const text = sel.toString().trim();
     if (!text) return;
-    const r = range.getBoundingClientRect();
-    const above = r.bottom + 140 > window.innerHeight;
-    const width = Math.min(360, window.innerWidth - 24);
-    setPicked({ text: text.slice(0, 1200), top: above ? r.top - 8 : r.bottom + 8, left: Math.max(12, Math.min(r.left, window.innerWidth - width - 12)), above });
+    setPicked({ text: text.slice(0, 1200), range: range.cloneRange() });
     setNote('');
     setError('');
     // Keep the passage marked once focus moves to the field.
     if (typeof Highlight !== 'undefined') CSS.highlights?.set('crew-quote', new Highlight(range.cloneRange()));
   };
 
+  useEffect(() => () => void CSS.highlights?.delete('crew-quote'), []);
+  // The SDK only notices a hidden anchor when it is an element: close when the doc scrolls
+  // (the text moves away under the bar), or when the passage is no longer in the page.
   useEffect(() => {
     if (!picked) return;
-    const down = (e: MouseEvent) => {
-      if (!bar.current?.contains(e.target as Node)) close();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      }
-    };
-    // Scrolling the doc moves the text away from the bar. Other scrolling (the chat beside it) does not.
     const scroll = (e: Event) => {
       const t = e.target as Node;
-      if (bar.current?.contains(t)) return;
       if (t === document || t.contains(area.current) || area.current?.contains(t)) close();
     };
-    document.addEventListener('mousedown', down);
-    document.addEventListener('keydown', key);
+    const gone = () => {
+      if (picked.range.collapsed || !area.current?.contains(picked.range.commonAncestorContainer)) close();
+    };
     document.addEventListener('scroll', scroll, true);
+    const observer = new MutationObserver(gone);
+    if (area.current) observer.observe(area.current, { childList: true, subtree: true, characterData: true });
     return () => {
-      document.removeEventListener('mousedown', down);
-      document.removeEventListener('keydown', key);
       document.removeEventListener('scroll', scroll, true);
+      observer.disconnect();
     };
   }, [picked]);
-  useEffect(() => () => void CSS.highlights?.delete('crew-quote'), []);
 
   const send = async (text: string) => {
     if (!picked || !text.trim() || busy) return;
@@ -514,13 +530,14 @@ function SelectToAsk({
         // Feedback on a passage, not the answer to a question the lead may have open.
         notAnAnswer: true,
       });
+      if (!mounted.current) return;
       close();
       window.getSelection()?.removeAllRanges();
       onAsked();
     } catch (err) {
       setError((err as Error).message || 'Could not send. Try again.');
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -528,63 +545,76 @@ function SelectToAsk({
     <div className="select-ask-area" ref={area} onMouseUp={() => setTimeout(pick)} onKeyUp={(e) => e.shiftKey && pick()}>
       {children}
       {picked ? (
-        <div
-          ref={bar}
-          className="select-ask"
-          role="dialog"
-          aria-label="About the selected text"
-          style={{ left: picked.left, ...(picked.above ? { bottom: window.innerHeight - picked.top } : { top: picked.top }) }}
-        >
-          <form
-            className="select-ask__field"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send(note);
-            }}
+        // Closes on a press outside, Esc, focus leaving it, or the text scrolling out of view.
+        <Popover open onOpenChange={(open) => !open && close()}>
+          <PopoverContent
+            anchor={picked.range}
+            side="bottom"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            className="select-ask"
+            aria-label="About the selected text"
           >
-            <input
-              autoFocus
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={`Ask ${lead}, or say what to change`}
-              aria-label={`Message ${lead} about the selected text`}
-              disabled={busy}
-            />
-            <IconButton tone="primary" icon="arrowUp" label="Send" type="submit" disabled={!note.trim() || busy} />
-          </form>
-          <div className="select-ask__quick">
-            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Keep this as it is.')}>
-              Keep it
-            </button>
-            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Cut this.')}>
-              Cut it
-            </button>
-            <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Why? Explain this.')}>
-              Why?
-            </button>
-          </div>
-          {error ? (
-            <Text as="p" variant="bodySm" tone="critical" role="alert">
-              {error}
-            </Text>
-          ) : null}
-        </div>
+            <form
+              className="select-ask__field"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send(note);
+              }}
+            >
+              <input
+                autoFocus
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={`Ask ${lead}, or say what to change`}
+                aria-label={`Message ${lead} about the selected text`}
+                disabled={busy}
+              />
+              <IconButton tone="primary" icon="arrowUp" label="Send" type="submit" disabled={!note.trim() || busy} />
+            </form>
+            <div className="select-ask__quick">
+              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Keep this as it is.')}>
+                Keep it
+              </button>
+              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Cut this.')}>
+                Cut it
+              </button>
+              <button type="button" className="select-ask__chip cr-focusable" disabled={busy} onClick={() => void send('Why? Explain this.')}>
+                Why?
+              </button>
+            </div>
+            {error ? (
+              <Text as="p" variant="bodySm" tone="critical" role="alert">
+                {error}
+              </Text>
+            ) : null}
+          </PopoverContent>
+        </Popover>
       ) : null}
     </div>
   );
 }
 
-/** The thread's chat beside a document page. */
-export function ChatBeside({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+/** The thread's chat, slid out on the left of a document page. */
+export function ChatBeside({ title, leaving, onClose, children }: { title: string; leaving?: boolean; onClose: () => void; children: ReactNode }) {
   const width = useApp((s) => s.previewWidth);
   return (
-    <Panel as="aside" className="pane-preview pane-chat-beside" aria-label="Chat" style={width ? { flex: `0 1 ${width}px` } : undefined}>
-      <PanelHeader>
-        <Text as="span" variant="bodyLg" weight="semibold">
-          Chat
+    <Panel
+      as="aside"
+      className={`pane-preview pane-chat-beside${leaving ? ' is-leaving' : ''}`}
+      aria-label="Chat"
+      // Sliding out: no focus or clicks inside it any more.
+      inert={leaving || undefined}
+      style={width ? { flex: `0 1 ${width}px` } : undefined}
+    >
+      <PanelHeader size="lg">
+        {/* The thread's name: the doc's header has no room for it while the chat is out. */}
+        <Text as="span" variant="bodyLg" weight="semibold" className="pane-chat-beside__title">
+          {title}
         </Text>
         <span className="cr-spacer" />
-        <IconButton icon="close" label="Hide the chat (⌘J)" iconSize={14} onClick={onClose} />
+        <IconButton icon="close" label="Hide the chat" shortcut="mod+j" iconSize={14} onClick={onClose} />
       </PanelHeader>
       {children}
     </Panel>
