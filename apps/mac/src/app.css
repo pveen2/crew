@@ -732,6 +732,16 @@ body,
   font-size: var(--cr-font-size-300);
   cursor: default;
 }
+.team-trigger {
+  min-width: 0;
+  overflow: hidden;
+}
+/* A narrow window (the phone): just the faces, so Send stays in the bar. */
+@media (max-width: 600px) {
+  .team-trigger > span:last-child {
+    display: none;
+  }
+}
 .team-trigger .cr-face-stack {
   padding-left: 0;
   --cr-face-ring: var(--cr-color-bg-surface);

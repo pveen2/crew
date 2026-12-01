@@ -167,6 +167,15 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
   const appTheme = document.documentElement.getAttribute('data-theme');
   if (!followApp) parsed.documentElement.setAttribute('data-theme', 'light');
   else if (appTheme) parsed.documentElement.setAttribute('data-theme', appTheme);
+  else parsed.documentElement.removeAttribute('data-theme');
+  // The page sends no referrer: the app's own URL can carry its token (development in a browser),
+  // and a page could otherwise ask for it to go along with an image request.
+  for (const el of parsed.querySelectorAll('meta[name="referrer" i]')) el.remove();
+  for (const el of parsed.querySelectorAll('[referrerpolicy]')) el.removeAttribute('referrerpolicy');
+  const noReferrer = parsed.createElement('meta');
+  noReferrer.setAttribute('name', 'referrer');
+  noReferrer.setAttribute('content', 'no-referrer');
+  parsed.head.prepend(noReferrer);
   if (followApp) {
     // In the thread the page has no margin of its own and no background: the frame gives both.
     const fit = parsed.createElement('style');
@@ -240,23 +249,22 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
       live = false;
     };
   }, [content, threadId, theme]);
+  const observer = useRef<ResizeObserver | null>(null);
+  // The body's own height, not the document's: that is never less than the frame, so it could only grow.
   const measure = () => {
-    const doc = frame.current?.contentDocument;
-    if (doc?.documentElement) setHeight(Math.min(4000, Math.max(80, Math.ceil(doc.documentElement.scrollHeight))));
+    const body = frame.current?.contentDocument?.body;
+    if (body) setHeight(Math.min(4000, Math.max(80, Math.ceil(body.getBoundingClientRect().height))));
   };
-  // Narrower means taller: measure again when the thread's width changes.
-  useEffect(() => {
-    const el = frame.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let width = el.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
-      measure();
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ready]);
+  // Once loaded, follow the page's size: a narrower thread wraps it taller, an opened <details> grows it.
+  const onLoad = () => {
+    measure();
+    observer.current?.disconnect();
+    const body = frame.current?.contentDocument?.body;
+    if (!body || typeof ResizeObserver === 'undefined') return;
+    observer.current = new ResizeObserver(measure);
+    observer.current.observe(body);
+  };
+  useEffect(() => () => observer.current?.disconnect(), []);
   return (
     <figure className="inline-visual">
       <figcaption className="inline-visual__bar">
@@ -274,7 +282,7 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
           sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
           srcDoc={ready}
           style={{ height }}
-          onLoad={measure}
+          onLoad={onLoad}
         />
       ) : (
         <div className="inline-visual__frame" style={{ height }} />
