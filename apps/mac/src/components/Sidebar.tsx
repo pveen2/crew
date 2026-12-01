@@ -1,8 +1,69 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, useApp, waitingByThread, waitingLine } from '../store';
 import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
+
+/** Folded sidebar sections, kept on this device. */
+const FOLDED_KEY = 'crew.sidebar.folded';
+type SectionId = 'waiting' | 'threads' | 'people';
+type Folded = Partial<Record<SectionId, true>>;
+function loadFolded(): Folded {
+  try {
+    return JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '{}') as Folded;
+  } catch {
+    return {};
+  }
+}
+function useFolded(): [Folded, (id: SectionId) => void] {
+  const [folded, setFolded] = useState(loadFolded);
+  const toggle = (id: SectionId) =>
+    setFolded((f) => {
+      const next = { ...f };
+      if (next[id]) delete next[id];
+      else next[id] = true;
+      try {
+        localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+      } catch {
+        /* storage unavailable: the choice lasts for this session */
+      }
+      return next;
+    });
+  return [folded, toggle];
+}
+
+/**
+ * A group's heading, as in Linear: it stays at the top while its rows scroll under it, and a
+ * click folds the group (the chevron shows on hover, and stays while folded).
+ */
+function SectionHeader({
+  label,
+  count,
+  folded,
+  first,
+  onToggle,
+  action,
+}: {
+  label: string;
+  count?: number;
+  folded: boolean;
+  first?: boolean;
+  onToggle: () => void;
+  action?: ReactNode;
+}) {
+  return (
+    <div className={cx('sidebar-section', first && 'sidebar-section--first', folded && 'sidebar-section--folded')}>
+      <button type="button" className="sidebar-section__toggle cr-focusable" aria-expanded={!folded} onClick={onToggle}>
+        <span>{label}</span>
+        {count ? <span className="numeric">{count}</span> : null}
+        <span className="sidebar-section__chevron" aria-hidden>
+          <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} />
+        </span>
+      </button>
+      {action}
+    </div>
+  );
+}
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
@@ -33,6 +94,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const labels = useRoleLabels();
   const now = useNow(1000);
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
+  const [folded, toggleFolded] = useFolded();
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
@@ -120,11 +182,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <div className="sidebar-threads">
           {waiting.length > 0 && (
             <>
-              <div className="sidebar-section sidebar-section--first">
-                <span>Needs you</span>
-                <span className="numeric">{waiting.length}</span>
-              </div>
-              {waiting.map(({ threadId, items }) => {
+              <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
+              {!folded.waiting && waiting.map(({ threadId, items }) => {
                 const first = items[0]!;
                 const thread = threads[threadId] ?? details[threadId]?.thread;
                 const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
@@ -149,10 +208,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </>
           )}
 
-          <div className={cx('sidebar-section', waiting.length === 0 && 'sidebar-section--first')}>
-            <span>Threads</span>
-          </div>
-          {rest.length === 0 && (
+          <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
+          {!folded.threads && rest.length === 0 && (
             <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
               {waiting.length
                 ? 'Nothing else is open.'
@@ -161,7 +218,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                   : 'No threads yet. Start one with +.'}
             </Text>
           )}
-          {rest.map((t) => (
+          {!folded.threads && rest.map((t) => (
             <ThreadRow
               key={t.id}
               title={t.title}
@@ -176,13 +233,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
               onClick={() => openThread(t.id)}
             />
           ))}
-          {doneCount > 0 && (
+          {!folded.threads && doneCount > 0 && (
             <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
               Show done · {doneCount}
             </button>
           )}
 
-          {me ? <People /> : null}
+          {me ? <People folded={Boolean(folded.people)} onToggle={() => toggleFolded('people')} /> : null}
         </div>
 
         <div className="sidebar-footer">
@@ -288,11 +345,12 @@ function ThreadRow({
         ) : undefined
       }
     />
+
   );
 }
 
 /** Direct messages (team server): one row per conversation, laid out like a thread, bold while unread. */
-function People() {
+function People({ folded, onToggle }: { folded: boolean; onToggle: () => void }) {
   const view = useApp((s) => s.view);
   const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
@@ -303,11 +361,13 @@ function People() {
 
   return (
     <>
-      <div className="sidebar-section">
-        <span>People</span>
-        <IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />
-      </div>
-      {list.map((d) => {
+      <SectionHeader
+        label="People"
+        folded={folded}
+        onToggle={onToggle}
+        action={<IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />}
+      />
+      {!folded && list.map((d) => {
         const open = view.name === 'dm' && view.dmId === d.id;
         // "You: …" for mine; a name only in a group, where it is not obvious who wrote.
         const others = d.people.filter((p) => p !== me);

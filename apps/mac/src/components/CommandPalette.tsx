@@ -5,7 +5,7 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
 import { dmName, loadDocs, navigate, openDoc, personName, searchMessages, useApp } from '../store';
-import { RoleFace, age, useRoleLabels } from './common';
+import { RoleFace, age, closeWithUndo, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, docs: 4, done: 0 };
@@ -19,8 +19,24 @@ interface Entry {
   keywords?: string[];
   icon: ReactNode;
   meta?: string;
+  /** A key shown on the right, like the menu of a Mac app (⌘N). */
+  keys?: string;
   run: () => void;
+  /** Keeps the palette open (it shows another page). */
+  stay?: boolean;
 }
+
+/** Every keyboard shortcut in the app, for the Keyboard shortcuts page in ⌘K. */
+const SHORTCUTS: { keys: string; label: string; where?: string }[] = [
+  { keys: '⌘K', label: 'Search, and what you can do here' },
+  { keys: '⌘N', label: 'New thread' },
+  { keys: '⌘⇧D', label: 'Mark the thread done', where: 'In a thread' },
+  { keys: '⌘J', label: 'Show or hide the chat beside a doc', where: 'With a doc open' },
+  { keys: '⌘B', label: 'Show or hide the sidebar' },
+  { keys: '↵', label: 'Send', where: 'In the composer' },
+  { keys: '⇧↵', label: 'New line', where: 'In the composer' },
+  { keys: 'Esc', label: 'Close search, a menu or a doc' },
+];
 
 /** Lowercase, without accents: "Café" finds "cafe". */
 const fold = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -84,6 +100,8 @@ function useMessageHits(query: string, open: boolean): SearchHit[] {
  */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState<'search' | 'keys'>('search');
+  const view = useApp((s) => s.view);
   const threads = useApp((s) => s.threads);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
@@ -97,6 +115,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => {
     if (!open) return;
     setQuery('');
+    setPage('search');
     // Docs made since the app connected.
     void loadDocs().catch(() => undefined);
   }, [open]);
@@ -165,11 +184,26 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             })),
         ]
       : [];
+    // The open thread: what you can do with it, first, so ⌘K then Enter marks it done.
+    const here = view.name === 'thread' ? threads[view.threadId] : undefined;
+    const hereEntries: Entry[] = here
+      ? [
+          {
+            value: `here:done:${here.id}`,
+            label: 'Mark done',
+            keywords: ['close', 'archive', 'finish', 'complete', here.title],
+            icon: icon('check'),
+            keys: '⌘⇧D',
+            run: () => closeWithUndo(here.id),
+          },
+        ]
+      : [];
     const goEntries: Entry[] = [
-      { value: 'go:new', label: 'New thread', icon: icon('plus'), meta: '⌘N', run: () => navigate({ name: 'new' }) },
+      { value: 'go:new', label: 'New thread', icon: icon('plus'), keys: '⌘N', run: () => navigate({ name: 'new' }) },
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
+      { value: 'go:keys', label: 'Keyboard shortcuts', keywords: ['keys', 'hotkeys', 'help'], icon: icon('command'), stay: true, run: () => setPage('keys') },
     ];
     // What was said: the newest match in each thread or DM, under its title.
     const messageEntries: Entry[] = hits.flatMap((h): Entry[] => {
@@ -186,6 +220,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
     });
     return [
+      ...(here ? [{ label: 'This thread', entries: hereEntries }] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },
@@ -194,62 +229,121 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'People', entries: peopleEntries },
       { label: 'Go to', entries: goEntries },
     ].filter((g) => g.entries.length);
-  }, [query, threads, done, docs, roles, dms, me, people, hits, labels]);
+  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view]);
 
   const run = (value: string) => {
-    onClose();
-    for (const g of groups) g.entries.find((e) => e.value === value)?.run();
+    const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);
+    if (!entry?.stay) onClose();
+    entry?.run();
   };
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogBackdrop className="palette-backdrop" />
       <DialogContent className="palette">
-        <DialogTitle className="cr-visually-hidden">Search</DialogTitle>
-        <Command query={query} onQueryChange={setQuery} onAction={run} filter={wordsFilter} loop>
-          {/* Escape closes at once, also with something typed (Command would clear the text first). */}
-          <div
-            className="palette__field"
-            onKeyDownCapture={(e) => {
-              if (e.key !== 'Escape') return;
-              e.preventDefault();
-              e.stopPropagation();
-              onClose();
-            }}
-          >
-            <Icon name="search" size={15} />
-            <CommandInput aria-label="Search threads, docs, agents and people" placeholder="Search threads, docs, agents…" />
-          </div>
-          <CommandEmpty className="palette__empty">Nothing found.</CommandEmpty>
-          <CommandList className="palette__list">
-            {groups.map((g) => (
-              <CommandGroup key={g.label} className="palette__group">
-                <CommandGroupLabel className="palette__label">{g.label}</CommandGroupLabel>
-                {g.entries.map((e) => (
-                  <CommandItem key={e.value} value={e.value} label={e.label} keywords={e.keywords} className="palette__item">
-                    <span className="palette__icon" aria-hidden="true">
-                      {e.icon}
-                    </span>
-                    {e.snippet ? (
-                      <span className="palette__text palette__text--two">
-                        <span className="palette__title">{e.label}</span>
-                        <span className="palette__snippet">
-                          <Highlight text={e.snippet} query={query} />
+        <DialogTitle className="cr-visually-hidden">{page === 'keys' ? 'Keyboard shortcuts' : 'Search'}</DialogTitle>
+        {page === 'keys' ? (
+          <ShortcutsPage onBack={() => setPage('search')} onClose={onClose} />
+        ) : (
+          <Command query={query} onQueryChange={setQuery} onAction={run} filter={wordsFilter} loop>
+            {/* Escape closes at once, also with something typed (Command would clear the text first). */}
+            <div
+              className="palette__field"
+              onKeyDownCapture={(e) => {
+                if (e.key !== 'Escape') return;
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+              }}
+            >
+              <Icon name="search" size={15} />
+              <CommandInput aria-label="Search threads, docs, agents and people" placeholder="Search threads, docs, agents…" />
+            </div>
+            <CommandEmpty className="palette__empty">Nothing found.</CommandEmpty>
+            <CommandList className="palette__list">
+              {groups.map((g) => (
+                <CommandGroup key={g.label} className="palette__group">
+                  <CommandGroupLabel className="palette__label">{g.label}</CommandGroupLabel>
+                  {g.entries.map((e) => (
+                    <CommandItem key={e.value} value={e.value} label={e.label} keywords={e.keywords} className="palette__item">
+                      <span className="palette__icon" aria-hidden="true">
+                        {e.icon}
+                      </span>
+                      {e.snippet ? (
+                        <span className="palette__text palette__text--two">
+                          <span className="palette__title">{e.label}</span>
+                          <span className="palette__snippet">
+                            <Highlight text={e.snippet} query={query} />
+                          </span>
                         </span>
-                      </span>
-                    ) : (
-                      <span className="palette__text">
-                        <Highlight text={e.label} query={query} />
-                      </span>
-                    )}
-                    {e.meta ? <span className="palette__meta">{e.meta}</span> : null}
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ))}
-          </CommandList>
-        </Command>
+                      ) : (
+                        <span className="palette__text">
+                          <Highlight text={e.label} query={query} />
+                        </span>
+                      )}
+                      {e.meta ? <span className="palette__meta">{e.meta}</span> : null}
+                      {e.keys ? <kbd className="palette__keys">{e.keys}</kbd> : null}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ))}
+            </CommandList>
+            {/* The way to the shortcuts, said once at the bottom. */}
+            <div className="palette__footer">
+              <span>
+                <kbd>↵</kbd> open
+              </span>
+              <span>
+                <kbd>↑</kbd>
+                <kbd>↓</kbd> move
+              </span>
+              <span className="cr-spacer" />
+              <button type="button" className="palette__footer-link cr-focusable" onClick={() => setPage('keys')}>
+                Keyboard shortcuts
+              </button>
+            </div>
+          </Command>
+        )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Every shortcut in one list; Backspace or ← goes back to search, Escape closes. */
+function ShortcutsPage({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
+  return (
+    <div
+      className="palette-keys"
+      tabIndex={-1}
+      ref={(el) => el?.focus()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        } else if (e.key === 'Backspace' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          onBack();
+        }
+      }}
+    >
+      <div className="palette__field">
+        <button type="button" className="palette-keys__back cr-focusable" aria-label="Back to search" onClick={onBack}>
+          <Icon name="chevronLeft" size={15} />
+        </button>
+        <span className="palette-keys__title">Keyboard shortcuts</span>
+      </div>
+      <ul className="palette-keys__list">
+        {SHORTCUTS.map((k) => (
+          <li key={k.keys} className="palette-keys__row">
+            <span className="palette-keys__label">
+              {k.label}
+              {k.where ? <span className="palette-keys__where">{k.where}</span> : null}
+            </span>
+            <kbd className="palette__keys">{k.keys}</kbd>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
