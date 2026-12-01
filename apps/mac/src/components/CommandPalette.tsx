@@ -4,7 +4,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/reac
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
-import { dmName, loadDocs, navigate, openDoc, personName, searchMessages, useApp } from '../store';
+import { dmName, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
 import { RoleFace, age, closeWithUndo, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
@@ -103,6 +103,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [page, setPage] = useState<'search' | 'keys'>('search');
   const view = useApp((s) => s.view);
   const threads = useApp((s) => s.threads);
+  const sharing = useApp((s) => s.sharing);
+  const shares = useApp((s) => s.shares);
+  const details = useApp((s) => s.details);
+  const closing = useApp((s) => s.closing);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
   const roles = useApp((s) => s.roles);
@@ -192,17 +196,29 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         ]
       : [];
     // The open thread: what you can do with it, first, so ⌘K then Enter marks it done.
-    const here = view.name === 'thread' ? threads[view.threadId] : undefined;
+    // A done thread (opened from Done or search) can still be shared, not marked done again.
+    // An older done thread, not in the Done list, is known from its loaded details.
+    const here = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId] ?? details[view.threadId]?.thread) : undefined;
+    // Same as the Share button in the thread's header: the lead's chat, when the server can share.
+    const canShare = Boolean(here && sharing && view.name === 'thread' && (!view.sessionId || view.sessionId === here.rootSessionId));
     const hereEntries: Entry[] = here
       ? [
-          {
-            value: `here:done:${here.id}`,
-            label: 'Mark done',
-            keywords: ['close', 'archive', 'finish', 'complete'],
-            icon: icon('check'),
-            keys: '⌘⇧D',
-            run: () => closeWithUndo(here.id),
-          },
+          // Not while it is being marked done (Undo still shows), even if an update says it is open.
+          ...(here.archived || closing[here.id]
+            ? []
+            : [
+                {
+                  value: `here:done:${here.id}`,
+                  label: 'Mark done',
+                  keywords: ['close', 'archive', 'finish', 'complete'],
+                  icon: icon('check'),
+                  keys: '⌘⇧D',
+                  run: () => closeWithUndo(here.id),
+                },
+              ]),
+          ...(canShare
+            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['share', 'link', 'public', 'copy link', 'stop sharing'], icon: icon('link'), run: () => openShareDialog(here.id) }]
+            : []),
         ]
       : [];
     const goEntries: Entry[] = [
@@ -227,7 +243,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
     });
     return [
-      ...(here ? [{ label: 'This thread', entries: hereEntries }] : []),
+      ...(hereEntries.length ? [{ label: 'This thread', entries: hereEntries }] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },
@@ -236,7 +252,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'People', entries: peopleEntries },
       { label: 'Go to', entries: goEntries },
     ].filter((g) => g.entries.length);
-  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view]);
+  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);

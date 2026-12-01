@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { getState, isPhone, navigate, openExternal, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { getState, isPhone, navigate, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
@@ -11,6 +11,7 @@ import { TeamView } from './components/TeamView';
 import { SettingsView } from './components/SettingsView';
 import { DoneView, NewThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
+import { ShareDialog } from './components/ShareDialog';
 import { DmView, NewMessageView } from './components/MessagesView';
 
 export function App() {
@@ -18,6 +19,7 @@ export function App() {
   const connection = useApp((s) => s.connection);
   const startError = useApp((s) => s.conductorStartError);
   const collapsed = useApp((s) => s.sidebarCollapsed);
+  const shareDialog = useApp((s) => s.shareDialog);
   const navOpen = useApp((s) => s.navOpen);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const [searching, setSearching] = useState(false);
@@ -97,6 +99,7 @@ export function App() {
       </header>
       <ServerLoginDialog />
       <CommandPalette open={searching} onClose={() => setSearching(false)} />
+      {shareDialog && <ShareDialog threadId={shareDialog} onClose={() => openShareDialog(null)} />}
       <Toasts />
       <div className="app-body">
       <Sidebar

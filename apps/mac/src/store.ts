@@ -169,6 +169,8 @@ export interface AppState {
   sharing: boolean;
   /** Each loaded thread's share link; null when it is not shared. */
   shares: Record<string, ThreadShare | null>;
+  /** The thread whose share dialog is open (from its Share button or ⌘K). */
+  shareDialog: string | null;
   /** Team server: who is signed in (null on a Mac: one person, no Mine/All). */
   me: string | null;
   /** Team server: everyone who has signed in. */
@@ -378,6 +380,7 @@ let state: AppState = {
   activity: [],
   sharing: false,
   shares: {},
+  shareDialog: null,
   me: null,
   people: [],
   dms: {},
@@ -806,7 +809,9 @@ export function navigate(view: View): void {
   // Stepping in (another session of the same thread) shows that agent's chat too.
   const sameThread =
     view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId && state.view.sessionId === view.sessionId;
-  set({ view, navOpen: false, ...(sameThread ? {} : { previewOpen: false }) });
+  // The share dialog stays open in its own thread (a reconnect navigates to the same view), not elsewhere.
+  const keepShare = view.name === 'thread' && view.threadId === state.shareDialog;
+  set({ view, navOpen: false, ...(keepShare ? {} : { shareDialog: null }), ...(sameThread ? {} : { previewOpen: false }) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
@@ -1533,6 +1538,11 @@ export function updateWebPreview(threadId: string, id: string, patch: { title?: 
       [threadId]: (s.extraPreviews[threadId] ?? []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     },
   }));
+}
+
+/** Opens the share dialog of a thread, or closes it (null). */
+export function openShareDialog(threadId: string | null): void {
+  set({ shareDialog: threadId });
 }
 
 export function togglePreview(open?: boolean): void {

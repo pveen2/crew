@@ -340,6 +340,17 @@
 .cr-icon-button--primary:active {
   background: var(--cr-color-bg-fill-brand-active);
 }
+.cr-icon-button--outline {
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-border);
+}
+.cr-icon-button--outline.cr-icon-button--pressed {
+  background: var(--cr-color-bg-fill-selected);
+}
+.cr-icon-button--outline.cr-icon-button--pressed:hover,
+.cr-icon-button--outline.cr-icon-button--pressed:active {
+  background: var(--cr-color-bg-fill-active);
+}
 .cr-icon-button:focus-visible {
   outline: none;
   box-shadow: var(--cr-focus-ring);

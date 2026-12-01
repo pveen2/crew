@@ -33,8 +33,8 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   label: string;
   icon: IconName;
   size?: 'sm' | 'md';
-  /** "dark" for the sidebar, "primary" for the round send button. */
-  tone?: 'light' | 'dark' | 'primary';
+  /** "dark" for the sidebar, "primary" for the round send button, "outline" for a bordered one like a secondary Button. */
+  tone?: 'light' | 'dark' | 'primary' | 'outline';
   pressed?: boolean;
   iconSize?: 12 | 13 | 14 | 15;
   /** Shown in the tooltip, like "mod+n" (⌘N on a Mac). */
