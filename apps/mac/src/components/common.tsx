@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Usage } from '@crew/protocol';
-import { closeThread, CLOSE_UNDO_MS, getState, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { closeThread, CLOSE_UNDO_MS, getState, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -438,6 +438,11 @@ export interface MenuItem {
 /** A ··· button with a small menu (UI SDK), for actions that don't need to be on screen all the time. */
 export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
   return <ActionMenu label={label} items={items} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
+}
+
+/** Take a done thread back into the list. */
+export function reopen(threadId: string): void {
+  void reopenThread(threadId).catch((err: Error) => toast.error({ title: 'Could not reopen the thread', description: err.message }));
 }
 
 /** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */

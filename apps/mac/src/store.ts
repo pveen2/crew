@@ -1519,12 +1519,16 @@ export function closeThread(
   const commit = async () => {
     if (!take()) return;
     mine.onSent?.();
+    const sending = api('POST', `/api/threads/${threadId}/archive`);
+    sendingCloses.set(threadId, sending);
     try {
-      await api('POST', `/api/threads/${threadId}/archive`);
+      await sending;
     } catch (err) {
       // Not closed after all: back in the list.
       if (thread) set((s) => ({ threads: { ...s.threads, [threadId]: thread }, done: omit(s.done, threadId) }));
       throw err;
+    } finally {
+      if (sendingCloses.get(threadId) === sending) sendingCloses.delete(threadId);
     }
   };
   const undo = () => {
@@ -1535,6 +1539,27 @@ export function closeThread(
   mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
   pendingCloses.set(threadId, mine);
   return { undo, commit };
+}
+
+/** Closes sent and not answered yet: a Reopen waits for its thread's, so the close cannot land after it. */
+const sendingCloses = new Map<string, Promise<unknown>>();
+
+/** Take a done thread back: it rejoins the list at once, and goes back to Done if the server says no. */
+export async function reopenThread(threadId: string): Promise<void> {
+  const thread = state.done[threadId] ?? state.details[threadId]?.thread;
+  if (!thread || state.closing[threadId]) return;
+  const open = { ...thread, archived: false };
+  // Its loaded details too: the header falls back to them for a thread past the Done list.
+  const withDetails = (s: AppState, t: Thread) => (s.details[threadId] ? { details: { ...s.details, [threadId]: { ...s.details[threadId], thread: t } } } : {});
+  set((s) => ({ threads: { ...s.threads, [threadId]: open }, done: omit(s.done, threadId), ...withDetails(s, open) }));
+  try {
+    await sendingCloses.get(threadId)?.catch(() => undefined);
+    await api('POST', `/api/threads/${threadId}/reopen`);
+  } catch (err) {
+    // Back to Done, unless the server has since said it is open (or anything newer).
+    if (state.threads[threadId] === open) set((s) => ({ threads: omit(s.threads, threadId), done: { ...s.done, [threadId]: thread }, ...withDetails(s, thread) }));
+    throw err;
+  }
 }
 
 /**

@@ -358,6 +358,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           runtime.archiveThread(id);
           return send(res, 200, { ok: true });
         }
+        if (req.method === 'POST' && id && action === 'reopen') {
+          if (!runtime.threadExists(id)) return send(res, 404, { error: 'No such thread' });
+          runtime.reopenThread(id);
+          return send(res, 200, { ok: true });
+        }
       }
 
       // An attached image, for the app: /api/attachments/<threadId>/<file>

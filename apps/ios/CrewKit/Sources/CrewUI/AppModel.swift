@@ -402,6 +402,17 @@ public final class AppModel {
     }
   }
 
+  func reopenThread(_ id: String) async throws {
+    try await client?.post("/api/threads/\(id)/reopen")
+    if let t = done[id] ?? details[id]?.thread {
+      done[id] = nil
+      var open = t
+      open.archived = false
+      threads[id] = open
+      details[id]?.thread = open
+    }
+  }
+
   func renameThread(_ id: String, title: String) async throws {
     nonisolated struct Body: Encodable { var title: String }
     try await client?.post("/api/threads/\(id)/title", Body(title: title))

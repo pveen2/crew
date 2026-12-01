@@ -5,7 +5,7 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
 import { dmName, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
-import { RoleFace, age, closeWithUndo, useRoleLabels } from './common';
+import { RoleFace, age, closeWithUndo, reopen, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, docs: 4, done: 0 };
@@ -157,13 +157,28 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       meta: age(d.shownAt, now),
       run: () => void openDoc(d),
     }));
-    const doneEntries: Entry[] = cut(byRecent(Object.values(done)), RECENT.done).map((t) => ({
-      value: `done:${t.id}`,
-      label: t.title,
-      icon: icon('checkCircle'),
-      meta: `Done · ${age(t.updatedAt, now)}`,
-      run: () => navigate({ name: 'thread', threadId: t.id }),
-    }));
+    // Each done thread opens; once something is typed it can also be reopened from here
+    // (not one still in its Undo moment: Undo is the way back for that one).
+    const doneEntries: Entry[] = cut(byRecent(Object.values(done)), RECENT.done).flatMap((t) => [
+      {
+        value: `done:${t.id}`,
+        label: t.title,
+        icon: icon('checkCircle'),
+        meta: `Done · ${age(t.updatedAt, now)}`,
+        run: () => navigate({ name: 'thread', threadId: t.id }),
+      },
+      ...(typed && !closing[t.id]
+        ? [
+            {
+              value: `reopen:${t.id}`,
+              label: `Reopen: ${t.title}`,
+              keywords: ['reopen', 'undo', 'not done', 'unarchive', 'open again'],
+              icon: icon('reload'),
+              run: () => reopen(t.id),
+            },
+          ]
+        : []),
+    ]);
     const agentEntries: Entry[] = roles.map((r) => ({
       value: `agent:${r.name}`,
       label: `Ask the ${r.label}`,
@@ -196,7 +211,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         ]
       : [];
     // The open thread: what you can do with it, first, so ⌘K then Enter marks it done.
-    // A done thread (opened from Done or search) can still be shared, not marked done again.
+    // A done thread (opened from Done or search) can be reopened and shared, not marked done again.
     // An older done thread, not in the Done list, is known from its loaded details.
     const here = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId] ?? details[view.threadId]?.thread) : undefined;
     // Same as the Share button in the thread's header: the lead's chat, when the server can share.
@@ -204,9 +219,20 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const hereEntries: Entry[] = here
       ? [
           // Not while it is being marked done (Undo still shows), even if an update says it is open.
-          ...(here.archived || closing[here.id]
+          ...(closing[here.id]
             ? []
-            : [
+            : here.archived
+              ? [
+                  {
+                    value: `here:reopen:${here.id}`,
+                    label: 'Reopen',
+                    keywords: ['reopen', 'undo', 'not done', 'unarchive', 'open again'],
+                    icon: icon('reload'),
+                    keys: '⌘⇧D',
+                    run: () => reopen(here.id),
+                  },
+                ]
+              : [
                 {
                   value: `here:done:${here.id}`,
                   label: 'Mark done',
