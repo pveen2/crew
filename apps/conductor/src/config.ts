@@ -128,8 +128,8 @@ export const AGENT_ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|TERM_PROGRAM
 export const REAL_HOME = homedir();
 
 /**
- * Files and folders no agent may read or write. Claude Code and Grok enforce
- * these as permission rules; Codex's sandbox blocks writes and network, not reads.
+ * Files and folders no agent may read or write. Claude Code, Grok and Antigravity
+ * enforce these as permission rules; Codex as "deny" entries in its sandbox profile.
  */
 export function denyPaths(): string[] {
   const h = REAL_HOME;

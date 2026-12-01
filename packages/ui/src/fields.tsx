@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type InputHTMLAttributes, type ReactNode } from 'react';
-import { Select, SelectContent, SelectItem, SelectItemIndicator, SelectTrigger } from '@ui-sdk/react/select';
+import { Select, SelectContent, SelectGroup, SelectGroupLabel, SelectItem, SelectItemIndicator, SelectTrigger } from '@ui-sdk/react/select';
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -225,7 +225,8 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
 export interface ChipSelectProps<V extends string> {
   label: string;
   value: V;
-  options: Array<{ value: V; label: string }>;
+  /** Options with a `group` are listed under that heading, in the order the groups first appear. */
+  options: Array<{ value: V; label: string; group?: string }>;
   onChange: (v: V) => void;
   disabled?: boolean;
   /** Shown before the selected label, e.g. a Face. */
@@ -245,14 +246,25 @@ export function ChipSelect<V extends string>({ label, value, options, onChange, 
         <Icon name="chevronDown" size={12} />
       </SelectTrigger>
       <SelectContent sideOffset={4} align="start" className="cr-pop cr-menu">
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value} label={o.label} className="cr-menu__item">
-            <span className="cr-menu__label">{o.label}</span>
-            <SelectItemIndicator className="cr-menu__check">
-              <Icon name="check" size={13} />
-            </SelectItemIndicator>
-          </SelectItem>
-        ))}
+        {[...new Set(options.map((o) => o.group))].map((group) => {
+          const items = options
+            .filter((o) => o.group === group)
+            .map((o) => (
+              <SelectItem key={o.value} value={o.value} label={o.label} className="cr-menu__item">
+                <span className="cr-menu__label">{o.label}</span>
+                <SelectItemIndicator className="cr-menu__check">
+                  <Icon name="check" size={13} />
+                </SelectItemIndicator>
+              </SelectItem>
+            ));
+          if (group === undefined) return items;
+          return (
+            <SelectGroup key={group}>
+              <SelectGroupLabel className="cr-menu__group">{group}</SelectGroupLabel>
+              {items}
+            </SelectGroup>
+          );
+        })}
       </SelectContent>
     </Select>
   );

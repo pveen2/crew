@@ -252,6 +252,7 @@ function toSession(r: Row): SessionRow {
     role: r.role as string,
     engine: r.engine as Session['engine'],
     model: r.model as string,
+    reasoning: (r.reasoning as string | null) ?? null,
     status: r.status as SessionStatus,
     engineSessionId: (r.engine_session_id as string | null) ?? null,
     engineSessionStarted: Boolean(r.engine_session_started),
@@ -421,6 +422,7 @@ export class Store {
     'ALTER TABLE threads ADD COLUMN dm INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE inbox ADD COLUMN by_email TEXT',
     'ALTER TABLE turns ADD COLUMN cached_input_tokens INTEGER',
+    'ALTER TABLE sessions ADD COLUMN reasoning TEXT',
     ]) {
       try {
         this.db.exec(sql);
@@ -789,9 +791,9 @@ export class Store {
 
   insertSession(s: SessionRow): void {
     this.run(
-      `INSERT INTO sessions (id, thread_id, role, engine, model, status, engine_session_id, engine_session_started,
-        parent_session_id, depth, workdir, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      s.id, s.threadId, s.role, s.engine, s.model, s.status, s.engineSessionId, s.engineSessionStarted ? 1 : 0,
+      `INSERT INTO sessions (id, thread_id, role, engine, model, reasoning, status, engine_session_id, engine_session_started,
+        parent_session_id, depth, workdir, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      s.id, s.threadId, s.role, s.engine, s.model, s.reasoning ?? null, s.status, s.engineSessionId, s.engineSessionStarted ? 1 : 0,
       s.parentSessionId, s.depth, s.workdir, s.createdAt, s.updatedAt,
     );
   }

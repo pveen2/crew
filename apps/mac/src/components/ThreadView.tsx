@@ -77,6 +77,7 @@ import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, usePreviewDocs } from './PreviewPanel';
 import { QuestionAnswer } from './QuestionAnswer';
 import { ShareDialog } from './ShareDialog';
+import { modelLabel } from '../models';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
 
@@ -1600,7 +1601,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
                 {label}
               </Text>
               <Text variant="caption" tone="secondary" leading="tight" truncate>
-                Stepped in · {engineName(session.engine)} · {session.model} · {thread.title}
+                Stepped in · {engineName(session.engine)} · {modelLabel(session.engine, session.model, session.reasoning)} · {thread.title}
               </Text>
             </BlockStack>
           </InlineStack>
@@ -1611,6 +1612,12 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           </div>
         )}
         <span className="cr-spacer" />
+        {/* The model the thread owner runs on in this thread, picked when it started. */}
+        {session.depth === 0 ? (
+          <span className="header-meta header-meta--model phone-hide" title={`${engineName(session.engine)} · ${session.model}${session.reasoning ? ` · ${session.reasoning} effort` : ''}`}>
+            {modelLabel(session.engine, session.model, session.reasoning)}
+          </span>
+        ) : null}
         <span
           className="header-meta phone-hide numeric"
           title={[

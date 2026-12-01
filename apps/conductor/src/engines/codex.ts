@@ -60,7 +60,12 @@ export const codex: EngineAdapter = {
     }
 
     const cfg: Array<[string, unknown]> = [
-      ['sandbox_mode', opts.permissions === 'draft' ? 'workspace-write' : 'read-only'],
+      // A permission profile instead of sandbox_mode (the two do not mix): the same read-only or
+      // workspace-write sandbox, plus the paths no agent may read or write, as the other engines
+      // have. Codex's sandbox (Seatbelt on macOS, Landlock on Linux) refuses them to every command.
+      ['default_permissions', 'crew'],
+      ['permissions.crew.extends', opts.permissions === 'draft' ? ':workspace' : ':read-only'],
+      ['permissions.crew.filesystem', Object.fromEntries(opts.denyPaths.map((p) => [p, 'deny']))],
       ['approval_policy', 'never'],
       // Shell commands get only the core variables (PATH, HOME, …), never anything else.
       ['shell_environment_policy.inherit', 'core'],

@@ -7,6 +7,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMessage, CreateThreadRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import type { Runtime } from './runtime.ts';
+import { parseModel } from '@crew/sdk/define';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
@@ -297,7 +298,13 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'POST' && !id) {
           const body = await readJson<CreateThreadRequest>(req);
           if (!body.text?.trim() && !body.attachments?.length) return send(res, 400, { error: 'text or an image is required' });
-          return send(res, 200, await runtime.createThread(body.text, body.role, body.attachments, Array.isArray(body.benched) ? body.benched.map(String) : [], email));
+          const model = typeof body.model === 'string' ? body.model : undefined;
+          try {
+            if (model?.trim()) parseModel(model.trim());
+          } catch (err) {
+            return send(res, 400, { error: (err as Error).message });
+          }
+          return send(res, 200, await runtime.createThread(body.text, body.role, body.attachments, Array.isArray(body.benched) ? body.benched.map(String) : [], email, model));
         }
         if (req.method === 'GET' && id && !action) {
           const detail = runtime.threadDetail(id);

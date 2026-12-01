@@ -1341,6 +1341,11 @@
   display: inline-flex;
   color: var(--cr-color-text-secondary);
 }
+.cr-menu__group {
+  padding: var(--cr-space-150) var(--cr-space-250) var(--cr-space-050);
+  color: var(--cr-color-text-tertiary);
+  font-size: var(--cr-font-size-288);
+}
 .cr-menu__separator {
   height: 1px;
   margin: var(--cr-space-100) calc(-1 * var(--cr-space-100));

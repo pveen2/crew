@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   BlockStack,
+  ChipSelect,
   Composer,
   IconButton,
   InlineStack,
@@ -17,7 +18,28 @@ import { Toggle } from '@ui-sdk/react/toggle';
 import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, age, useNow, usePersonName } from './common';
+import { PersonFace, RoleFace, RoleFaces, age, engineName, useNow, usePersonName } from './common';
+import { modelLabel, signedInModels } from '../models';
+
+/** The model picker's value for "the model in the team's agent.ts". */
+export const TEAM_MODEL = 'team';
+
+/**
+ * The lead's model choices, grouped by engine: the team's own first, then each model on a
+ * signed-in engine. `TEAM_MODEL` stands for the team's.
+ */
+export function useLeadModelOptions(): Array<{ value: string; label: string; group?: string }> {
+  const roles = useApp((s) => s.roles);
+  const connections = useApp((s) => s.connections);
+  const lead = roles.find((r) => r.isLead);
+  return useMemo(
+    () => [
+      { value: TEAM_MODEL, label: lead ? `Team default (${modelLabel(lead.engine, lead.model)})` : 'Team default' },
+      ...signedInModels(connections).map((m) => ({ value: m.ref, label: m.label, group: engineName(m.engine) })),
+    ],
+    [lead, connections],
+  );
+}
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
@@ -32,6 +54,11 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const role = initialRole ?? lead;
   const roleLabel = roles.find((r) => r.name === role)?.label ?? role;
   const [benched, setBenched] = useState<string[]>([]);
+  // The lead's model for this thread: Settings' default until picked here. Fixed once the thread starts.
+  const defaultModel = useApp((s) => s.defaultModel);
+  const modelOptions = useLeadModelOptions();
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const model = [pickedModel, defaultModel].find((v) => v && modelOptions.some((o) => o.value === v)) ?? TEAM_MODEL;
   // Only the lead calls specialists, so the team row is for threads it owns.
   const specialists = role === lead ? roles.filter((r) => !r.isLead) : [];
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
@@ -44,10 +71,17 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
     setBusy(true);
     setError('');
     try {
-      await createThread(text.trim(), role, images.files, role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : []);
+      await createThread(
+        text.trim(),
+        role,
+        images.files,
+        role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
+        role === lead && model !== TEAM_MODEL ? model : undefined,
+      );
       setText('');
       images.clear();
       setBenched([]);
+      setPickedModel(null);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -84,7 +118,12 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               mentions={mentions}
               disabled={!online}
               placeholder={role === lead ? 'Ask the team anything, or @ an agent…' : `Ask the ${roleLabel}…`}
-              leading={images.button}
+              leading={
+                <>
+                  {images.button}
+                  {role === lead ? <ChipSelect label="Model for this thread" value={model} options={modelOptions} onChange={setPickedModel} disabled={busy} /> : null}
+                </>
+              }
               trailing={
                 <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || busy || !online} onClick={() => void submit()} />
               }

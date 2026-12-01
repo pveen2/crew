@@ -759,20 +759,30 @@ export class Runtime {
   // -------------------------------------------------------------------------
   // Threads and messages
 
-  private createSession(crew: LoadedCrew, threadId: string, agentName: string, parent: SessionRow | null): SessionRow {
+  /** `pick`: a model the owner chose for this session instead of the agent's (parsed ModelRef). */
+  private createSession(
+    crew: LoadedCrew,
+    threadId: string,
+    agentName: string,
+    parent: SessionRow | null,
+    pick?: ReturnType<typeof parseModel>,
+  ): SessionRow {
     const agent = crew.agents[agentName];
     if (!agent) throw new Error(`Unknown agent "${agentName}"`);
     const id = newId('s');
     const now = Date.now();
+    const engine = pick?.engine ?? agent.engine;
     const session: SessionRow = {
       id,
       threadId,
       role: agent.name,
-      engine: agent.engine,
-      model: agent.model,
+      engine,
+      model: pick?.model ?? agent.model,
+      // A picked model brings its own effort (none: the engine's default); otherwise the agent's applies.
+      reasoning: pick ? (pick.reasoning ?? '') : null,
       status: 'idle',
       // Claude Code and Grok accept a session id up front; Codex and Antigravity report their own.
-      engineSessionId: agent.engine === 'codex' || agent.engine === 'antigravity' ? null : randomUUID(),
+      engineSessionId: engine === 'codex' || engine === 'antigravity' ? null : randomUUID(),
       engineSessionStarted: false,
       parentSessionId: parent?.id ?? null,
       depth: parent ? parent.depth + 1 : 0,
@@ -785,10 +795,20 @@ export class Runtime {
     return session;
   }
 
-  async createThread(text: string, roleName?: string, uploads?: AttachmentUpload[], benchedNames: string[] = [], by: string | null = null): Promise<Thread> {
+  /** `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); default: its agent.ts. */
+  async createThread(
+    text: string,
+    roleName?: string,
+    uploads?: AttachmentUpload[],
+    benchedNames: string[] = [],
+    by: string | null = null,
+    model?: string,
+  ): Promise<Thread> {
     const crew = await loadCrew();
     const role = roleName ?? crew.lead;
     if (!crew.agents[role]) throw new Error(`Unknown agent "${role}". Agents: ${Object.keys(crew.agents).join(', ')}`);
+    const pick = model?.trim() ? parseModel(model.trim()) : undefined;
+    if (pick && crew.agents[role]!.permissions === 'code' && pick.engine !== 'claude-code') throw new Error(`The ${role} runs on claude-code only`);
     const benched = [...new Set(benchedNames)];
     for (const name of benched) {
       const a = crew.agents[name];
@@ -803,7 +823,7 @@ export class Runtime {
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
     // Insert the thread first (sessions reference it), then point it at its root.
     this.store.insertThread(thread);
-    const root = this.createSession(crew, threadId, role, null);
+    const root = this.createSession(crew, threadId, role, null, pick);
     this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, threadId);
     const saved = this.withMeta(this.store.thread(threadId)!);
     this.broadcast({ kind: 'thread', thread: saved });
@@ -1397,7 +1417,7 @@ export class Runtime {
         workdir: session.workdir,
         runDir: join(paths.run, session.id),
         model: session.model,
-        reasoning: agent.reasoning,
+        reasoning: session.reasoning == null ? agent.reasoning : session.reasoning || undefined,
         permissions: agent.permissions,
         mcpServers: this.buildMcp(crew, agent, session, canDelegate),
         denyPaths: denyPaths(),
