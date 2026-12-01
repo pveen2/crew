@@ -1,6 +1,6 @@
 // New thread and Threads: no v5 design, composed from the system in the same style.
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BlockStack,
   Composer,
@@ -44,7 +44,6 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const ref = useRef<HTMLTextAreaElement>(null);
 
   const submit = async () => {
     if ((!text.trim() && !images.files.length) || busy || blocked) return;
@@ -91,7 +90,6 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
           <BlockStack gap="200" {...images.dropProps}>
             <AttachmentTray files={images.files} onRemove={images.remove} />
             <Composer
-              ref={ref}
               enterSends={!isPhoneTouch()}
               size="tall"
               label="New thread"
