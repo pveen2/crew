@@ -60,6 +60,10 @@ function Highlight({ text, query }: { text: string; query: string }) {
 function useMessageHits(query: string, open: boolean): SearchHit[] {
   const [found, setFound] = useState<{ q: string; hits: SearchHit[] }>({ q: '', hits: [] });
   const q = query.trim();
+  // Closed: forget them, so the same words typed again later wait for a fresh answer.
+  useEffect(() => {
+    if (!open) setFound({ q: '', hits: [] });
+  }, [open]);
   useEffect(() => {
     if (!open || q.length < 2) return;
     let live = true;

@@ -791,8 +791,9 @@ export async function loadThread(threadId: string): Promise<void> {
           events: [...d.events, ...newer],
         },
       },
-      // A closed (archived) thread can be viewed by link, but never rejoins the active list.
-      threads: d.thread.archived ? s.threads : { ...s.threads, [threadId]: d.thread },
+      // A closed (archived) thread can be viewed by link, but never rejoins the active list; nor
+      // does one whose close waits for its Undo moment.
+      threads: d.thread.archived || s.closing[threadId] ? s.threads : { ...s.threads, [threadId]: d.thread },
       preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
     };
   });
@@ -1428,7 +1429,10 @@ export function closeThread(
  */
 window.addEventListener('pagehide', () => {
   if (!conn || !pendingCloses.size) return;
-  for (const [threadId, close] of pendingCloses) {
+  // Out of the queue first: dismissing a toast then cannot send the same close a second time.
+  const closes = [...pendingCloses];
+  pendingCloses.clear();
+  for (const [threadId, close] of closes) {
     window.clearTimeout(close.timer);
     close.onSent?.();
     void fetch(`${conn.url}/api/threads/${threadId}/archive`, {
@@ -1437,7 +1441,6 @@ window.addEventListener('pagehide', () => {
       headers: { ...(conn.token && { authorization: `Bearer ${conn.token}` }), 'content-type': 'application/json' },
     }).catch(() => undefined);
   }
-  pendingCloses.clear();
   set({ closing: {} });
 });
 

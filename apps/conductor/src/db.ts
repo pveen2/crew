@@ -974,52 +974,60 @@ export class Store {
     type Hit = { kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number };
     const hits = new Map<string, Hit>();
 
-    // Messages, and edits of queued ones, that contain the words; newest first, enough rows to fill
-    // `limit` threads even when one thread matches a lot.
-    const rows = this.all(
-      `SELECT id, thread_id, session_id, type, body, ts FROM events
-       WHERE (type = 'message' OR (type = 'message_delivery' AND body LIKE '%"state":"edited"%')) AND body LIKE ? ESCAPE '\\'
-       ORDER BY id DESC LIMIT 500`,
-      inJson,
-    );
-    // What became of queued messages in those threads: the latest edit, or taken back.
-    const threadIds = [...new Set(rows.map((r) => r.thread_id as string))];
-    const fate = new Map<number, { removed?: boolean; editId?: number; text?: string }>();
-    if (threadIds.length) {
-      const changes = this.all(
-        `SELECT id, body FROM events WHERE type = 'message_delivery' AND thread_id IN (${threadIds.map(() => '?').join(',')})
-         AND (body LIKE '%"state":"edited"%' OR body LIKE '%"state":"removed"%') ORDER BY id`,
-        ...threadIds,
+    // Messages, and edits of queued ones, that contain the words; newest first, a page at a time
+    // until `limit` threads are found (old edits and taken-back messages are skipped below).
+    const page = (before: number) =>
+      this.all(
+        `SELECT id, thread_id, session_id, type, body, ts FROM events
+         WHERE id < ? AND (type = 'message' OR (type = 'message_delivery' AND body LIKE '%"state":"edited"%')) AND body LIKE ? ESCAPE '\\'
+         ORDER BY id DESC LIMIT 500`,
+        before,
+        inJson,
       );
-      for (const c of changes) {
-        const d = JSON.parse(c.body as string) as { messageId: number; state: string; text?: string };
-        const f = fate.get(d.messageId) ?? {};
-        fate.set(d.messageId, d.state === 'removed' ? { ...f, removed: true } : { ...f, editId: c.id as number, text: d.text });
+    // Up to 10 pages (5000 matching rows): enough for any real history, and a bound on the work.
+    for (let before = Number.MAX_SAFE_INTEGER, pages = 0; pages < 10 && hits.size < limit; pages++) {
+      const rows = page(before);
+      if (!rows.length) break;
+      before = rows[rows.length - 1]!.id as number;
+      // What became of queued messages in those threads: the latest edit, or taken back.
+      const threadIds = [...new Set(rows.map((r) => r.thread_id as string))].filter((id) => !hits.has(`thread:${id}`));
+      const fate = new Map<number, { removed?: boolean; editId?: number; text?: string }>();
+      if (threadIds.length) {
+        const changes = this.all(
+          `SELECT id, body FROM events WHERE type = 'message_delivery' AND thread_id IN (${threadIds.map(() => '?').join(',')})
+           AND (body LIKE '%"state":"edited"%' OR body LIKE '%"state":"removed"%') ORDER BY id`,
+          ...threadIds,
+        );
+        for (const c of changes) {
+          const d = JSON.parse(c.body as string) as { messageId: number; state: string; text?: string };
+          const f = fate.get(d.messageId) ?? {};
+          fate.set(d.messageId, d.state === 'removed' ? { ...f, removed: true } : { ...f, editId: c.id as number, text: d.text });
+        }
       }
-    }
-    for (const r of rows) {
-      const id = r.thread_id as string;
-      if (hits.has(`thread:${id}`)) continue;
-      const body = JSON.parse(r.body as string) as { role?: string; text?: string; from?: string; by?: string; messageId?: number };
-      // The message this row is about, and its words now.
-      const messageId = r.type === 'message' ? (r.id as number) : body.messageId!;
-      const f = fate.get(messageId);
-      if (f?.removed) continue;
-      if (r.type === 'message_delivery' && f?.editId !== r.id) continue; // an older edit
-      if (r.type === 'message' && f?.editId !== undefined) continue; // the words before an edit
-      const text = r.type === 'message' ? body.text : f?.text;
-      // The JSON can match on a key or an escape; the words themselves must.
-      if (typeof text !== 'string' || !text.toLowerCase().includes(needle)) continue;
-      type Author = { role?: string; from?: string; by?: string; sessionId?: string };
-      const message: Author | undefined = r.type === 'message' ? { ...body, sessionId: r.session_id as string } : (this.event(messageId) as Author | undefined);
-      if (!message) continue;
-      const sessionId = message.sessionId ?? '';
-      // Who wrote it: a person (email, or "you" on a Mac), or an agent (its role).
-      const by =
-        message.role === 'user'
-          ? (message.by ?? (message.from && message.from !== 'owner' ? message.from : 'you'))
-          : (this.session(sessionId)?.role ?? '');
-      hits.set(`thread:${id}`, { kind: 'thread', id, by, text, ts: r.ts as number });
+      for (const r of rows) {
+        const id = r.thread_id as string;
+        if (hits.has(`thread:${id}`)) continue;
+        const body = JSON.parse(r.body as string) as { role?: string; text?: string; from?: string; by?: string; messageId?: number };
+        // The message this row is about, and its words now.
+        const messageId = r.type === 'message' ? (r.id as number) : body.messageId!;
+        const f = fate.get(messageId);
+        if (f?.removed) continue;
+        if (r.type === 'message_delivery' && f?.editId !== r.id) continue; // an older edit
+        if (r.type === 'message' && f?.editId !== undefined) continue; // the words before an edit
+        const text = r.type === 'message' ? body.text : f?.text;
+        // The JSON can match on a key or an escape; the words themselves must.
+        if (typeof text !== 'string' || !text.toLowerCase().includes(needle)) continue;
+        type Author = { role?: string; from?: string; by?: string; sessionId?: string };
+        const message: Author | undefined = r.type === 'message' ? { ...body, sessionId: r.session_id as string } : (this.event(messageId) as Author | undefined);
+        if (!message) continue;
+        const sessionId = message.sessionId ?? '';
+        // Who wrote it: a person (email, or "you" on a Mac), or an agent (its role).
+        const by =
+          message.role === 'user'
+            ? (message.by ?? (message.from && message.from !== 'owner' ? message.from : 'you'))
+            : (this.session(sessionId)?.role ?? '');
+        hits.set(`thread:${id}`, { kind: 'thread', id, by, text, ts: r.ts as number });
+      }
     }
 
     // DMs: only the ones `email` is in, so other people's cannot crowd them out.

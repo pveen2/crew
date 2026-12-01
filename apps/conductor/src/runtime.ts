@@ -2181,9 +2181,21 @@ export function matchSnippet(text: string, query: string, width = 140): string {
     .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const at = flat.toLowerCase().indexOf(query.toLowerCase());
+  let at = flat.toLowerCase().indexOf(query.toLowerCase());
+  // The words themselves have marks (ENV_TOKEN, *nix): find them in the text with its marks kept.
+  if (at < 0) {
+    const kept = text.replace(/\s+/g, ' ').trim();
+    const i = kept.toLowerCase().indexOf(query.toLowerCase());
+    if (i >= 0) return cutAround(kept, i, query.length, width);
+    at = 0;
+  }
+  return cutAround(flat, at, query.length, width);
+}
+
+/** `width` characters of `flat` around position `at`, with … where it was cut. */
+function cutAround(flat: string, at: number, length: number, width: number): string {
   if (flat.length <= width) return flat;
-  const start = Math.max(0, Math.min(at - Math.floor((width - query.length) / 3), flat.length - width));
+  const start = Math.max(0, Math.min(at - Math.floor((width - length) / 3), flat.length - width));
   const cut = flat.slice(start, start + width);
   return `${start > 0 ? '…' : ''}${cut}${start + width < flat.length ? '…' : ''}`;
 }

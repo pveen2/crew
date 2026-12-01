@@ -359,16 +359,8 @@ ipcMain.handle('crew:notify', (event, n) => {
   note.on('close', () => notifications.get(tag) === note && notifications.delete(tag));
   notifications.set(tag, note);
   note.show();
-  // A new page (sign-out, another server, a reload) takes the old ones away: they can show
-  // someone's DM, and their click goes to a page that is gone.
-  if (!watchedSenders.has(sender)) {
-    watchedSenders.add(sender);
-    sender.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument) clearNotifications();
-    });
-  }
 });
-const watchedSenders = new WeakSet();
+/** All notifications go: a new page (sign-out, another server, a reload) or a closed window. */
 function clearNotifications() {
   for (const note of notifications.values()) note.close();
   notifications.clear();
@@ -414,6 +406,13 @@ function createWindow() {
       webviewTag: true, // the browser tab in the preview panel
     },
   });
+
+  // Notifications can show someone's DM, and their click goes to the page that made them: they
+  // go when that page does (sign-out, another server, a reload) or the window closes.
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) clearNotifications();
+  });
+  win.on('closed', clearNotifications);
 
   // Web links open in the browser tab of the preview panel, as in T3 Code. Cmd-click (a background
   // tab) still opens the system browser, and so does a link when no thread is on screen.

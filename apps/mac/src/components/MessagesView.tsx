@@ -34,14 +34,19 @@ export function DmView({ dmId }: { dmId: string }) {
   const viewing = useApp((s) => s.presence[dmId]?.viewing);
   const online = useApp((s) => s.online);
 
-  // Looking at a DM reads it, including what arrives while it is open; not while the app is in the background.
+  // Looking at a DM reads it, including what arrives while it is open; not while another app is
+  // in front (visible but not focused counts as away, as for notifications and the badge).
   useEffect(() => {
     const look = () => {
-      if (document.visibilityState === 'visible' && messages) markDmSeen(dmId);
+      if (document.visibilityState === 'visible' && document.hasFocus() && messages) markDmSeen(dmId);
     };
     look();
     document.addEventListener('visibilitychange', look);
-    return () => document.removeEventListener('visibilitychange', look);
+    window.addEventListener('focus', look);
+    return () => {
+      document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('focus', look);
+    };
   }, [dmId, dm?.updatedAt, Boolean(messages)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!dm || loadError) {

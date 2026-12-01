@@ -6,7 +6,7 @@
 // the home-screen icon on the web) counts the "Needs you" threads plus unread DMs.
 
 import type { CrewEvent, InboxItem } from '@crew/protocol';
-import { dmName, dmUnread, getState, isMine, navigate, onLiveEvent, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
+import { dmName, dmUnread, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
 
 /** What a notification opens: `thread:<id>` or `dm:<id>`. */
 type Tag = `thread:${string}` | `dm:${string}`;
@@ -87,13 +87,26 @@ function remember(s: AppState): void {
 /** The parts of the state this reads: the rest (streamed text, presence) changes often and is skipped. */
 let lastSeen: unknown[] = [];
 
+/**
+ * My threads whose lead was working when the connection dropped. Their turn_done may come while
+ * offline, and the server does not replay it: back online, one that is idle now finished.
+ */
+let workingWhenOffline: Set<string> | null = null;
+let wasOnline = false;
+
 function check(): void {
   const s = getState();
   const watched = [s.connection, s.inbox, s.threads, s.done, s.details, s.dms, s.dmSeen, s.inboxRead, s.view, s.notify, s.teamName, s.me];
   if (watched.length === lastSeen.length && watched.every((v, i) => v === lastSeen[i])) return;
   lastSeen = watched;
   updateBadge(s);
-  if (s.connection !== 'online') return;
+  if (s.connection !== 'online') {
+    if (wasOnline && primed) workingWhenOffline = new Set(Object.values(s.threads).filter((t) => t.status === 'running' && isMine(t, s.me)).map((t) => t.id));
+    wasOnline = false;
+    return;
+  }
+  const backOnline = !wasOnline;
+  wasOnline = true;
   if (!primed) {
     // The first snapshot: what was already waiting is not news.
     primed = true;
@@ -129,6 +142,15 @@ function check(): void {
     notes.push({ title: name, body: group ? `${personName(last.by, s.people)}: ${text}` : text, tag: `dm:${d.id}` });
   }
 
+  // Back online: a thread of mine that was working and is idle now finished while I was offline.
+  if (backOnline && workingWhenOffline) {
+    for (const id of workingWhenOffline) {
+      const t = s.threads[id];
+      if (t?.status === 'idle' && !s.closing[id] && !waitsOnMe(s, id)) notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
+    }
+    workingWhenOffline = null;
+  }
+
   if (!notes.length || !s.notify || inFront()) return;
   if (notes.length > AT_ONCE) {
     const first = notes[0]!;
@@ -147,11 +169,19 @@ function onEvent(e: CrewEvent): void {
   const s = getState();
   const t = s.threads[e.threadId];
   if (!t || t.rootSessionId !== e.sessionId || !isMine(t, s.me) || s.closing[t.id]) return;
-  // Something waits on me there: that notifies on its own.
-  if (Object.values(s.inbox).some((i) => i.threadId === t.id && i.createdAt >= e.ts - 5000)) return;
+  // Something new there notifies me on its own (a question, an approval): no second one.
+  if (waitsOnMe(s, t.id, e.ts - 5000)) return;
   if (!s.notify || inFront()) return;
-  const lead = labels(s)[t.roles[0] ?? ''] ?? 'The team';
-  show(t.title, `${lead} finished`, `thread:${t.id}`);
+  show(t.title, `${leadOf(s, t)} finished`, `thread:${t.id}`);
+}
+
+/** An item in this thread that notifies me itself (since `since`): for me, and of a kind that notifies. */
+function waitsOnMe(s: AppState, threadId: string, since = 0): boolean {
+  return Object.values(s.inbox).some((i) => i.threadId === threadId && i.createdAt >= since && NOTIFY_KINDS.has(i.kind) && forMe(i, s.me));
+}
+
+function leadOf(s: AppState, t: { roles: string[] }): string {
+  return labels(s)[t.roles[0] ?? ''] ?? 'The team';
 }
 
 /** Starts watching the store; once, at start-up. */
