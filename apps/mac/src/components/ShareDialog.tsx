@@ -42,7 +42,10 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
   return (
     <Modal open onClose={onClose} title="Share this thread" className="share-dialog">
       <BlockStack gap="400">
-        {share ? (
+        {share === undefined ? (
+          // Not loaded yet (opened from ⌘K before the thread): no Create link, which would update a link it may already have.
+          <Spinner label="Loading" />
+        ) : share ? (
           <>
             <Text tone="secondary">
               Anyone with the link can read the thread as it was {ago(share.sharedAt, now)}, without signing in. They cannot reply.
@@ -72,7 +75,7 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
           <Button variant="secondary" onClick={onClose}>
             Done
           </Button>
-          {share ? (
+          {share === undefined ? null : share ? (
             <Button disabled={busy} icon="reload" onClick={() => void act(() => shareThread(threadId))}>
               Update to now
             </Button>

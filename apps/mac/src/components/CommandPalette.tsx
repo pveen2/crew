@@ -105,6 +105,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const threads = useApp((s) => s.threads);
   const sharing = useApp((s) => s.sharing);
   const shares = useApp((s) => s.shares);
+  const details = useApp((s) => s.details);
+  const closing = useApp((s) => s.closing);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
   const roles = useApp((s) => s.roles);
@@ -195,12 +197,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       : [];
     // The open thread: what you can do with it, first, so ⌘K then Enter marks it done.
     // A done thread (opened from Done or search) can still be shared, not marked done again.
-    const here = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId]) : undefined;
+    // An older done thread, not in the Done list, is known from its loaded details.
+    const here = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId] ?? details[view.threadId]?.thread) : undefined;
     // Same as the Share button in the thread's header: the lead's chat, when the server can share.
     const canShare = Boolean(here && sharing && view.name === 'thread' && (!view.sessionId || view.sessionId === here.rootSessionId));
     const hereEntries: Entry[] = here
       ? [
-          ...(here.archived
+          // Not while it is being marked done (Undo still shows), even if an update says it is open.
+          ...(here.archived || closing[here.id]
             ? []
             : [
                 {
@@ -248,7 +252,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'People', entries: peopleEntries },
       { label: 'Go to', entries: goEntries },
     ].filter((g) => g.entries.length);
-  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares]);
+  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);
