@@ -11,17 +11,23 @@ import { Runtime } from './runtime.ts';
 import { costOf, loadPrices, onPrices } from './pricing.ts';
 import { startServer } from './server.ts';
 import { accessEnabled } from './access.ts';
+import { startTeamSync } from './team-sync.ts';
 
 // The team may sit in another repo without Crew's packages installed.
 resolveTeamImportsFrom(import.meta.url);
 
 ensureDirs();
 
+// A team from GitHub: its first snapshot, then a check every minute.
+let pinnedTeamRoots = (): string[] => [];
+await startTeamSync(() => pinnedTeamRoots());
+
 // Fail early if the team definition is broken.
 const crew = await loadCrew();
 
 const store = new Store(paths.db, { attachments: paths.attachments });
 const runtime = new Runtime(store);
+pinnedTeamRoots = () => runtime.pinnedTeamRoots();
 const interrupted = runtime.recover();
 
 // List prices for engines that report only tokens. Unpriced turns get priced from the kept

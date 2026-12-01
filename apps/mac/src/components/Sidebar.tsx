@@ -50,9 +50,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const now = useNow(1000);
-  const appUpdate = useUpdateWaiting(window.crewHost?.updateCheck);
-  const teamUpdate = useUpdateWaiting(window.crewHost?.teamCheck);
-  const update = appUpdate ?? teamUpdate;
+  const update = useUpdateWaiting(window.crewHost?.updateCheck);
 
   /**
    * What waits on me, newest first, by thread. A closed thread still counts. On a team server a

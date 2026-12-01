@@ -252,7 +252,11 @@ cd ~/crew-app && pnpm install --frozen-lockfile
 
 ```sh
 CREW_HOME=/home/crew/.crew
-CREW_TEAM_DIR=/home/crew/team/<team folder, e.g. crew>
+CREW_TEAM_DIR=/home/crew/team-snapshots/current/<team folder, e.g. crew>
+CREW_TEAM_AUTO_UPDATE=1
+CREW_TEAM_CLONE=/home/crew/team
+CREW_TEAM_SNAPSHOTS=/home/crew/team-snapshots
+CREW_TEAM_BRANCH=<the team's branch, e.g. main>
 CREW_PORT=4317
 CREW_TOKEN=<openssl rand -base64 36>
 CREW_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com
@@ -332,10 +336,21 @@ to `/usr/local/sbin/crew-update` (root-owned, 755), not from `crew`'s checkout,
 or an agent could edit what root runs. When `deploy/update.sh` changes in the
 repo, log it and leave the copy alone; the owner updates it over SSH.
 
-1. **Team repo:** `git -C ~/team fetch origin <branch>`; if `HEAD` differs from
-   `origin/<branch>`, `git reset --hard origin/<branch>` (the server never edits
-   it). No restart needed: team files are re-imported on every call. If the team
-   repo has its own `package.json`/lockfile that changed, run its install too.
+1. **Team repo:** not pulled by this script. With `CREW_TEAM_AUTO_UPDATE=1`
+   the conductor treats `CREW_TEAM_CLONE` (`~/team`) as a cache nobody edits:
+   every minute it fetches `CREW_TEAM_BRANCH` from `CREW_TEAM_REMOTE` (default
+   `origin`), exports a new commit whole into `~/team-snapshots/<sha>` (via a
+   temp folder, never changed after), checks it in a child process (loads it
+   and writes every agent's files, `team-check.ts`) and switches the symlink
+   `~/team-snapshots/current` to it in one rename. `CREW_TEAM_DIR` points
+   through that symlink; each turn resolves it once, so a running turn keeps
+   its snapshot and the next one gets the new commit. No restart. A failed
+   fetch, export or check keeps the current snapshot (logged once as `[team] …`
+   in the conductor's journal). Snapshots replaced over a day ago, and not in
+   use by a turn, are deleted. Snapshots have no `node_modules`: team files
+   import only what Crew provides (`@crew/*`, `zod`; see
+   `packages/sdk/src/resolve.ts`). Links in brand files and skills are copied
+   only when they point inside the team's repo.
 2. **Product repo:** `git -C ~/crew-app fetch origin main`; if behind:
    - `git reset --hard origin/main`; if `pnpm-lock.yaml` changed,
      `pnpm install --frozen-lockfile`.

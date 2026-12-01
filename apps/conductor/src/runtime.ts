@@ -58,6 +58,8 @@ interface RunningTurn {
   done: Promise<TurnOutcome>;
   /** Set while the engine can take an owner message into this turn. */
   steer: Steer | null;
+  /** The team as this turn loaded it: one snapshot for the whole turn (team-sync.ts). */
+  crew?: LoadedCrew;
 }
 
 export interface TurnOutcome {
@@ -1353,8 +1355,9 @@ export class Runtime {
     let endTurnDraft = () => {};
     try {
       const crew = await loadCrew();
+      this.running.get(sessionId)!.crew = crew;
       const agent = crew.agents[session.role];
-      if (!agent) throw new Error(`Agent "${session.role}" no longer exists in packages/crew/agent`);
+      if (!agent) throw new Error(`Agent "${session.role}" is no longer on the team`);
       const limits = crew.limits;
       const minutes = session.depth === 0 ? limits.threadTurnTimeoutMinutes : limits.turnTimeoutMinutes;
       timer = setTimeout(() => controller.abort('timeout' satisfies AbortReason), minutes * 60_000);
@@ -1560,7 +1563,8 @@ export class Runtime {
   async handleTool(sessionId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
     const session = this.store.session(sessionId);
     if (!session) throw new Error('Unknown session');
-    const crew = await loadCrew();
+    // The team this turn started with, not a newer one that arrived meanwhile.
+    const crew = this.running.get(sessionId)?.crew ?? (await loadCrew());
     const agent = crew.agents[session.role];
     if (!agent) throw new Error(`Agent "${session.role}" no longer exists`);
 
@@ -1785,6 +1789,8 @@ export class Runtime {
   private async callSubagent(crew: LoadedCrew, caller: SessionRow, sub: LoadedAgent, brief: string, signal: AbortSignal): Promise<string> {
     if (caller.depth > 0) throw new Error('Specialists do not delegate. Do the work yourself or report what is missing.');
     if (!brief.trim()) throw new Error('The brief is empty.');
+    // The specialist's turn loads the team as it is now: it may have been removed since this turn started.
+    if (!(await loadCrew()).agents[sub.name]) throw new Error(`${sub.label} was removed from the team by an update. Do this part yourself or with the specialists you have.`);
 
     // Reuse this caller's earlier session with the specialist, unless it is busy.
     const existing = this.store
@@ -2093,6 +2099,11 @@ export class Runtime {
       this.refreshThread(threadId);
     }
     return turns.length;
+  }
+
+  /** The team folders running turns use (team-sync.ts never deletes them). */
+  pinnedTeamRoots(): string[] {
+    return [...this.running.values()].flatMap((r) => (r.crew ? [r.crew.root] : []));
   }
 
   async shutdown(): Promise<void> {

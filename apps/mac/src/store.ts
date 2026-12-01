@@ -99,9 +99,6 @@ declare global {
       /** Switches the team and restarts the conductor; resolves with an error message, or null. */
       teamSet?: (next: TeamSource) => Promise<string | null>;
       teamChooseFolder?: () => Promise<string | null>;
-      /** New commits for a GitHub team, or null. */
-      teamCheck?: () => Promise<UpdateInfo | null>;
-      teamApply?: () => Promise<string | null>;
       openExternal?: (url: string) => Promise<void>;
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;

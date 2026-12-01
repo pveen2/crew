@@ -1,6 +1,6 @@
 # /etc/systemd/system/crew-update.timer
 [Unit]
-Description=Check GitHub for Crew and team updates every 2 minutes
+Description=Check GitHub for Crew updates every 2 minutes
 
 [Timer]
 OnBootSec=2min

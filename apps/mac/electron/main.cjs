@@ -155,6 +155,18 @@ async function launchConductor() {
           ELECTRON_RUN_AS_NODE: '1',
           PATH: (cachedPath ??= loginPath()),
           CREW_TEAM_DIR: process.env.CREW_TEAM_DIR || teams.teamDir(team),
+          // A GitHub team: the conductor keeps it on the branch's latest commit
+          // (snapshots behind a symlink). Never a folder team or a CREW_TEAM_DIR
+          // override: those run as they are, and an inherited 1 is overridden.
+          ...(team.kind === 'github' && !process.env.CREW_TEAM_DIR
+            ? {
+                CREW_TEAM_AUTO_UPDATE: '1',
+                CREW_TEAM_CLONE: teams.cloneDir(team.repo),
+                CREW_TEAM_SNAPSHOTS: teams.snapshotsDir(team.repo, team.branch),
+                CREW_TEAM_REMOTE: 'origin',
+                CREW_TEAM_BRANCH: team.branch,
+              }
+            : { CREW_TEAM_AUTO_UPDATE: '0' }),
         },
         stdio: ['ignore', log, log],
       },
@@ -192,7 +204,7 @@ app.on('before-quit', () => {
   conductorChild?.kill('SIGTERM');
 });
 
-// The Team screen and the sidebar's team update button.
+// The Team screen.
 ipcMain.handle('crew:team-info', async () => ({ supported: ownsConductor(), ...(await teams.info()) }));
 ipcMain.handle('crew:team-set', async (_e, next) => {
   if (!ownsConductor()) return 'Only the installed Crew app runs its own team. From a checkout, set CREW_TEAM_DIR in .env.local.';
@@ -208,16 +220,6 @@ ipcMain.handle('crew:team-choose-folder', async (e) => {
   const win = BrowserWindow.fromWebContents(e.sender);
   const r = await dialog.showOpenDialog(win, { title: 'Choose the team folder', properties: ['openDirectory'], message: 'The folder with agent/agent.ts, for example the crew folder in your repo.' });
   return r.canceled ? null : r.filePaths[0] ?? null;
-});
-ipcMain.handle('crew:team-check', () => (ownsConductor() ? teams.check() : null));
-ipcMain.handle('crew:team-apply', async () => {
-  try {
-    await teams.update();
-    await restartConductor();
-    return null;
-  } catch (err) {
-    return String(err.message || err);
-  }
 });
 
 // A sign-in running on a server (an engine or Shopify) may send the browser back

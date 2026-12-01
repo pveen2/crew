@@ -5,14 +5,17 @@
 //   { kind: 'github', repo: 'owner/name', path: 'crew', branch: 'main' }
 //   { kind: 'folder', dir: '/path/to/team' }       a folder the owner manages
 //
-// A GitHub team runs from Crew's own clone in ~/.crew/teams/<owner>__<name>,
-// made and updated with the owner's normal git sign-in. Crew never edits that
-// clone, so an update is simply moving it to the branch's latest commit. The
+// A GitHub team: Crew's own clone in ~/.crew/teams/<owner>__<name>, made with
+// the owner's normal git sign-in and used only to fetch. The conductor runs
+// ~/.crew/team-snapshots/<owner>__<name>__<branch>/current, a symlink to a read-only
+// snapshot of the branch's latest commit that it moves itself
+// (apps/conductor/src/team-sync.ts), so updates need no click and no restart.
+// Snapshots sit apart from the clones, so no repo name can land on them. The
 // owner's own checkouts of the repo are never touched.
 
 const { execFile } = require('node:child_process');
-const { existsSync, mkdirSync, readFileSync, rmSync } = require('node:fs');
-const { join, relative, resolve, sep } = require('node:path');
+const { existsSync, mkdirSync, readlinkSync, rmSync } = require('node:fs');
+const { basename, join, sep } = require('node:path');
 
 const REPO_RE = /^(?:https?:\/\/github\.com\/|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
 
@@ -24,6 +27,7 @@ function parseRepo(input) {
 
 function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir }) {
   const teamsDir = join(crewHome, 'teams');
+  const snapshotsRoot = join(crewHome, 'team-snapshots');
 
   const git = (cwd, args, timeout = 120_000) =>
     new Promise((resolvePromise, reject) =>
@@ -47,10 +51,12 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
   }
 
   const cloneDir = (repo) => join(teamsDir, repo.replace('/', '__'));
+  // One per repo and branch: a branch switch gets its own snapshots and link.
+  const snapshotsDir = (repo, branch) => join(snapshotsRoot, `${repo.replace('/', '__')}__${String(branch).replace(/[^\w.-]/g, '_')}`);
 
   /** The folder the conductor should run, for the current settings. */
   function teamDir(c = config()) {
-    if (c.kind === 'github') return join(cloneDir(c.repo), c.path);
+    if (c.kind === 'github') return join(snapshotsDir(c.repo, c.branch), 'current', c.path);
     if (c.kind === 'folder') return c.dir;
     return exampleDir;
   }
@@ -60,6 +66,8 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
     const dir = cloneDir(c.repo);
     if (existsSync(join(dir, '.git'))) return dir;
     mkdirSync(teamsDir, { recursive: true });
+    // Never clear a folder that is or holds the snapshots a conductor runs.
+    if (snapshotsRoot === dir || snapshotsRoot.startsWith(dir + sep)) throw new Error(`Refusing to replace ${dir}.`);
     rmSync(dir, { recursive: true, force: true });
     try {
       await git(teamsDir, ['clone', '--quiet', '--filter=blob:none', '--branch', c.branch, `https://github.com/${c.repo}.git`, dir], 10 * 60_000);
@@ -73,33 +81,17 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
     return dir;
   }
 
-  /**
-   * Paths in the repo whose changes count as a team update: the team folder,
-   * plus files outside it that crew.config.ts points at with '../' (brand
-   * documents, for example).
-   */
-  function watchedPaths(c, dir) {
-    const team = join(dir, c.path);
-    const paths = new Set([c.path]);
-    try {
-      const text = readFileSync(join(team, 'crew.config.ts'), 'utf8');
-      for (const m of text.matchAll(/['"`](\.\.\/[^'"`]+)['"`]/g)) {
-        const rel = relative(dir, resolve(team, m[1]));
-        if (rel && !rel.startsWith('..') && !rel.startsWith(sep)) paths.add(rel);
-      }
-    } catch {
-      // No config: only the team folder.
-    }
-    return [...paths];
-  }
+  /** Where to check that a team is a team: Crew's clone, which set() moves to the branch. */
+  const checkDir = (c) => (c.kind === 'github' ? join(cloneDir(c.repo), c.path) : teamDir(c));
 
   async function info() {
     const c = config();
-    const dir = teamDir(c);
-    const out = { ...c, teamDir: dir, ready: existsSync(join(dir, 'agent', 'agent.ts')) };
-    if (c.kind === 'github' && existsSync(join(cloneDir(c.repo), '.git'))) {
+    const out = { ...c, teamDir: teamDir(c), ready: existsSync(join(checkDir(c), 'agent', 'agent.ts')) };
+    if (c.kind === 'github') {
       try {
-        out.revision = await git(cloneDir(c.repo), ['log', '-1', '--format=%h %s']);
+        // The snapshot the conductor runs now.
+        const sha = basename(readlinkSync(join(snapshotsDir(c.repo, c.branch), 'current')));
+        out.revision = await git(cloneDir(c.repo), ['log', '-1', '--format=%h %s', sha]);
       } catch {
         // Shown without a revision.
       }
@@ -119,14 +111,14 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
       if (!repo) throw new Error('Enter the repository as owner/name, for example askphill/wakey.');
       team = { kind: 'github', repo, path: String(next.path || 'crew').replace(/^\/+|\/+$/g, ''), branch: String(next.branch || 'main').trim() };
       const dir = await ensureClone(team);
-      await git(dir, ['fetch', '--quiet', 'origin', team.branch]);
+      await git(dir, ['fetch', '--quiet', 'origin', `+refs/heads/${team.branch}:refs/remotes/origin/${team.branch}`]);
       await git(dir, ['checkout', '--quiet', '--force', '-B', team.branch, `origin/${team.branch}`]);
     } else if (next.kind === 'folder') {
       if (!next.dir) throw new Error('Choose a folder.');
       team = { kind: 'folder', dir: String(next.dir) };
     } else throw new Error(`Unknown team source: ${next.kind}`);
 
-    const dir = teamDir(team ?? { kind: 'example' });
+    const dir = checkDir(team ?? { kind: 'example' });
     if (!existsSync(join(dir, 'agent', 'agent.ts'))) {
       throw new Error(`${dir} is not a Crew team: it has no agent/agent.ts. Check the folder${team?.kind === 'github' ? ' and branch' : ''}.`);
     }
@@ -137,37 +129,7 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
     writeSettings(settings);
   }
 
-  /** A waiting team update for the sidebar, or null (only GitHub teams have them). */
-  async function check() {
-    const c = config();
-    if (c.kind !== 'github') return null;
-    const dir = cloneDir(c.repo);
-    if (!existsSync(join(dir, '.git'))) return null;
-    try {
-      await git(dir, ['fetch', '--quiet', 'origin', c.branch]);
-      const count = Number(await git(dir, ['rev-list', '--count', `HEAD..origin/${c.branch}`, '--', ...watchedPaths(c, dir)]));
-      if (!count) return null;
-      return {
-        badge: String(count),
-        title: `${count} team change${count === 1 ? '' : 's'} on ${c.repo} (${c.branch}). Click to update the team; running agents stop.`,
-        stopsAgents: true,
-      };
-    } catch (err) {
-      console.error('[crew] team check:', err.message);
-      return null;
-    }
-  }
-
-  /** Moves Crew's clone to the branch's latest commit. */
-  async function update() {
-    const c = config();
-    if (c.kind !== 'github') throw new Error('Only a team from GitHub updates from here.');
-    const dir = await ensureClone(c);
-    await git(dir, ['fetch', '--quiet', 'origin', c.branch]);
-    await git(dir, ['checkout', '--quiet', '--force', '-B', c.branch, `origin/${c.branch}`]);
-  }
-
-  return { config, teamDir, ensureClone, info, set, check, update, parseRepo };
+  return { config, teamDir, cloneDir, snapshotsDir, ensureClone, info, set, parseRepo };
 }
 
 module.exports = { createTeams, parseRepo };
