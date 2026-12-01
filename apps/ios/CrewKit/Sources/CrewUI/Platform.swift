@@ -144,6 +144,8 @@ enum ImageData {
             kCGImageSourceThumbnailMaxPixelSize: min(2048, max(width, height)),
           ] as CFDictionary)
     else { return nil }
+    // A small JPEG goes as it is: re-encoding would only lose quality.
+    if max(width, height) <= 2048, data.count <= 1024 * 1024, CGImageSourceGetType(source) == UTType.jpeg.identifier as CFString { return data }
     // On white: JPEG has no transparency, and a window screenshot's clear shadow would turn black.
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
     guard let ctx = CGContext(data: nil, width: thumb.width, height: thumb.height, bitsPerComponent: 8, bytesPerRow: 0,

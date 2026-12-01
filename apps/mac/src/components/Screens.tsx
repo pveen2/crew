@@ -25,25 +25,17 @@ import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
   const online = useApp((s) => s.connection === 'online');
-  // A thread that could not be sent comes back here: its message, images, team and model, and why.
-  const [failed] = useState(() => {
-    const d = getState().starting;
-    return d?.error && (d.viewRole ?? '') === (initialRole ?? '') ? d : null;
-  });
-  useEffect(() => {
-    if (failed) clearFailedStart(failed);
-  }, [failed]);
-  const [text, setText] = useState(failed?.text ?? '');
-  const images = useAttachments(failed?.files);
+  const [text, setText] = useState('');
+  const images = useAttachments();
   const lead = roles.find((r) => r.isLead)?.name ?? 'gm';
   // Every new thread goes to the lead, who brings in the specialists (or @ one). From search,
   // "Ask the Developer" starts it with that agent instead.
   const role = initialRole ?? lead;
   const roleLabel = roles.find((r) => r.name === role)?.label ?? role;
-  const [benched, setBenched] = useState<string[]>(failed?.benched ?? []);
+  const [benched, setBenched] = useState<string[]>([]);
   // The lead's model for this thread: Settings' default until picked here. Fixed once the thread starts.
   const defaultModel = useApp((s) => s.defaultModel);
-  const [pickedModel, setPickedModel] = useState<string | null>(failed?.pickedModel ?? null);
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
   const model = pickedModel ?? (defaultModel || TEAM_MODEL);
   const { signedOut } = useLeadModelChoice(model);
   // A model whose engine is signed out stays picked, and the thread waits for another pick.
@@ -51,11 +43,25 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   // Only the lead calls specialists, so the team row is for threads it owns.
   const specialists = role === lead ? roles.filter((r) => !r.isLead) : [];
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
-  const error = failed ? `The thread could not be started: ${failed.error}` : '';
+  // A thread that could not be sent comes back here (also when this screen is already open):
+  // its message, images, team and model, and why. Not over something being written.
+  const failed = useApp((s) => s.startFailed);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!failed || (failed.viewRole ?? '') !== (initialRole ?? '') || text.trim() || images.files.length) return;
+    setText(failed.text);
+    images.replace(failed.files);
+    setBenched(failed.benched);
+    setPickedModel(failed.pickedModel);
+    setError(`The thread could not be started: ${failed.error}`);
+    clearFailedStart(failed);
+    // Only when a failure arrives.
+  }, [failed]);
 
   // Opens the thread's page at once; this screen is left (and comes back if sending fails).
   const submit = () => {
     if ((!text.trim() && !images.files.length) || blocked || !online || getState().view.name !== 'new') return;
+    setError('');
     void createThread({
       text: text.trim(),
       files: images.files,

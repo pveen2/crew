@@ -232,8 +232,10 @@ export interface AppState {
   loadErrors: Record<string, string>;
   /** Threads closed in the app whose close is not sent yet: Undo can still take it back. */
   closing: Record<string, true>;
-  /** The new thread being sent; kept with its error when sending failed, for New thread to put back. */
+  /** The new thread being sent, shown on its page until the thread itself can open. */
   starting: NewThreadDraft | null;
+  /** A new thread that could not be sent, with its error, for New thread to put back. */
+  startFailed: NewThreadDraft | null;
 }
 
 function viewFromHash(): View {
@@ -472,6 +474,7 @@ let state: AppState = {
   loadErrors: {},
   closing: {},
   starting: null,
+  startFailed: null,
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -1041,48 +1044,10 @@ export function ensureThreads(ids: string[]): void {
   for (const id of new Set(ids)) if (!state.details[id]) void loadThread(id).catch(() => undefined);
 }
 
-/** Images wider or taller than this are scaled down before upload: a Retina screenshot is many MB. */
-const MAX_IMAGE_SIDE = 2048;
-/** Smaller images go as they are. */
-const SHRINK_ABOVE_BYTES = 1024 * 1024;
-
-/**
- * A large PNG, JPEG or WebP as a JPEG of at most MAX_IMAGE_SIDE px, on white (JPEG has no
- * transparency). GIFs (maybe animated) and PDFs go as they are, as does anything that would not get smaller.
- */
-async function shrinkImage(f: File): Promise<File> {
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) return f;
-  try {
-    const bitmap = await createImageBitmap(f);
-    const long = Math.max(bitmap.width, bitmap.height);
-    if (long <= MAX_IMAGE_SIDE && f.size <= SHRINK_ABOVE_BYTES) {
-      bitmap.close();
-      return f;
-    }
-    const scale = Math.min(1, MAX_IMAGE_SIDE / long);
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      bitmap.close();
-      return f;
-    }
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-    if (blob.size >= f.size) return f;
-    return new File([blob], `${f.name.replace(/\.[^.]*$/, '') || 'image'}.jpg`, { type: 'image/jpeg' });
-  } catch {
-    return f; // an image the browser cannot decode goes as it is
-  }
-}
-
-/** Read picked or pasted image files for upload, large images scaled down first. */
+/** Read picked or pasted files for upload (large images were scaled down when attached). */
 async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
   return Promise.all(
-    files.map(async (picked) => {
-      const f = await shrinkImage(picked);
+    files.map(async (f) => {
       const bytes = new Uint8Array(await f.arrayBuffer());
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -1175,7 +1140,8 @@ export interface NewThreadDraft {
 export async function createThread(draft: NewThreadDraft): Promise<void> {
   set({ starting: draft });
   navigate({ name: 'starting' });
-  const still = () => state.starting === draft;
+  // Still on this thread's page: not moved on, started another, or opened a link meanwhile.
+  const onPage = () => state.starting === draft && state.view.name === 'starting' && location.hash === '#starting';
   try {
     const t = await api<Thread>('POST', '/api/threads', {
       text: draft.text,
@@ -1184,20 +1150,21 @@ export async function createThread(draft: NewThreadDraft): Promise<void> {
       benched: draft.benched,
       ...(draft.model ? { model: draft.model } : {}),
     });
-    const mine = still();
-    set((s) => ({ threads: { ...s.threads, [t.id]: t }, ...(mine ? { starting: null } : {}) }));
-    // Only from its own page: the owner may have moved on (or started another) while it was sent.
-    if (mine && state.view.name === 'starting') navigate({ name: 'thread', threadId: t.id });
+    set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
+    // The message stays on screen until the thread can show it.
+    if (onPage()) await loadThread(t.id).catch(() => undefined);
+    if (onPage()) navigate({ name: 'thread', threadId: t.id });
+    if (state.starting === draft) set({ starting: null });
   } catch (err) {
-    if (!still()) return;
-    set({ starting: { ...draft, error: (err as Error).message } });
-    if (state.view.name === 'starting') navigate({ name: 'new', role: draft.viewRole });
+    const back = onPage();
+    set((s) => ({ startFailed: { ...draft, error: (err as Error).message }, ...(s.starting === draft ? { starting: null } : {}) }));
+    if (back) navigate({ name: 'new', role: draft.viewRole });
   }
 }
 
 /** New thread has put a thread that failed to send back on screen. */
 export function clearFailedStart(draft: NewThreadDraft): void {
-  if (state.starting === draft) set({ starting: null });
+  if (state.startFailed === draft) set({ startFailed: null });
 }
 
 /** `replyTo`: the question this answers; only that question is resolved. */
