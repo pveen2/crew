@@ -1456,10 +1456,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     setChatMounted(false);
   }, [reading]);
   // Reopened on a doc that is gone (a browser tab does not outlive the app): the chat instead.
+  // Not another doc of the thread either: the chat it was left beside belongs to that one.
   const loaded = Boolean(data);
+  const allDocs = usePreviewDocs(threadId);
+  const selectedDoc = useApp((s) => s.preview[threadId]);
+  const selectedGone = Boolean(selectedDoc) && !allDocs.some((d) => d.id === selectedDoc);
   useEffect(() => {
-    if (loaded && previewOpen && docs.length === 0) togglePreview(false);
-  }, [loaded, previewOpen, docs.length]);
+    if (loaded && previewOpen && (docs.length === 0 || selectedGone)) togglePreview(false);
+  }, [loaded, previewOpen, docs.length, selectedGone]);
   // ⌘J in the chat: the thread's doc (the one last open, else the newest).
   const hasDocs = docs.length > 0;
   useEffect(() => {
@@ -1467,7 +1471,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const onKey = (e: KeyboardEvent) => {
       if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
-      togglePreview(true);
+      // A held key opens the doc once, and does not go on to toggle the chat beside it.
+      if (!e.repeat) togglePreview(true);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -1478,7 +1483,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
-        setChatBeside(!getState().chatBeside);
+        if (!e.repeat) setChatBeside(!getState().chatBeside);
         return;
       }
       if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey) return;

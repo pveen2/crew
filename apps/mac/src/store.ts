@@ -321,9 +321,30 @@ function loadDocPlaces(): Record<string, DocPlace> {
     return {};
   }
 }
+/** The thread's lead chat (with or without the lead's session id in the route): the view a doc place belongs to. */
+function leadThreadOf(view: View): string | null {
+  if (view.name !== 'thread') return null;
+  if (!view.sessionId) return view.threadId;
+  const thread = state.threads[view.threadId] ?? state.done[view.threadId] ?? state.details[view.threadId]?.thread;
+  return thread && view.sessionId === thread.rootSessionId ? view.threadId : null;
+}
+/** Saves one thread's place, over what is stored now: another window of the app may have saved its own. */
+function saveDocPlace(threadId: string, place: DocPlace | undefined): void {
+  if (place) docPlaces[threadId] = place;
+  else delete docPlaces[threadId];
+  try {
+    const stored = loadDocPlaces();
+    if (place) stored[threadId] = place;
+    else delete stored[threadId];
+    localStorage.setItem(DOC_PLACES_KEY, JSON.stringify(stored));
+  } catch {
+    /* storage unavailable: the place lasts for this session */
+  }
+}
 /** What a view opens with: the doc it was left on, or its chat. */
 function placeFor(view: View, preview: Record<string, string | undefined>): Pick<AppState, 'previewOpen' | 'chatBeside' | 'preview'> {
-  const p = view.name === 'thread' && !view.sessionId ? docPlaces[view.threadId] : undefined;
+  const lead = leadThreadOf(view);
+  const p = lead ? (loadDocPlaces()[lead] ?? docPlaces[lead]) : undefined;
   return {
     previewOpen: Boolean(p),
     chatBeside: p?.chat ?? false,
@@ -1508,6 +1529,8 @@ export function selectPreview(threadId: string, previewId: string): void {
 /** Opens a doc as a page in the thread it came from (from search, or the Team page). */
 export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise<void> {
   navigate({ name: 'thread', threadId: doc.threadId });
+  // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
+  set({ previewOpen: false, chatBeside: false });
   if (!state.details[doc.threadId]) await loadThread(doc.threadId);
   const shown = state.details[doc.threadId]?.events.find((e) => e.type === 'preview' && e.artifactId === doc.id);
   // Still on that thread: someone who moved on meanwhile keeps what they opened.
@@ -1589,20 +1612,13 @@ export function setChatBeside(chatBeside: boolean): void {
 
 // Keeps the thread on screen's place: which doc is open in it, if any, and the chat beside it.
 subscribe(() => {
-  const v = state.view;
-  if (v.name !== 'thread' || v.sessionId) return;
-  const id = v.threadId;
+  const id = leadThreadOf(state.view);
+  if (!id) return;
   const doc = state.preview[id];
   const want: DocPlace | undefined = state.previewOpen && doc ? { doc, chat: state.chatBeside } : undefined;
   const had = docPlaces[id];
   if (had?.doc === want?.doc && had?.chat === want?.chat) return;
-  if (want) docPlaces[id] = want;
-  else delete docPlaces[id];
-  try {
-    localStorage.setItem(DOC_PLACES_KEY, JSON.stringify(docPlaces));
-  } catch {
-    /* storage unavailable: the place lasts for this session */
-  }
+  saveDocPlace(id, want);
 });
 
 export function roleOf(name: string): RoleSummary | undefined {
