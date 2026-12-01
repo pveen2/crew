@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from '@ui-sdk/react/tooltip';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@ui-sdk/react/hover-card';
 import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle, toast } from '@ui-sdk/react/toast';
 import { cx } from './cx';
 
@@ -87,6 +88,43 @@ export function ActionMenu({
         ])}
       </MenuContent>
     </Menu>
+  );
+}
+
+/**
+ * A card that opens while the pointer rests on `trigger` (or focus stays on it, or it is pressed),
+ * and stays while the pointer is inside it: a peek at what the trigger stands for, like the
+ * threads behind the folded sidebar's icon (UI SDK Hover Card). Controlled, so a choice made in
+ * the card can close it.
+ */
+export function HoverPeek({
+  trigger,
+  children,
+  open,
+  onOpenChange,
+  label,
+  side = 'right',
+  align = 'start',
+  className,
+}: {
+  /** A single element that takes a ref, like a button. */
+  trigger: ReactElement;
+  children: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The card's name, for screen readers. */
+  label: string;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  align?: 'start' | 'center' | 'end';
+  className?: string;
+}) {
+  return (
+    <HoverCard open={open} onOpenChange={(next) => onOpenChange(next)} delay={150} closeDelay={200}>
+      <HoverCardTrigger render={trigger} />
+      <HoverCardContent side={side} align={align} sideOffset={8} collisionPadding={8} className={cx('cr-pop cr-peek', className)} aria-label={label}>
+        {children}
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
