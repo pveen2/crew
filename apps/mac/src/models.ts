@@ -15,7 +15,7 @@ export interface LeadModel {
 }
 
 const CLAUDE_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh'];
+const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export const LEAD_MODELS: LeadModel[] = [
   { id: 'claude-code/fable', engine: 'claude-code', label: 'Fable 5.2', efforts: CLAUDE_EFFORTS },
@@ -38,10 +38,13 @@ export function effortFor(model: LeadModel | undefined, wanted?: string): Effort
 
 const CONNECTION: Record<Engine, ConnectionStatus['id']> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', antigravity: 'antigravity' };
 
-/** The conductor is signed in to this engine. Before the first check, every engine counts. */
+/**
+ * The conductor is signed in to this engine. Before the first check, every engine counts, and so
+ * does a check that failed ('unknown'), as the conductor lets those through too.
+ */
 export function engineReady(connections: ConnectionStatus[], engine: Engine): boolean {
   if (!connections.length) return true;
-  return connections.some((c) => c.id === CONNECTION[engine] && c.status === 'connected');
+  return connections.some((c) => c.id === CONNECTION[engine] && (c.status === 'connected' || c.status === 'unknown'));
 }
 
 /** Models on engines the conductor is signed in to. */

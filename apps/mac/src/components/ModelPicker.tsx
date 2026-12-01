@@ -72,11 +72,16 @@ export function ModelPicker({
   const effortName = effort ? (EFFORT_LABELS[effort as Effort] ?? effort) : '';
 
   // A new model keeps the effort when it takes it; the popover stays open for the effort.
-  const pickModel = (id: string) => onChange(id === TEAM_MODEL ? TEAM_MODEL : joinRef(id, effortFor(findModel(id), effort)));
+  // The current model again changes nothing, so a saved effort (or none) stays as it is.
+  const pickModel = (id: string) => {
+    if (id === modelId) return;
+    onChange(id === TEAM_MODEL ? TEAM_MODEL : joinRef(id, effortFor(findModel(id), effort)));
+  };
   const pickEffort = (e: string | null) => {
     if (!e) return;
     onChange(joinRef(modelId, e));
     setOpen(false);
+    setQuery('');
   };
 
   const groups = [...new Set(models.map((m) => m.group))];
@@ -90,7 +95,7 @@ export function ModelPicker({
         if (!next) setQuery('');
       }}
     >
-      <PopoverTrigger disabled={disabled} aria-label={label} className={cx('cr-chip-select', disabled && 'cr-chip-select--disabled')} data-open={open ? '' : undefined}>
+      <PopoverTrigger disabled={disabled} aria-label={`${label}: ${effortName ? `${modelName}, ${effortName}` : modelName}`} className={cx('cr-chip-select', disabled && 'cr-chip-select--disabled')} data-open={open ? '' : undefined}>
         {current?.engine ? <ProviderLogo engine={current.engine} /> : null}
         <span>{effortName ? `${modelName} · ${effortName}` : modelName}</span>
         <Icon name="chevronDown" size={12} />
@@ -114,7 +119,12 @@ export function ModelPicker({
                       <span className="model-picker__logo">{m.engine ? <ProviderLogo engine={m.engine} /> : null}</span>
                       <span className="model-picker__name">{m.value === TEAM_MODEL ? 'Team default' : m.label}</span>
                       {m.value === TEAM_MODEL && teamNote ? <span className="model-picker__meta">{teamNote}</span> : null}
-                      {m.value === modelId ? <Icon name="check" size={13} /> : null}
+                      {m.value === modelId ? (
+                        <>
+                          <span className="cr-visually-hidden">(current)</span>
+                          <Icon name="check" size={13} />
+                        </>
+                      ) : null}
                     </CommandItem>
                   ))}
               </CommandGroup>
@@ -126,8 +136,9 @@ export function ModelPicker({
             <span>Effort</span>
             <span className="model-picker__meta">{modelName}</span>
           </div>
-          {efforts.length && effort ? (
-            <Listbox value={effort} onValueChange={(v) => pickEffort(v as string | null)} aria-label="Effort" className="model-picker__list">
+          {efforts.length ? (
+            // Manual: arrow keys only move; Enter, Space or a click picks (and closes).
+            <Listbox activation="manual" value={effort ?? null} onValueChange={(v) => pickEffort(v as string | null)} aria-label="Effort" className="model-picker__list">
               {efforts.map((e) => (
                 <ListboxItem key={e.value} value={e.value} label={e.label} className="model-picker__item">
                   <span className="model-picker__name">{e.label}</span>
