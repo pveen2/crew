@@ -306,9 +306,15 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   if (!frame || frame.parent || !isAppUrl(frame.url)) return 'Not allowed.';
   if (!app.isPackaged || process.env.CREW_CONDUCTOR_URL) return 'From a checkout, set this with CREW_CONDUCTOR_URL.';
   const settings = readSettings();
+  const url = next?.mode === 'server' ? serverUrl(next.url) : null;
+  if (next?.mode === 'server' && !url) return 'Enter the server address, for example crew.example.com.';
+  // From here on, sign-ins and relays for the old conductor are over, before anything waits.
+  resetAccess();
+  for (const relay of relays.values()) {
+    relay.close();
+    relay.closeAllConnections();
+  }
   if (next?.mode === 'server') {
-    const url = serverUrl(next.url);
-    if (!url) return 'Enter the server address, for example crew.example.com.';
     // A token set by hand stays (or comes back) only for the server it was set for.
     const token =
       serverUrl(settings.conductorUrl) === url ? settings.token : serverUrl(settings.lastServer) === url ? settings.lastServerToken : undefined;
@@ -332,12 +338,6 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   }
   // Reconnect from scratch against the new conductor, in a new window: the
   // preload's local-conductor abilities (Start conductor) are fixed per window.
-  // Sign-ins and relays were for the old conductor; a relay's open connections go too.
-  resetAccess();
-  for (const relay of relays.values()) {
-    relay.close();
-    relay.closeAllConnections();
-  }
   const old = BrowserWindow.fromWebContents(event.sender);
   const bounds = old?.getBounds();
   let route;

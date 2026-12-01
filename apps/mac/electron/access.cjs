@@ -72,8 +72,13 @@ const DONE_PAGE = `<!doctype html><meta charset="utf-8"><title>Crew</title>
 function signIn(origin) {
   const state = randomBytes(24).toString('base64url');
   let cancel = () => {};
+  let done = false;
   const promise = new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
+      if (done) {
+        res.writeHead(410, { 'content-type': 'text/plain' }).end('This sign-in was replaced. Go back to the Crew app.');
+        return;
+      }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const jwt = url.searchParams.get('token') ?? '';
       if (url.pathname !== '/callback' || url.searchParams.get('state') !== state || !fresh(jwt)) {
@@ -85,8 +90,11 @@ function signIn(origin) {
     });
     const timer = setTimeout(() => finish(new Error('Sign-in timed out')), SIGN_IN_TIMEOUT);
     function finish(err, jwt) {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
       server.close();
+      server.closeAllConnections();
       if (err) reject(err);
       else resolve(jwt);
     }
