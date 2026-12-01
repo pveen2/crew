@@ -1523,6 +1523,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // Sending: back down to the answer, also when scrolled up.
   const toBottom = () => {
     stick.current = true;
+    // Also from the chat beside a doc: closing the doc lands at the bottom, still following.
+    chatPlaces.delete(placeKey);
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   };

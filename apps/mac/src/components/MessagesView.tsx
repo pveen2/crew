@@ -279,6 +279,18 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
     stick.current = true;
     el.scrollTop = el.scrollHeight;
   }, [sent]);
+  // An image that loads after it is in: stay at the bottom, unless scrolled up.
+  const hasMessages = Boolean(messages);
+  useEffect(() => {
+    const el = scroller.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [hasMessages]);
   // Earlier messages go on top; what you were reading stays where it was.
   const older = async () => {
     const el = scroller.current;
