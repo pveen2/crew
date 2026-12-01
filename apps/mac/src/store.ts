@@ -314,13 +314,19 @@ const DOC_PLACES_KEY = 'crew.thread.docPlaces';
 type DocPlace = { doc: string; chat: boolean };
 const docPlaces: Record<string, DocPlace> = loadDocPlaces();
 function loadDocPlaces(): Record<string, DocPlace> {
+  return readDocPlaces() ?? {};
+}
+/** What is stored now (another window may have changed it); null when storage cannot be read. */
+function readDocPlaces(): Record<string, DocPlace> | null {
   try {
     const v = JSON.parse(localStorage.getItem(DOC_PLACES_KEY) ?? '{}') as unknown;
     return v && typeof v === 'object' ? (v as Record<string, DocPlace>) : {};
   } catch {
-    return {};
+    return null;
   }
 }
+/** The route whose place was last restored: a route reached another way is restored before it is saved. */
+let placedRoute = '';
 /** The thread's lead chat (with or without the lead's session id in the route): the view a doc place belongs to. */
 function leadThreadOf(view: View): string | null {
   if (view.name !== 'thread') return null;
@@ -343,8 +349,9 @@ function saveDocPlace(threadId: string, place: DocPlace | undefined): void {
 }
 /** What a view opens with: the doc it was left on, or its chat. */
 function placeFor(view: View, preview: Record<string, string | undefined>): Pick<AppState, 'previewOpen' | 'chatBeside' | 'preview'> {
+  placedRoute = hashOf(view);
   const lead = leadThreadOf(view);
-  const p = lead ? (loadDocPlaces()[lead] ?? docPlaces[lead]) : undefined;
+  const p = lead ? (readDocPlaces() ?? docPlaces)[lead] : undefined;
   return {
     previewOpen: Boolean(p),
     chatBeside: p?.chat ?? false,
@@ -1599,6 +1606,11 @@ export function openShareDialog(threadId: string | null): void {
   set({ shareDialog: threadId });
 }
 
+/** The selected doc is gone: back to the chat, and the next open takes the newest doc. */
+export function forgetPreview(threadId: string): void {
+  set((s) => ({ previewOpen: false, chatBeside: false, preview: { ...s.preview, [threadId]: undefined } }));
+}
+
 export function togglePreview(open?: boolean): void {
   set((s) => {
     const previewOpen = open ?? !s.previewOpen;
@@ -1614,6 +1626,8 @@ export function setChatBeside(chatBeside: boolean): void {
 subscribe(() => {
   const id = leadThreadOf(state.view);
   if (!id) return;
+  // The lead's chat by its session id, known only once the thread is: restore it now, then save from there.
+  if (placedRoute !== hashOf(state.view)) return set(placeFor(state.view, state.preview));
   const doc = state.preview[id];
   const want: DocPlace | undefined = state.previewOpen && doc ? { doc, chat: state.chatBeside } : undefined;
   const had = docPlaces[id];

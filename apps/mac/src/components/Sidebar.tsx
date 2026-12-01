@@ -151,11 +151,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     return m;
   }, [activity]);
 
-  // Another thread opens the way it was left (its doc, or its chat). The thread you are in: back to its chat.
-  const openThread = (threadId: string) => {
-    const here = view.name === 'thread' && view.threadId === threadId && !view.sessionId;
+  // Another thread opens the way it was left (its doc, or its chat). The thread you are in, or one that
+  // waits on you (its question is in the chat): its chat.
+  const openThread = (threadId: string, toChat = false) => {
+    const here = view.name === 'thread' && view.threadId === threadId;
     navigate({ name: 'thread', threadId });
-    if (here) togglePreview(false);
+    if (here || toChat) togglePreview(false);
   };
   const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
   const [openPeek, setOpenPeek] = useState<Peek>(null);
@@ -211,7 +212,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         selected={selected(threadId)}
         onClick={() => {
           setPeek(false);
-          openThread(threadId);
+          openThread(threadId, true);
         }}
       />
     );

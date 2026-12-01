@@ -41,6 +41,7 @@ import {
   resumeThread,
   selectPreview,
   sendMessage,
+  forgetPreview,
   getState,
   setChatBeside,
   setPreviewWidth,
@@ -1462,8 +1463,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const selectedDoc = useApp((s) => s.preview[threadId]);
   const selectedGone = Boolean(selectedDoc) && !allDocs.some((d) => d.id === selectedDoc);
   useEffect(() => {
-    if (loaded && previewOpen && (docs.length === 0 || selectedGone)) togglePreview(false);
-  }, [loaded, previewOpen, docs.length, selectedGone]);
+    if (!loaded || !previewOpen) return;
+    if (selectedGone) forgetPreview(threadId);
+    else if (docs.length === 0) togglePreview(false);
+  }, [loaded, previewOpen, docs.length, selectedGone, threadId]);
   // ⌘J in the chat: the thread's doc (the one last open, else the newest).
   const hasDocs = docs.length > 0;
   useEffect(() => {
