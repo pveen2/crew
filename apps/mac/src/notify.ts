@@ -1,12 +1,12 @@
 // Notifications and the badge: what waits on you reaches you when Crew is not in front.
 //
 // A notification for: an approval, a question, a tag, a failed agent (the sidebar's "Needs you"),
-// a DM from someone, and a thread of yours whose lead finished. Only while the window is not in
+// a DM from someone, and a thread of yours whose lead finished a turn. Only while the window is not in
 // front: with Crew in front, the sidebar already shows it. The badge (Dock, or the tab title and
 // the home-screen icon on the web) counts the "Needs you" threads plus unread DMs.
 
-import type { InboxItem, Thread } from '@crew/protocol';
-import { dmName, dmUnread, getState, isMine, navigate, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
+import type { CrewEvent, InboxItem } from '@crew/protocol';
+import { dmName, dmUnread, getState, isMine, navigate, onLiveEvent, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
 
 /** What a notification opens: `thread:<id>` or `dm:<id>`. */
 type Tag = `thread:${string}` | `dm:${string}`;
@@ -20,7 +20,6 @@ const AT_ONCE = 3;
 let primed = false;
 const seenItems = new Set<string>();
 const dmLast = new Map<string, number>();
-const threadStatus = new Map<string, Thread['status']>();
 let lastBadge = -1;
 let lastTitle = '';
 
@@ -60,7 +59,9 @@ function show(title: string, body: string, tag: Tag): void {
 /** The count on the badge: threads that wait on me, and DMs I have not read. */
 export function badgeCount(s: AppState = getState()): number {
   const waiting = waitingByThread(s).waiting.length;
-  const dms = Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length;
+  // The DM on screen is read only while Crew is in front.
+  const onScreen = (id: string) => inFront() && s.view.name === 'dm' && s.view.dmId === id;
+  const dms = Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !onScreen(d.id)).length;
   return waiting + dms;
 }
 
@@ -81,7 +82,6 @@ function updateBadge(s: AppState): void {
 function remember(s: AppState): void {
   for (const id of Object.keys(s.inbox)) seenItems.add(id);
   for (const d of Object.values(s.dms)) if (d.last) dmLast.set(d.id, d.last.ts);
-  for (const t of Object.values(s.threads)) threadStatus.set(t.id, t.status);
 }
 
 /** The parts of the state this reads: the rest (streamed text, presence) changes often and is skipped. */
@@ -129,15 +129,6 @@ function check(): void {
     notes.push({ title: name, body: group ? `${personName(last.by, s.people)}: ${text}` : text, tag: `dm:${d.id}` });
   }
 
-  // A thread of mine whose lead finished, and has nothing waiting (that notifies above).
-  for (const t of Object.values(s.threads)) {
-    const before = threadStatus.get(t.id);
-    threadStatus.set(t.id, t.status);
-    if (before !== 'running' || t.status !== 'idle' || !isMine(t, s.me)) continue;
-    const lead = roleLabels[t.roles[0] ?? ''] ?? 'The team';
-    notes.push({ title: t.title, body: `${lead} finished`, tag: `thread:${t.id}` });
-  }
-
   if (!notes.length || !s.notify || inFront()) return;
   if (notes.length > AT_ONCE) {
     const first = notes[0]!;
@@ -147,10 +138,27 @@ function check(): void {
   for (const n of notes) show(n.title, n.body, n.tag);
 }
 
+/**
+ * The lead of a thread of mine finished a turn: its turn_done, status done, once per event. Not a
+ * stop (cancelled) or a failure, and not again when a snapshot later says the same thing.
+ */
+function onEvent(e: CrewEvent): void {
+  if (e.type !== 'turn_done' || e.status !== 'done' || !primed) return;
+  const s = getState();
+  const t = s.threads[e.threadId];
+  if (!t || t.rootSessionId !== e.sessionId || !isMine(t, s.me) || s.closing[t.id]) return;
+  // Something waits on me there: that notifies on its own.
+  if (Object.values(s.inbox).some((i) => i.threadId === t.id && i.createdAt >= e.ts - 5000)) return;
+  if (!s.notify || inFront()) return;
+  const lead = labels(s)[t.roles[0] ?? ''] ?? 'The team';
+  show(t.title, `${lead} finished`, `thread:${t.id}`);
+}
+
 /** Starts watching the store; once, at start-up. */
 export function startNotifications(): void {
   window.crewHost?.onNotificationClick?.(open);
   subscribe(check);
+  onLiveEvent(onEvent);
   // Back in front: count again (reading can happen without a store change).
   window.addEventListener('focus', () => {
     lastSeen = [];

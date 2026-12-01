@@ -296,7 +296,9 @@ export interface SearchHit {
   kind: 'thread' | 'dm';
   /** The thread's or the DM's id. */
   id: string;
-  /** Who wrote it: a role ("gm") in a thread, an email in a DM, or "you" for the owner's own words in a thread. */
+  /** A thread's title, so a hit in a closed thread the app has not loaded still shows. */
+  title?: string;
+  /** Who wrote it: a person's email, an agent's role ("gm"), or "you" for the owner's words on a Mac. */
   by: string;
   /** The words around the match, on one line. */
   snippet: string;

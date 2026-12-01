@@ -576,11 +576,20 @@ export class Runtime {
     const query = q.trim().slice(0, 200);
     if (query.length < 2) return [];
     const me = email?.toLowerCase() ?? null;
-    return this.store
-      .searchMessages(query, 60)
-      .filter((h) => (h.kind === 'dm' ? Boolean(me && this.store.dmPeople(h.id).includes(me)) : this.canSee(h.id, email) && Boolean(this.store.thread(h.id))))
-      .slice(0, 20)
-      .map((h) => ({ kind: h.kind, id: h.id, by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts }));
+    const hits: SearchHit[] = [];
+    for (const h of this.store.searchMessages(query, me, 60)) {
+      if (hits.length >= 20) break;
+      if (h.kind === 'dm') {
+        // The query only returns my DMs; checked again, as this is what keeps them private.
+        if (!me || !this.store.dmPeople(h.id).includes(me)) continue;
+        hits.push({ kind: 'dm', id: h.id, by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts });
+        continue;
+      }
+      const thread = this.store.thread(h.id);
+      if (!thread || !this.canSee(h.id, email)) continue;
+      hits.push({ kind: 'thread', id: h.id, title: thread.title, by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts });
+    }
+    return hits;
   }
 
   /** The state for one person: their own DMs, and nothing from old DM threads. */

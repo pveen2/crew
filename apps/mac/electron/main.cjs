@@ -359,7 +359,20 @@ ipcMain.handle('crew:notify', (event, n) => {
   note.on('close', () => notifications.get(tag) === note && notifications.delete(tag));
   notifications.set(tag, note);
   note.show();
+  // A new page (sign-out, another server, a reload) takes the old ones away: they can show
+  // someone's DM, and their click goes to a page that is gone.
+  if (!watchedSenders.has(sender)) {
+    watchedSenders.add(sender);
+    sender.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) clearNotifications();
+    });
+  }
 });
+const watchedSenders = new WeakSet();
+function clearNotifications() {
+  for (const note of notifications.values()) note.close();
+  notifications.clear();
+}
 ipcMain.handle('crew:badge', (event, count) => {
   if (!fromAppFrame(event)) return;
   const n = Math.max(0, Math.floor(Number(count) || 0));

@@ -1348,8 +1348,10 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
 function closeWithUndo(threadId: string): void {
   const title = getState().threads[threadId]?.title;
   const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
-  const { undo, commit } = closeThread(threadId, failed);
-  toast({
+  let toastId = '';
+  // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
+  const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  toastId = toast({
     title: 'Thread closed',
     description: title,
     duration: CLOSE_UNDO_MS,

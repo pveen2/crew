@@ -53,25 +53,25 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** What was said that matches `query`, from the server, a moment after typing stops. */
+/**
+ * What was said that matches `query`, from the server, a moment after typing stops. Only hits for
+ * what is typed now: while the next answer is on its way, Enter cannot open a match for old words.
+ */
 function useMessageHits(query: string, open: boolean): SearchHit[] {
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [found, setFound] = useState<{ q: string; hits: SearchHit[] }>({ q: '', hits: [] });
+  const q = query.trim();
   useEffect(() => {
-    const q = query.trim();
-    if (!open || q.length < 2) {
-      setHits([]);
-      return;
-    }
+    if (!open || q.length < 2) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      void searchMessages(q).then((found) => live && setHits(found));
+      void searchMessages(q).then((hits) => live && setFound({ q, hits }));
     }, 200);
     return () => {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [query, open]);
-  return hits;
+  }, [q, open]);
+  return open && found.q === q ? found.hits : [];
 }
 
 /**
@@ -169,15 +169,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     ];
     // What was said: the newest match in each thread or DM, under its title.
     const messageEntries: Entry[] = hits.flatMap((h): Entry[] => {
-      const who = h.kind === 'dm' ? (h.by === me ? 'You' : personName(h.by, people)) : h.by === 'you' ? 'You' : (labels[h.by] ?? h.by);
+      // A person by email (you, or a teammate), "you" on a Mac, else an agent's role.
+      const who = h.by === 'you' || h.by === me ? 'You' : h.by.includes('@') ? personName(h.by, people) : (labels[h.by] ?? h.by);
       if (h.kind === 'dm') {
         const dm = dms[h.id];
         if (!dm) return [];
         return [{ value: `msg:dm:${h.id}`, label: dmName(dm, me, people), snippet: `${who}: ${h.snippet}`, icon: icon('chats'), meta: age(h.ts, now), run: () => navigate({ name: 'dm', dmId: h.id }) }];
       }
-      const t = threads[h.id] ?? done[h.id];
-      if (!t) return [];
-      return [{ value: `msg:thread:${h.id}`, label: t.title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
+      // A closed thread older than the Done list: the server sends its title.
+      const title = (threads[h.id] ?? done[h.id])?.title ?? h.title;
+      if (!title) return [];
+      return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
     });
     return [
       { label: 'Threads', entries: threadEntries },

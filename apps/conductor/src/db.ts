@@ -958,31 +958,80 @@ export class Store {
     return this.all('SELECT * FROM events WHERE thread_id = ? ORDER BY id', threadId).map(toEvent);
   }
   /**
-   * Messages (in threads, and in DMs) containing `q`, newest first: at most one per thread or DM,
-   * and `limit` in all. LIKE is case-insensitive for ASCII; the caller checks access.
+   * Messages containing `q`, newest first: in threads, and in the DMs `email` is in. At most one
+   * per thread or DM, `limit` in all. A queued message counts with its edited text, and not once it
+   * was taken back. LIKE folds case for ASCII only; the caller checks access to threads.
    */
-  searchMessages(q: string, limit = 20): Array<{ kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number }> {
-    const pattern = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    const hits = new Map<string, { kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number }>();
-    // Newest first, enough rows to fill `limit` threads even when one thread matches a lot.
-    const events = this.all(
-      "SELECT e.thread_id, e.session_id, e.body, e.ts FROM events e WHERE e.type = 'message' AND e.body LIKE ? ESCAPE '\\' ORDER BY e.id DESC LIMIT 500",
-      pattern,
-    );
+  searchMessages(
+    q: string,
+    email: string | null,
+    limit = 20,
+  ): Array<{ kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number }> {
+    const like = (text: string) => `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    // Event bodies are JSON: a quote in the words is \" there.
+    const inJson = like(JSON.stringify(q).slice(1, -1));
     const needle = q.toLowerCase();
-    for (const r of events) {
+    type Hit = { kind: 'thread' | 'dm'; id: string; by: string; text: string; ts: number };
+    const hits = new Map<string, Hit>();
+
+    // Messages, and edits of queued ones, that contain the words; newest first, enough rows to fill
+    // `limit` threads even when one thread matches a lot.
+    const rows = this.all(
+      `SELECT id, thread_id, session_id, type, body, ts FROM events
+       WHERE (type = 'message' OR (type = 'message_delivery' AND body LIKE '%"state":"edited"%')) AND body LIKE ? ESCAPE '\\'
+       ORDER BY id DESC LIMIT 500`,
+      inJson,
+    );
+    // What became of queued messages in those threads: the latest edit, or taken back.
+    const threadIds = [...new Set(rows.map((r) => r.thread_id as string))];
+    const fate = new Map<number, { removed?: boolean; editId?: number; text?: string }>();
+    if (threadIds.length) {
+      const changes = this.all(
+        `SELECT id, body FROM events WHERE type = 'message_delivery' AND thread_id IN (${threadIds.map(() => '?').join(',')})
+         AND (body LIKE '%"state":"edited"%' OR body LIKE '%"state":"removed"%') ORDER BY id`,
+        ...threadIds,
+      );
+      for (const c of changes) {
+        const d = JSON.parse(c.body as string) as { messageId: number; state: string; text?: string };
+        const f = fate.get(d.messageId) ?? {};
+        fate.set(d.messageId, d.state === 'removed' ? { ...f, removed: true } : { ...f, editId: c.id as number, text: d.text });
+      }
+    }
+    for (const r of rows) {
       const id = r.thread_id as string;
       if (hits.has(`thread:${id}`)) continue;
-      const body = JSON.parse(r.body as string) as { role?: string; text?: string };
+      const body = JSON.parse(r.body as string) as { role?: string; text?: string; from?: string; by?: string; messageId?: number };
+      // The message this row is about, and its words now.
+      const messageId = r.type === 'message' ? (r.id as number) : body.messageId!;
+      const f = fate.get(messageId);
+      if (f?.removed) continue;
+      if (r.type === 'message_delivery' && f?.editId !== r.id) continue; // an older edit
+      if (r.type === 'message' && f?.editId !== undefined) continue; // the words before an edit
+      const text = r.type === 'message' ? body.text : f?.text;
       // The JSON can match on a key or an escape; the words themselves must.
-      if (typeof body.text !== 'string' || !body.text.toLowerCase().includes(needle)) continue;
-      const by = body.role === 'user' ? 'you' : (this.session(r.session_id as string)?.role ?? '');
-      hits.set(`thread:${id}`, { kind: 'thread', id, by, text: body.text, ts: r.ts as number });
+      if (typeof text !== 'string' || !text.toLowerCase().includes(needle)) continue;
+      type Author = { role?: string; from?: string; by?: string; sessionId?: string };
+      const message: Author | undefined = r.type === 'message' ? { ...body, sessionId: r.session_id as string } : (this.event(messageId) as Author | undefined);
+      if (!message) continue;
+      const sessionId = message.sessionId ?? '';
+      // Who wrote it: a person (email, or "you" on a Mac), or an agent (its role).
+      const by =
+        message.role === 'user'
+          ? (message.by ?? (message.from && message.from !== 'owner' ? message.from : 'you'))
+          : (this.session(sessionId)?.role ?? '');
+      hits.set(`thread:${id}`, { kind: 'thread', id, by, text, ts: r.ts as number });
     }
-    const dms = this.all(
-      "SELECT dm_id, by_email, text, ts FROM dm_messages WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 500",
-      pattern,
-    );
+
+    // DMs: only the ones `email` is in, so other people's cannot crowd them out.
+    const dms = email
+      ? this.all(
+          `SELECT m.dm_id, m.by_email, m.text, m.ts FROM dm_messages m
+           JOIN dm_people p ON p.dm_id = m.dm_id AND p.email = ?
+           WHERE m.text LIKE ? ESCAPE '\\' ORDER BY m.id DESC LIMIT 500`,
+          email.toLowerCase(),
+          like(q),
+        )
+      : [];
     for (const r of dms) {
       const id = r.dm_id as string;
       if (hits.has(`dm:${id}`)) continue;

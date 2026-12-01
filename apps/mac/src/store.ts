@@ -433,6 +433,13 @@ export function useApp<T>(select: (s: AppState) => T): T {
 
 export const getState = () => state;
 
+const eventListeners = new Set<(e: CrewEvent) => void>();
+/** Runs for every event that comes in live (of any thread, loaded or not); returns an unsubscribe. */
+export function onLiveEvent(listener: (e: CrewEvent) => void): () => void {
+  eventListeners.add(listener);
+  return () => eventListeners.delete(listener);
+}
+
 /** Runs on every change to the state, outside React; returns an unsubscribe. */
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -515,9 +522,11 @@ function scheduleStateRefresh(): void {
 
 async function refreshState(): Promise<void> {
   const s = await api<StateResponse>('GET', '/api/state');
+  // A thread closed in the app but not on the server yet stays with the done ones.
+  const closing = (t: Thread) => Boolean(state.closing[t.id]) && !t.archived;
   set({
-    threads: Object.fromEntries(s.threads.map((t) => [t.id, t])),
-    done: Object.fromEntries(s.done.map((t) => [t.id, t])),
+    threads: Object.fromEntries(s.threads.filter((t) => !closing(t)).map((t) => [t.id, t])),
+    done: Object.fromEntries([...s.done, ...s.threads.filter(closing).map((t) => ({ ...t, archived: true }))].map((t) => [t.id, t])),
     inbox: Object.fromEntries(s.inbox.map((i) => [i.id, i])),
     roles: s.roles,
     teamName: s.team.name,
@@ -608,6 +617,7 @@ function onMessage(msg: ServerMessage): void {
       break;
     case 'event': {
       const e = msg.event;
+      for (const l of eventListeners) l(e);
       set((s) => {
         const d = s.details[e.threadId];
         const patch: Partial<AppState> = {};
@@ -1345,14 +1355,32 @@ export async function archiveThread(threadId: string): Promise<void> {
 export const CLOSE_UNDO_MS = 6000;
 /** The close goes anyway after this, should nothing send it sooner (the toast pauses while hovered). */
 const CLOSE_FALLBACK_MS = 60_000;
-const closeTimers = new Map<string, number>();
+/** A close waiting for its Undo moment, one per thread. */
+interface PendingClose {
+  timer: number;
+  /** Runs once the close is sent (any way), so the Undo offer can go. */
+  onSent?: () => void;
+}
+const pendingCloses = new Map<string, PendingClose>();
 
 /**
  * Close a thread, with a moment to take it back: it leaves the list at once, and the close (which
- * stops its agents and clears what waits) is sent when the moment is over. `undo` brings it back.
+ * stops its agents and clears what waits) is sent when the moment is over. `undo` brings it back
+ * until then; once the close is sent, `onSent` runs and `undo` does nothing.
  */
-export function closeThread(threadId: string, onError?: (err: Error) => void): { undo: () => void; commit: () => Promise<void> } {
+export function closeThread(
+  threadId: string,
+  opts: { onError?: (err: Error) => void; onSent?: () => void } = {},
+): { undo: () => void; commit: () => Promise<void> } {
   const thread = state.threads[threadId];
+  // A close of this thread still waiting (closed, reopened, closed again): this one replaces it.
+  const earlier = pendingCloses.get(threadId);
+  if (earlier) {
+    // Out of the queue first: dismissing its toast then cannot send it.
+    pendingCloses.delete(threadId);
+    window.clearTimeout(earlier.timer);
+    earlier.onSent?.();
+  }
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -1364,18 +1392,18 @@ export function closeThread(threadId: string, onError?: (err: Error) => void): {
   });
   if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'new' });
 
-  const settle = () => {
-    window.clearTimeout(closeTimers.get(threadId));
-    closeTimers.delete(threadId);
-    set((s) => {
-      const closing = { ...s.closing };
-      delete closing[threadId];
-      return { closing };
-    });
+  const mine: PendingClose = { timer: 0, onSent: opts.onSent };
+  /** This close is still the one waiting: takes it out of the queue. False when it is not. */
+  const take = () => {
+    if (pendingCloses.get(threadId) !== mine) return false;
+    window.clearTimeout(mine.timer);
+    pendingCloses.delete(threadId);
+    set((s) => ({ closing: omit(s.closing, threadId) }));
+    return true;
   };
   const commit = async () => {
-    if (!closeTimers.has(threadId)) return;
-    settle();
+    if (!take()) return;
+    mine.onSent?.();
     try {
       await api('POST', `/api/threads/${threadId}/archive`);
     } catch (err) {
@@ -1385,25 +1413,32 @@ export function closeThread(threadId: string, onError?: (err: Error) => void): {
     }
   };
   const undo = () => {
-    if (!closeTimers.has(threadId)) return;
-    settle();
+    if (!take()) return;
     const now = state.done[threadId] ?? thread;
     if (now) set((s) => ({ threads: { ...s.threads, [threadId]: { ...now, archived: false } }, done: omit(s.done, threadId) }));
   };
-  closeTimers.set(threadId, window.setTimeout(() => void commit().catch((err: Error) => onError?.(err)), CLOSE_FALLBACK_MS));
+  mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
+  pendingCloses.set(threadId, mine);
   return { undo, commit };
 }
 
-/** Closes still waiting for their moment are sent when the window goes (keepalive outlives the page). */
+/**
+ * Closes still waiting are sent when the page goes (keepalive outlives it). They count as sent:
+ * a page restored from the back/forward cache must not offer Undo for a close the server has.
+ */
 window.addEventListener('pagehide', () => {
-  if (!conn || !closeTimers.size) return;
-  for (const threadId of closeTimers.keys()) {
+  if (!conn || !pendingCloses.size) return;
+  for (const [threadId, close] of pendingCloses) {
+    window.clearTimeout(close.timer);
+    close.onSent?.();
     void fetch(`${conn.url}/api/threads/${threadId}/archive`, {
       method: 'POST',
       keepalive: true,
       headers: { ...(conn.token && { authorization: `Bearer ${conn.token}` }), 'content-type': 'application/json' },
     }).catch(() => undefined);
   }
+  pendingCloses.clear();
+  set({ closing: {} });
 });
 
 function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
