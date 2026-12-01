@@ -1261,7 +1261,7 @@ function WorkingLine({ session, data, writing }: { session: Session; data: Threa
   return (
     <InlineStack gap="150" className="working-line">
       <Shimmer>{session.status === 'queued' ? `${label} is queued` : 'Thinking'}</Shimmer>
-      <Text as="span" variant="bodyLg" tone="tertiary">
+      <Text as="span" variant="bodySm" tone="tertiary">
         <Elapsed since={startedAt} />
       </Text>
     </InlineStack>
