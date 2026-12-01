@@ -1300,6 +1300,11 @@
     opacity var(--cr-duration-fast) var(--cr-easing),
     scale var(--cr-duration-fast) var(--cr-easing);
 }
+/* A hover peek (HoverPeek): a wider .cr-pop that may run taller, for a short list to pick from. */
+.cr-peek {
+  width: 300px;
+  max-height: min(560px, var(--available-height, 70vh));
+}
 .cr-pop:is([data-starting-style], [data-ending-style]) {
   opacity: 0;
   scale: 0.97;

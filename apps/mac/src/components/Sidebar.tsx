@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
-import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, useApp, waitingByThread, waitingLine } from '../store';
+import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
+import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine } from '../store';
 import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
@@ -69,6 +69,26 @@ function SectionHeader({
   );
 }
 
+/** A phone-sized window (see isPhone): the sidebar is a drawer there, always the full one. */
+const NARROW = '(max-width: 760px)';
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof matchMedia !== 'function') return () => {};
+      const q = matchMedia(NARROW);
+      q.addEventListener('change', onChange);
+      return () => q.removeEventListener('change', onChange);
+    },
+    () => typeof matchMedia === 'function' && matchMedia(NARROW).matches,
+  );
+}
+
+/** Which card of the folded rail is open: one at a time. */
+type Peek = 'threads' | 'people' | null;
+
+/** Threads in the folded rail's peek; the rest are a click away in the full sidebar. */
+const PEEK_ROWS = 8;
+
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
 
@@ -93,7 +113,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const connection = useApp((s) => s.connection);
   const starting = useApp((s) => s.conductorStarting);
   const canStart = connection === 'offline' && Boolean(window.crewHost?.startConductor);
-  const collapsed = useApp((s) => s.sidebarCollapsed);
+  const narrow = useNarrow();
+  const navOpen = useApp((s) => s.navOpen);
+  // In a narrow window the sidebar is a drawer, always the full one (whatever was chosen on a
+  // wide window), and only reachable while it is open.
+  const collapsed = useApp((s) => s.sidebarCollapsed) && !narrow;
+  const fullInert = narrow ? !navOpen : collapsed;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const now = useNow(1000);
@@ -132,6 +157,83 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     togglePreview(false);
   };
   const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
+  const [openPeek, setOpenPeek] = useState<Peek>(null);
+  // A card only while the rail shows: unfolding the sidebar (⌘B) closes it.
+  const peekOf = (which: Exclude<Peek, null>) => ({
+    open: collapsed && openPeek === which,
+    onOpenChange: (next: boolean) =>
+      setOpenPeek((cur) => {
+        if (!next) return cur === which ? null : cur;
+        // Hovering the other icon doesn't take over a card you are working in with the keyboard.
+        // (Pressing the other icon moves focus to it first, so that still switches.)
+        if (cur && cur !== which && document.activeElement?.closest('.cr-peek')) return cur;
+        return which;
+      }),
+  });
+  useEffect(() => {
+    if (!collapsed) setOpenPeek(null);
+  }, [collapsed]);
+  const threadsPeek = peekOf('threads');
+  const setPeek = threadsPeek.onOpenChange;
+  const peek = threadsPeek.open;
+  /** "N more": the full sidebar, with that group unfolded. */
+  const showAll = (section: SectionId) => {
+    setOpenPeek(null);
+    if (folded[section]) toggleFolded(section);
+    toggleSidebar(false);
+    // Bring the group into view, its first row focused, once the sidebar has rendered it.
+    requestAnimationFrame(() => {
+      const group = document.querySelector<HTMLElement>(`.sidebar-full [data-section="${section}"]`);
+      group?.scrollIntoView({ block: 'start' });
+      group?.querySelector<HTMLElement>('.cr-list-item')?.focus({ preventScroll: true });
+    });
+  };
+  // A row in the full sidebar (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
+  const waitingRow = ({ threadId, items }: (typeof waiting)[number], surface: 'light' | 'dark') => {
+    const first = items[0]!;
+    const thread = threads[threadId] ?? details[threadId]?.thread;
+    const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
+    return (
+      <ThreadRow
+        key={threadId}
+        surface={surface}
+        title={thread?.title ?? first.title}
+        thread={thread}
+        status={items.length > 1 ? `${line} · and ${items.length - 1} more` : line}
+        strong
+        unread={items.some((i) => !inboxRead[i.id])}
+        since={runningSince.get(threadId)}
+        ts={first.createdAt}
+        now={now}
+        me={me}
+        showSpend={showSpend}
+        selected={selected(threadId)}
+        onClick={() => {
+          setPeek(false);
+          openThread(threadId);
+        }}
+      />
+    );
+  };
+  const threadRow = (t: Thread, surface: 'light' | 'dark') => (
+    <ThreadRow
+      key={t.id}
+      surface={surface}
+      title={t.title}
+      thread={t}
+      status={t.statusText}
+      since={runningSince.get(t.id)}
+      ts={t.updatedAt}
+      now={now}
+      me={me}
+      showSpend={showSpend}
+      selected={selected(t.id)}
+      onClick={() => {
+        setPeek(false);
+        openThread(t.id);
+      }}
+    />
+  );
   const settingsLabel = me ? personName(me, people) : 'Settings';
   const settingsTitle = update ? `${update.title.replace(/ Click to.*$/, '')} Open Settings to update.` : 'Settings';
 
@@ -141,18 +243,57 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="sidebar-rail" inert={!collapsed}>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
-        {waiting[0] ? (
-          <span className="sidebar-rail-item">
-            <IconButton tone="dark" size="md" icon="inbox" label={`${waiting.length} waiting on you`} onClick={() => openThread(waiting[0]!.threadId)} />
-            <span className="cr-dot cr-dot--notification" aria-hidden />
-          </span>
-        ) : null}
-        {me ? (
-          <span className="sidebar-rail-item">
-            <IconButton tone="dark" size="md" icon="chats" label="New message" pressed={view.name === 'message' || view.name === 'dm'} onClick={() => navigate({ name: 'message' })} />
-            {unreadDms > 0 && <span className="cr-dot cr-dot--notification" aria-hidden />}
-          </span>
-        ) : null}
+        {/* The threads, on hover: the same rows as the full sidebar, in a card beside the rail. */}
+        <HoverPeek
+          open={peek}
+          onOpenChange={setPeek}
+          label="Threads"
+          trigger={
+            <button
+              type="button"
+              aria-label={waiting.length ? `Threads, ${waiting.length} waiting on you` : 'Threads'}
+              className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-threads', peek && 'cr-icon-button--pressed')}
+            >
+              <Icon name="threads" size={15} />
+              {waiting.length ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}
+            </button>
+          }
+        >
+          {waiting.length > 0 && (
+            <section aria-label="Needs you">
+              <div className="sidebar-peek__heading">
+                Needs you <span className="numeric">{waiting.length}</span>
+              </div>
+              {waiting.map((w) => waitingRow(w, 'light'))}
+            </section>
+          )}
+          <section aria-label="Threads">
+            <div className={cx('sidebar-peek__heading', waiting.length > 0 && 'sidebar-peek__heading--divided')}>
+              Threads <span className="numeric">{rest.length || ''}</span>
+            </div>
+            {rest.length === 0 && (
+              <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
+                {waiting.length ? 'Nothing else is open.' : 'No threads yet. Start one with +.'}
+              </Text>
+            )}
+            {rest.slice(0, PEEK_ROWS).map((t) => threadRow(t, 'light'))}
+          </section>
+          {rest.length > PEEK_ROWS || doneCount > 0 ? (
+            <div className="sidebar-peek__footer">
+              {rest.length > PEEK_ROWS ? (
+                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => showAll('threads')}>
+                  {rest.length - PEEK_ROWS} more
+                </button>
+              ) : null}
+              {doneCount > 0 ? (
+                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => { setPeek(false); navigate({ name: 'done' }); }}>
+                  Show done · {doneCount}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </HoverPeek>
+        {me ? <RailPeople unread={unreadDms} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         <span className="cr-spacer" />
         <span className="sidebar-rail-item">
           <IconButton tone="dark" size="md" icon="settings" label={settingsTitle} pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
@@ -168,7 +309,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         )}
       </div>
 
-      <div className="sidebar-full" inert={collapsed}>
+      <div className="sidebar-full" inert={fullInert}>
         <div className="sidebar-top">
           <button type="button" className="sidebar-brand" title="Team: your agents, and where they come from" onClick={() => navigate({ name: 'team' })}>
             <span className="brand-tile" aria-hidden>
@@ -187,32 +328,11 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {waiting.length > 0 && (
             <section className="sidebar-group" aria-label="Needs you">
               <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
-              {!folded.waiting && waiting.map(({ threadId, items }) => {
-                const first = items[0]!;
-                const thread = threads[threadId] ?? details[threadId]?.thread;
-                const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
-                return (
-                  <ThreadRow
-                    key={threadId}
-                    title={thread?.title ?? first.title}
-                    thread={thread}
-                    status={items.length > 1 ? `${line} · and ${items.length - 1} more` : line}
-                    strong
-                    unread={items.some((i) => !inboxRead[i.id])}
-                    since={runningSince.get(threadId)}
-                    ts={first.createdAt}
-                    now={now}
-                    me={me}
-                    showSpend={showSpend}
-                    selected={selected(threadId)}
-                    onClick={() => openThread(threadId)}
-                  />
-                );
-              })}
+              {!folded.waiting && waiting.map((w) => waitingRow(w, 'dark'))}
             </section>
           )}
 
-          <section className="sidebar-group" aria-label="Threads">
+          <section className="sidebar-group" aria-label="Threads" data-section="threads">
             <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
             {!folded.threads && rest.length === 0 && (
               <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
@@ -223,21 +343,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                     : 'No threads yet. Start one with +.'}
               </Text>
             )}
-            {!folded.threads && rest.map((t) => (
-              <ThreadRow
-                key={t.id}
-                title={t.title}
-                thread={t}
-                status={t.statusText}
-                since={runningSince.get(t.id)}
-                ts={t.updatedAt}
-                now={now}
-                me={me}
-                showSpend={showSpend}
-                selected={selected(t.id)}
-                onClick={() => openThread(t.id)}
-              />
-            ))}
+            {!folded.threads && rest.map((t) => threadRow(t, 'dark'))}
             {!folded.threads && doneCount > 0 && (
               <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
                 Show done · {doneCount}
@@ -283,6 +389,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
  * and what it spent; on the right the agents in it, and who started it when that is someone else.
  */
 function ThreadRow({
+  surface,
   title,
   thread,
   status,
@@ -296,6 +403,7 @@ function ThreadRow({
   selected,
   onClick,
 }: {
+  surface: 'light' | 'dark';
   title: string;
   thread?: Thread;
   status: string;
@@ -314,7 +422,7 @@ function ThreadRow({
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
   return (
     <ListItem
-      surface="dark"
+      surface={surface}
       className={strong ? 'sidebar-waiting' : undefined}
       title={title}
       tooltip={title}
@@ -358,17 +466,15 @@ function ThreadRow({
 /** Direct messages (team server): one row per conversation, laid out like a thread, bold while unread. */
 function People({ folded, onToggle }: { folded: boolean; onToggle: () => void }) {
   const view = useApp((s) => s.view);
-  const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
-  const people = useApp((s) => s.people);
   const seen = useApp((s) => s.dmSeen);
   const now = useNow(30_000);
-  const list = useMemo(() => Object.values(dms).sort((a, b) => b.updatedAt - a.updatedAt), [dms]);
+  const list = useDmList();
 
   // Folded, the heading still says when a message came in.
   const unread = list.filter((d) => !(view.name === 'dm' && view.dmId === d.id) && dmUnread(d, seen, me)).length;
   return (
-    <section className="sidebar-group" aria-label="People">
+    <section className="sidebar-group" aria-label="People" data-section="people">
       <SectionHeader
         label="People"
         unread={folded && unread > 0}
@@ -376,33 +482,126 @@ function People({ folded, onToggle }: { folded: boolean; onToggle: () => void })
         onToggle={onToggle}
         action={<IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />}
       />
-      {!folded && list.map((d) => {
-        const open = view.name === 'dm' && view.dmId === d.id;
-        // "You: …" for mine; a name only in a group, where it is not obvious who wrote.
-        const others = d.people.filter((p) => p !== me);
-        const who = d.last?.by === me ? 'You: ' : others.length > 1 && d.last ? `${personName(d.last.by, people)}: ` : '';
-        return (
-          <ListItem
-            key={d.id}
-            surface="dark"
-            title={dmName(d, me, people)}
-            tooltip={dmName(d, me, people)}
-            unread={!open && dmUnread(d, seen, me)}
-            selected={open}
-            onClick={() => navigate({ name: 'dm', dmId: d.id })}
-            meta={age(d.updatedAt, now)}
-            // The same two lines as a thread: the last message under the name, the faces on the right.
-            subtitle={d.last ? `${who}${d.last.text || 'Image'}` : 'No messages yet'}
-            trailing={
-              <span className="list-trailing face-pile">
-                {others.slice(0, 3).map((p) => (
-                  <OnlineFace key={p} email={p} size={18} />
-                ))}
-              </span>
-            }
-          />
-        );
-      })}
+      {!folded && list.map((d) => <DmRow key={d.id} dm={d} surface="dark" now={now} />)}
     </section>
+  );
+}
+
+/** Your conversations, newest first. */
+function useDmList() {
+  const dms = useApp((s) => s.dms);
+  return useMemo(() => Object.values(dms).sort((a, b) => b.updatedAt - a.updatedAt), [dms]);
+}
+
+type Dm = ReturnType<typeof useDmList>[number];
+
+/**
+ * A conversation, laid out like a thread: the name and when, the last message under it, the
+ * faces on the right; bold while unread. In the sidebar (dark surface) or the rail's peek (light).
+ */
+function DmRow({ dm, surface, now, onOpen }: { dm: Dm; surface: 'light' | 'dark'; now: number; onOpen?: () => void }) {
+  const view = useApp((s) => s.view);
+  const me = useApp((s) => s.me);
+  const people = useApp((s) => s.people);
+  const seen = useApp((s) => s.dmSeen);
+  const open = view.name === 'dm' && view.dmId === dm.id;
+  // "You: …" for mine; a name only in a group, where it is not obvious who wrote.
+  const others = dm.people.filter((p) => p !== me);
+  const who = dm.last?.by === me ? 'You: ' : others.length > 1 && dm.last ? `${personName(dm.last.by, people)}: ` : '';
+  const name = dmName(dm, me, people);
+  return (
+    <ListItem
+      surface={surface}
+      title={name}
+      tooltip={name}
+      unread={!open && dmUnread(dm, seen, me)}
+      selected={open}
+      onClick={() => {
+        onOpen?.();
+        navigate({ name: 'dm', dmId: dm.id });
+      }}
+      meta={age(dm.updatedAt, now)}
+      subtitle={dm.last ? `${who}${dm.last.text || 'Image'}` : 'No messages yet'}
+      trailing={
+        <span className="list-trailing face-pile">
+          {others.slice(0, 3).map((p) => (
+            <OnlineFace key={p} email={p} size={18} />
+          ))}
+        </span>
+      }
+    />
+  );
+}
+
+/** Conversations in the folded rail's peek; the rest are in the full sidebar. */
+const PEEK_DMS = 8;
+
+/** The chats icon of the folded rail: hover shows your conversations, like the threads icon does. */
+function RailPeople({
+  unread,
+  open: peek,
+  onOpenChange: setPeek,
+  onMore,
+}: {
+  unread: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onMore: () => void;
+}) {
+  const view = useApp((s) => s.view);
+  const list = useDmList();
+  const now = useNow(30_000);
+  const close = () => setPeek(false);
+  return (
+    <HoverPeek
+      open={peek}
+      onOpenChange={setPeek}
+      label="People"
+      trigger={
+        <button
+          type="button"
+          aria-label={unread ? `People, ${unread} unread` : 'People'}
+          className={cx(
+            'cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-threads',
+            (peek || view.name === 'message' || view.name === 'dm') && 'cr-icon-button--pressed',
+          )}
+        >
+          <Icon name="chats" size={15} />
+          {unread ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}
+        </button>
+      }
+    >
+      <div className="sidebar-peek__heading sidebar-peek__heading--action">
+        People
+        <IconButton
+          size="sm"
+          icon="edit"
+          label="New message"
+          onClick={() => {
+            close();
+            navigate({ name: 'message' });
+          }}
+        />
+      </div>
+      {list.length === 0 && (
+        <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
+          No messages yet.
+        </Text>
+      )}
+      {list.slice(0, PEEK_DMS).map((d) => (
+        <DmRow key={d.id} dm={d} surface="light" now={now} onOpen={close} />
+      ))}
+      {list.length > PEEK_DMS ? (
+        <div className="sidebar-peek__footer">
+          <button
+            type="button"
+            className="sidebar-peek__more cr-focusable"
+            onClick={onMore}
+          >
+            {list.length - PEEK_DMS} more
+          </button>
+        </div>
+      ) : null}
+    </HoverPeek>
   );
 }
