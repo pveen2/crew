@@ -185,6 +185,60 @@ body,
   font-weight: var(--cr-font-weight-medium);
   letter-spacing: var(--cr-letter-spacing-caps);
   color: var(--cr-color-text-sidebar-secondary);
+  /* Linear-style: the group's name stays at the top while its rows scroll under it. */
+  position: sticky;
+  top: calc(-1 * var(--cr-space-050));
+  z-index: 1;
+  background: var(--cr-color-bg-app);
+  /* Rows fade out under it instead of being cut off at its edge. */
+  box-shadow: 0 var(--cr-space-150) var(--cr-space-150) calc(-1 * var(--cr-space-050)) var(--cr-color-bg-app);
+}
+/* A hairline above every group but the first: where one list ends and the next begins. */
+.sidebar-section:not(.sidebar-section--first) {
+  box-shadow:
+    inset 0 1px 0 var(--cr-color-border-sidebar-divider),
+    0 var(--cr-space-150) var(--cr-space-150) calc(-1 * var(--cr-space-050)) var(--cr-color-bg-app);
+  padding-top: var(--cr-space-100);
+  height: calc(var(--cr-space-600) + var(--cr-space-100));
+}
+/* The name folds the group: the chevron shows on hover, and stays while folded. */
+.sidebar-section__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  height: var(--cr-space-500);
+  margin-left: calc(-1 * var(--cr-space-150));
+  padding: 0 var(--cr-space-150);
+  border: 0;
+  border-radius: var(--cr-radius-200);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.sidebar-section__toggle:hover {
+  color: var(--cr-color-text-sidebar);
+}
+.sidebar-section__chevron {
+  display: inline-flex;
+  opacity: 0;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.sidebar-section__toggle:hover .sidebar-section__chevron,
+.sidebar-section__toggle:focus-visible .sidebar-section__chevron,
+.sidebar-section--folded .sidebar-section__chevron {
+  opacity: 1;
+}
+/* One group: its heading stays at the top only while its own rows pass under it. */
+.sidebar-group {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-025);
+}
+.sidebar-section .cr-dot {
+  position: static;
 }
 .sidebar-threads {
   flex: 1 1 auto;
@@ -2540,6 +2594,111 @@ body,
   font-size: var(--cr-font-size-288);
   color: var(--cr-color-text-tertiary);
   font-variant-numeric: tabular-nums;
+}
+/* A shortcut, like the right side of a Mac menu. */
+.palette__keys,
+.palette__footer kbd {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-width: 18px;
+  height: 20px;
+  padding: 0 var(--cr-space-150);
+  justify-content: center;
+  border: 1px solid var(--cr-color-border-subtle);
+  border-radius: var(--cr-radius-150);
+  font: inherit;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-secondary);
+  letter-spacing: 0.04em;
+}
+.palette__footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-300);
+  height: 36px;
+  padding: 0 var(--cr-space-300) 0 var(--cr-space-400);
+  border-top: 1px solid var(--cr-color-border-subtle);
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+}
+.palette__footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+}
+.palette__footer kbd {
+  height: 18px;
+  min-width: 16px;
+  padding: 0 var(--cr-space-100);
+}
+.palette__footer-link {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--cr-color-text-secondary);
+  padding: var(--cr-space-100) var(--cr-space-150);
+  border-radius: var(--cr-radius-200);
+  cursor: pointer;
+}
+.palette__footer-link:hover {
+  color: var(--cr-color-text);
+  background: var(--cr-color-bg-fill-hover);
+}
+/* ⌘K → Keyboard shortcuts: every key in one list. */
+.palette-keys {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  outline: none;
+}
+.palette-keys__back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: calc(-1 * var(--cr-space-150));
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: none;
+  color: var(--cr-color-text-secondary);
+  cursor: pointer;
+}
+.palette-keys__back:hover {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.palette-keys__title {
+  font-size: var(--cr-font-size-350);
+  color: var(--cr-color-text);
+}
+.palette-keys__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--cr-space-150);
+  list-style: none;
+}
+.palette-keys__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  min-height: 34px;
+  padding: 0 var(--cr-space-250);
+}
+.palette-keys__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-200);
+}
+.palette-keys__where {
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
 }
 /* Always in the page; shown only while nothing matches. */
 .palette__empty:not([data-empty]) {

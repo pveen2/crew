@@ -15,16 +15,13 @@ import {
   Spinner,
   Text,
   TextField,
+  Tip,
   cx,
   type BadgeTone,
   type IconName,
   type MentionOption,
-  toast,
 } from '@crew/ui';
 import {
-  closeThread,
-  CLOSE_UNDO_MS,
-  getState,
   editQueuedMessage,
   forMe,
   isPhone,
@@ -54,6 +51,7 @@ import { isPhoneTouch } from '../swipe';
 import { AttachmentTray, MessageImages, useAttachments } from './attachments';
 import { PaneResizer } from './PaneResizer';
 import {
+  closeWithUndo,
   Elapsed,
   Markdown,
   AgentMarkdown,
@@ -1344,37 +1342,17 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
   );
 }
 
-/** Close a thread, with "Thread closed · Undo" at the bottom while the close waits to be sent. */
-function closeWithUndo(threadId: string): void {
-  const title = getState().threads[threadId]?.title;
-  const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
-  let toastId = '';
-  // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
-  const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
-  toastId = toast({
-    title: 'Thread closed',
-    description: title,
-    duration: CLOSE_UNDO_MS,
-    action: { label: 'Undo', onAction: undo },
-    // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.
-    onDismiss: (d) => {
-      if (d.reason !== 'action') void commit().catch(failed);
-    },
-  });
-}
-
-/** The thread's quiet actions, share and close, behind ···. A link icon shows while it is shared. */
+/** The thread's quiet actions (share) behind ···; Mark done is a button of its own. A link icon shows while it is shared. */
 function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
   const [shareOpen, setShareOpen] = useState(false);
   const items: MenuItem[] = [];
   if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => setShareOpen(true) });
-  items.push({ label: 'Close thread', onSelect: () => closeWithUndo(threadId) });
   return (
     <>
       {canShare && sharing && shared ? <IconButton icon="link" label="Shared with a link" iconSize={14} onClick={() => setShareOpen(true)} /> : null}
-      <MoreMenu label="Thread actions" items={items} />
+      {items.length ? <MoreMenu label="Thread actions" items={items} /> : null}
       {shareOpen && <ShareDialog threadId={threadId} onClose={() => setShareOpen(false)} />}
     </>
   );
@@ -1420,6 +1398,8 @@ function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
 
 export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
+  /** Marked done, its Undo moment still running. */
+  const closing = useApp((s) => Boolean(s.closing[threadId]));
   const loadError = useApp((s) => s.loadErrors[threadId]);
   const data = useApp((s) => s.details[threadId]);
   const previewOpen = useApp((s) => s.previewOpen);
@@ -1670,6 +1650,15 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             <RoleFace key={r} role={r} size="md" />
           ))}
         </span>
+        {/* In plain words, so it is clear what it does: the thread goes to Done (with Undo). */}
+        {/* Not on a thread that is already done (opened from Done or search), or being marked done. */}
+        {thread.archived || closing ? null : (
+          <Tip content="Mark this thread done" shortcut="mod+shift+d">
+            <Button size="slim" icon="check" onClick={() => closeWithUndo(threadId)}>
+              Mark done
+            </Button>
+          </Tip>
+        )}
         <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
         {cardless ? <IconButton icon="document" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>

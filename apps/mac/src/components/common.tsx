@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { ActionMenu, Face, FaceStack, IconButton, type FaceSize, type IconName } from '@crew/ui';
+import { ActionMenu, Face, FaceStack, IconButton, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Usage } from '@crew/protocol';
-import { personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { closeThread, CLOSE_UNDO_MS, getState, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -439,3 +439,23 @@ export interface MenuItem {
 export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
   return <ActionMenu label={label} items={items} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
 }
+
+/** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */
+export function closeWithUndo(threadId: string): void {
+  const title = getState().threads[threadId]?.title;
+  const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
+  let toastId = '';
+  // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
+  const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  toastId = toast({
+    title: 'Marked done',
+    description: title,
+    duration: CLOSE_UNDO_MS,
+    action: { label: 'Undo', onAction: undo },
+    // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.
+    onDismiss: (d) => {
+      if (d.reason !== 'action') void commit().catch(failed);
+    },
+  });
+}
+

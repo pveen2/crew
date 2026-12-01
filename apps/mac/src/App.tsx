@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { isPhone, navigate, openExternal, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { getState, isPhone, navigate, openExternal, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { closeWithUndo } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { ThreadView } from './components/ThreadView';
@@ -52,7 +53,18 @@ export function App() {
       }
       if (e.metaKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        toggleSidebar();
+        // As the title-bar button: on a phone the sidebar opens over the page instead of folding.
+        if (isPhone()) toggleNav();
+        else toggleSidebar();
+      }
+      // ⌘⇧D: mark the open thread done (the same as its Mark done button, with Undo).
+      // Not while a dialog (share, search…) is over the thread.
+      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+        const { view, threads } = getState();
+        if (view.name === 'thread' && threads[view.threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+          e.preventDefault();
+          if (!e.repeat) closeWithUndo(view.threadId);
+        }
       }
       if (e.metaKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
