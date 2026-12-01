@@ -143,5 +143,4 @@ Tools alone lack SwiftUI's macro plugin.
 - The Docs tab.
 - Spend.
 - Server sign-ins for connections.
-- Concept boards drawn as ad mockups (they show as a list for now).
 - Live Activities.

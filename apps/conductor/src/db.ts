@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS artifacts_thread ON artifacts(thread_id);
 
--- Agent memory (agent/memory/<name>.ts), kept across threads.
+-- Agent memory, no longer used (preferences memory was removed); kept so old data stays.
 CREATE TABLE IF NOT EXISTS memories (
   id TEXT PRIMARY KEY,
   agent TEXT NOT NULL,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS memories_agent ON memories(agent, memory);
 
--- Owner verdicts for the real-task test (milestone 6), written by \`pnpm crew verdict\`.
+-- Owner verdicts from the removed \`pnpm crew verdict\`; no longer used, kept so old data stays.
 CREATE TABLE IF NOT EXISTS verdicts (
   thread_id TEXT PRIMARY KEY,
   quality INTEGER,
@@ -286,8 +286,64 @@ function toTurn(r: Row): Turn {
   };
 }
 
+/**
+ * Docs saved in the removed `concepts` format (ad concepts as JSON) read as Markdown: a heading
+ * per concept with its fields and headlines (the starred one marked). When nothing converts,
+ * the stored text is shown as it is.
+ */
+export function conceptsToMarkdown(json: string): string {
+  let b: { intro?: unknown; concepts?: unknown };
+  try {
+    b = JSON.parse(json) as typeof b;
+  } catch {
+    return json;
+  }
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const out: string[] = [];
+  let converted = false;
+  const line = (...l: string[]) => {
+    converted = true;
+    out.push(...l);
+  };
+  if (str(b?.intro)) line(str(b.intro), '');
+  const LABELS: Record<string, string> = {
+    tells: 'Tells', stop: 'Stop', click: 'Click', audience: 'Audience', primaryText: 'Primary text', linkHeadline: 'Link headline', notes: 'Notes',
+  };
+  const concepts = Array.isArray(b?.concepts) ? b.concepts : [];
+  concepts.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') return;
+    const c = raw as Record<string, unknown>;
+    out.push(`## ${i + 1}. ${str(c.name) || 'Concept'}`, '');
+    if (str(c.name)) converted = true;
+    if (str(c.angle)) line(str(c.angle), '');
+    // Every other text field, known ones by their label, unknown ones by their key.
+    for (const [k, v] of Object.entries(c)) {
+      if (k !== 'name' && k !== 'angle' && str(v)) line(`- **${LABELS[k] ?? k}:** ${str(v)}`);
+    }
+    const image = (c.image && typeof c.image === 'object' ? c.image : {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(image)) {
+      if (str(v)) line(`- **${k === 'description' ? 'Image' : k === 'file' ? 'Image file' : `Image ${k}`}:** ${str(v)}`);
+    }
+    const headlines = (Array.isArray(c.headlines) ? c.headlines : [])
+      .map((h) => (typeof h === 'string' ? { text: h.trim(), star: false } : { text: str((h as { text?: unknown })?.text), star: (h as { star?: unknown })?.star === true }))
+      .filter((h) => h.text);
+    if (headlines.length) line('- **Headlines:**', ...headlines.map((h) => `  - ${h.text}${h.star ? ' ★' : ''}`));
+    out.push('');
+  });
+  return converted ? out.join('\n').trim() : json;
+}
+
+/**
+ * A stored doc as the owner sees it: the old `concepts` format becomes Markdown, marked
+ * fromConcepts so share links keep leaving it out, as they did.
+ */
+function readableDoc<T extends { format?: string; content?: string }>(d: T): T {
+  if (d.format !== 'concepts') return d;
+  return { ...d, format: 'markdown', fromConcepts: true, ...(typeof d.content === 'string' ? { content: conceptsToMarkdown(d.content) } : {}) };
+}
+
 function toEvent(r: Row): CrewEvent {
-  const body = JSON.parse(r.body as string) as CrewEventBody;
+  const body = readableDoc(JSON.parse(r.body as string) as CrewEventBody & { format?: string; content?: string });
   return {
     ...body,
     id: Number(r.id),
@@ -324,6 +380,8 @@ export interface ArtifactRow {
   agent: string;
   title: string;
   format: DocFormat;
+  /** Saved in the removed concepts format, now served as Markdown. Never shared by link. */
+  fromConcepts?: boolean;
   content: string;
   createdAt: number;
   status?: DocStatus;
@@ -331,15 +389,6 @@ export interface ArtifactRow {
   shownAt?: number | null;
   approvedAt?: number | null;
   archivedAt?: number | null;
-}
-
-export interface MemoryRow {
-  id: string;
-  agent: string;
-  memory: string;
-  text: string;
-  threadId: string | null;
-  createdAt: number;
 }
 
 export class Store {
@@ -1027,39 +1076,10 @@ export class Store {
     this.run('UPDATE artifacts SET archived_at = ? WHERE id = ?', archivedAt, id);
     return this.artifact(id);
   }
-
-
-  // Memory -------------------------------------------------------------------
-
-  /** An agent's memory entries. Never ones saved in a DM: memory is shared with the whole team. */
-  memories(agent: string, memory: string): MemoryRow[] {
-    return this.all(
-      `SELECT * FROM memories WHERE agent = ? AND memory = ?
-         AND (thread_id IS NULL OR thread_id NOT IN (SELECT id FROM threads WHERE dm = 1))
-       ORDER BY created_at`,
-      agent, memory,
-    ).map((r) => ({
-      id: r.id as string,
-      agent: r.agent as string,
-      memory: r.memory as string,
-      text: r.text as string,
-      threadId: (r.thread_id as string | null) ?? null,
-      createdAt: Number(r.created_at),
-    }));
-  }
-  insertMemory(m: MemoryRow): void {
-    this.run(
-      'INSERT INTO memories (id, agent, memory, text, thread_id, created_at) VALUES (?,?,?,?,?,?)',
-      m.id, m.agent, m.memory, m.text, m.threadId, m.createdAt,
-    );
-  }
-  deleteMemory(id: string): void {
-    this.run('DELETE FROM memories WHERE id = ?', id);
-  }
 }
 
 function toArtifact(r: Row): ArtifactRow {
-  return {
+  return readableDoc({
     id: r.id as string,
     threadId: r.thread_id as string,
     sessionId: r.session_id as string,
@@ -1072,5 +1092,5 @@ function toArtifact(r: Row): ArtifactRow {
     shownAt: r.shown_at == null ? null : Number(r.shown_at),
     approvedAt: r.approved_at == null ? null : Number(r.approved_at),
     archivedAt: r.archived_at == null ? null : Number(r.archived_at),
-  };
+  });
 }

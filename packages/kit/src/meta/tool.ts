@@ -8,7 +8,8 @@ import { metaChangeSpends, META_SPEND_TOOLS, META_WRITE_TOOLS } from './tools.ts
 // The only way a Crew agent changes anything in Meta ads. Every call waits in
 // the owner's Inbox; the owner sees the summary, the Meta tool and its
 // arguments. It never retries: a retry after an unclear failure can create a
-// second campaign or ad. Check with the connection's reading tools first.
+// second campaign or ad. Check with the connection's reading tools first; the
+// Meta connection's _find tool shows each change tool's schema.
 // Only inside `adAccounts`, like the connection.
 //
 // The Inbox card's title is the agent's summary, marked "Spends money" when the
@@ -24,7 +25,7 @@ export const metaAdsChangeTool = (opts: { adAccounts: MetaAdAccounts; name?: str
       `${META_SPEND_TOOLS.join(' and ')} start spending money, and so does setting a budget, spend cap or bid, or a status to ACTIVE. ` +
       `Only in ${describeAdAccounts(opts.adAccounts)}. ` +
       'Images and videos go in by public URL with ads_creative_upload_media (image_url / video_url), for example a Studio CDN link. ' +
-      "Pass the tool's arguments exactly as its schema in Meta's reference asks; when unsure of a field, read ads_get_field_context first. " +
+      "Look up the tool's argument schema with the Meta connection's _find tool first and pass the arguments exactly as it asks; when unsure of a field, read ads_get_field_context. " +
       'Make one clear change per call. Never call it again after an error or timeout before checking with the reading tools whether the change went through.',
     inputSchema: z.object({
       summary: z
@@ -34,7 +35,7 @@ export const metaAdsChangeTool = (opts: { adAccounts: MetaAdAccounts; name?: str
           'For the owner, in plain words: what changes, in which account and campaign, from what to what, and what it costs. Example: "Ad set \'Winter NL – retargeting\': daily budget €40 → €60".',
         ),
       tool: z.enum(META_WRITE_TOOLS).describe("The Meta Ads MCP tool to call."),
-      arguments: z.record(z.string(), z.unknown()).describe("The tool's arguments, as in Meta's schema for it."),
+      arguments: z.record(z.string(), z.unknown()).describe("The tool's arguments, as in its schema from the Meta connection's _find tool."),
     }),
     approval: 'user-approval',
     alwaysAsk: true,

@@ -6,7 +6,7 @@ CLIs, signed in with the owner's own subscriptions. You work with them in a Mac
 app where every question is its own thread, and approve every change to a live
 system from an Inbox.
 
-This repo is the product. A team (its agents, instructions, skills and evals)
+This repo is the product. A team (its agents, instructions and skills)
 is a folder you keep with the business, for example `crew/` in the brand's own
 monorepo. `crew/` here is a small example team: a GM and a Web researcher.
 
@@ -16,13 +16,12 @@ Status: early. Read and draft only; everything runs on your own machine.
 apps/conductor   local server: sessions, subagent calls, approvals, events, SQLite, WebSocket
 apps/mac         Electron + React app (display only, no agent logic)
 apps/ios         native iPhone app, SwiftUI (display only; see apps/ios/README.md)
-crew/            an example team, eve-style: crew.config.ts, agent/ (lead), agent/subagents/, lib/, evals/
-packages/sdk     @crew/sdk: defineAgent, defineTool, defineCrew, evals and the team loader
+crew/            an example team, eve-style: crew.config.ts, agent/ (lead), agent/subagents/, lib/
+packages/sdk     @crew/sdk: defineAgent, defineTool, defineCrew and the team loader
 packages/kit     @crew/kit: ready-made Shopify, headless browser, X search, Studio, Meta ads, DataForSEO and Search Console connections
 packages/protocol shared types for events and the API
 packages/ui      the Crew design system (tokens + React components)
 scripts/crew.ts  the `pnpm crew` command
-scripts/try.ts   model comparison page
 ```
 
 ## Setup
@@ -67,7 +66,7 @@ in `~/.crew/prices.json`). Models not on that list stay unpriced, and so do
 Antigravity turns from before this pricing (their saved usage is not reliable).
 
 Grok models: `grok-4.6` (default) and `grok-4.5`. Set `model: 'grok/grok-4.6'` in an
-agent's `agent.ts`, or compare with `pnpm crew try <agent> "…" --models grok/grok-4.6,claude-code/opus`.
+agent's `agent.ts`.
 
 The store manager uses the Shopify CLI's stored authentication. Run the
 Shopify auth command again if authentication expires. The team's store is
@@ -140,11 +139,6 @@ pnpm crew show <threadId>
 pnpm crew approve <inboxId>                           # or: deny <inboxId>
 pnpm crew info                                        # what Crew found in the team folder
 pnpm crew translate store-manager claude-code         # what an agent becomes per engine
-pnpm crew try store-manager "Welke producten zijn bijna uitverkocht?" \
-  --models claude-code/opus,claude-code/sonnet,codex/gpt-6.2-sol@high
-pnpm crew eval [filter] [--repeat 3] [--strict]       # run the team's evals/
-pnpm crew report                                      # time, handoffs, verdicts per thread
-pnpm crew verdict <threadId> --quality 4 --app 3 "note"
 ```
 
 ## How it works
@@ -164,12 +158,10 @@ agent/                         the lead (GM): owns every thread
   instructions.md
   tools/<name>.ts              defineTool (file name = tool name, snake_case)
   skills/<name>/SKILL.md       or skills/<name>.ts → sharedSkill('<name>') from lib/skills
-  memory/preferences.ts        defineMemory: standing owner preferences
   subagents/<name>/            one folder per specialist, same layout
     agent.ts                   defineAgent({ description, model: 'codex/gpt-6.2-sol@medium' })
     connections/shopify.ts     export default shopifyConnection({ store }) (from @crew/kit/shopify)
 lib/                           shared: rules.md, brand/, skills/, store.ts
-evals/**/<name>.eval.ts        defineEval, plus evals.config.ts
 ```
 
 - `model` is `<engine>/<model>[@reasoning]`: the one difference from eve,
@@ -181,14 +173,14 @@ evals/**/<name>.eval.ts        defineEval, plus evals.config.ts
 - **One level of delegation.** The lead gets one tool per subagent
   (`store_manager(message)`). A specialist
   starts fresh with only the brief and does not delegate further.
-- **Artifacts by id.** Specialists save long work with `save_artifact` and
-  return the id with a short summary. The lead shows it as it is with
-  `show_preview(artifactId)` or passes the id to the next specialist, so long
-  drafts never fill the lead's context and are not rewritten.
-- **Memory.** `agent/memory/preferences.ts` gives the lead
-  `preferences__save_memory` / `preferences__remove_memory`. Entries are kept in
-  `crew.db` and recalled into the lead's `AGENTS.md` every turn. Specialists
-  do not see it; the lead puts what matters in the brief.
+- **Artifacts are optional.** Any agent answers in a message. It may save
+  long work with `save_artifact` and pass on the id; `show_preview` shows a
+  document (an artifact, or content) to the owner.
+- **Lazy connections.** A connection with many tools can set `lazy: true` in
+  `defineConnection`: the agent then gets `<name>_find(query)` (matching
+  tools with their argument schemas) and `<name>_call(tool, arguments)`
+  instead of every schema (`apps/conductor/src/lazy-mcp.ts`, the same on every
+  engine). Only allowed tools that the server marks read-only can be called.
 - **Approvals.** An agent's `approval({ toolName, input })` callback (or a
   tool's own `approval: 'user-approval'`) returns `'user-approval'` to pause the
   call, or `'deny'`. The call waits for the owner in the Inbox (app, or
@@ -198,14 +190,8 @@ evals/**/<name>.eval.ts        defineEval, plus evals.config.ts
   this tool", chosen on that tool's own card, lets it through (Studio
   generations, Meta ad changes, Shopify changes). A tool runs in the agent's bridge process and gets
   nothing from the conductor's environment except the variables it names in
-  `env` (for example `['STUDIO_MCP_TOKEN']`), on every engine. The lead requires approval to forget a
-  memory. External MCP connections cannot be paused mid-call; they are limited
+  `env` (for example `['STUDIO_MCP_TOKEN']`), on every engine. External MCP connections cannot be paused mid-call; they are limited
   with `tools: { allow: [...] }`.
-- **Evals** start a real thread on the running conductor, wait, then check it:
-  `t.succeeded()`, `t.delegatedTo('store-manager')`, `t.calledTool('save_artifact', { by })`,
-  `t.notDelegated()`, `t.answerMatches()`, `t.check()`, and `await t.judge(rubric)`.
-  Checks are gates unless `{ soft: true }`; the judge is soft by default and
-  runs on a CLI too (`evals.config.ts`). Results go to `~/.crew/evals/`.
 
 Brand documents go in the team's `lib/brand/` (or the folder `brand` names in
 `crew.config.ts`). Every session gets a read-only copy in `context/brand/`.
@@ -215,7 +201,7 @@ every engine into each session folder. No `CLAUDE.md` and no `.claude/`:
 
 | | All engines |
 | --- | --- |
-| Instructions | `AGENTS.md`: `lib/rules.md` + the agent's instructions + its tools, connections, skills and memory |
+| Instructions | `AGENTS.md`: `lib/rules.md` + the agent's instructions + its setup, connections and skills (tools describe themselves) |
 | Skills | `.agents/skills/<name>/SKILL.md` (own and shared) |
 | Context | `context/brand/` (read-only copy), `drafts/` for draft agents |
 
@@ -254,18 +240,15 @@ has it. `CREW_STEERING=off` turns steering off: every message then waits.
 
 **One MCP server for every agent**: each CLI starts the `crew` MCP server
 (`apps/conductor/src/mcp-bridge.ts`, stdio). It offers the lead's subagent
-tools, `rename_thread` (lead), `ask_owner`, `show_preview`,
-`save_artifact` (specialists), `read_artifact`, the memory tools and the
-agent's own `tools/`. A subagent tool starts or reuses that specialist's
+tools, `ask_owner`, `show_preview`, `save_artifact`, `read_artifact`,
+`list_docs` and the agent's own `tools/`. A subagent tool starts or reuses that specialist's
 session in the same thread, on its engine and model, waits and returns the
 answer. Turns time out per the lead's `limits` in `agent/agent.ts`.
 
 **Thread titles**: a new thread first shows its opening line. In the
 background a small model on the lead's engine (Haiku on Claude Code,
 GPT-6-Luna on Codex; otherwise, or when that model is unavailable, the
-lead's own model) writes a 3–6 word title and replaces it. The
-lead can rename the thread later with `rename_thread` when the work turns
-out to be about something else.
+lead's own model) writes a 3–6 word title and replaces it.
 
 **Recovery**: threads, sessions, turns and events are stored in
 `~/.crew/crew.db`. On start, the conductor marks running turns as interrupted,
@@ -358,7 +341,9 @@ Close thread also drop queued turns, and say so in the thread.
 - Meta ads (`@crew/kit/meta`): the connection is a local MCP server that
   forwards to Meta's hosted Ads MCP server (`https://mcp.facebook.com/ads`)
   with `META_ACCESS_TOKEN`, and offers only the reading tools in
-  `META_READ_TOOLS` (`packages/kit/src/meta/tools.ts`). Every change goes
+  `META_READ_TOOLS` (`packages/kit/src/meta/tools.ts`). It is lazy: the agent
+  looks tools up with `<name>_find` (which also shows the change tools'
+  schemas, marked as changes) and reads with `<name>_call`. Every change goes
   through `meta_ads_change`, which waits in the Inbox every time (never
   allowed for a whole thread), and only for the tools in
   `META_WRITE_TOOLS`; new campaigns, ad sets and ads start paused. The card's
@@ -388,13 +373,9 @@ Close thread also drop queued turns, and say so in the thread.
 
 | Assumption | How to check |
 | --- | --- |
-| Cross-engine call returns to the same chat | `pnpm crew eval handoff`: GM calls the Store manager, which hands back an artifact (the cross-engine case needs a specialist on another engine again) |
-| One agent folder → every engine | `pnpm crew translate <agent> claude-code` and `… codex`, or `pnpm crew try` with both engines |
-| Routing, memory and hand-back | `pnpm crew eval` (add the five real tasks as evals) |
+| One agent folder → every engine | `pnpm crew translate <agent> claude-code` and `… codex` |
 | Three parallel chats + resume after restart | Start three threads, stop the conductor (Ctrl-C or kill), start it again, hit Resume in the Inbox |
 | App experience | `pnpm dev`: sidebar, thread with subagent cards and Step in, preview panel, Inbox, Agents (design system: `packages/ui`, see its README) |
-| Model per agent | `pnpm crew try <agent> "<prompt>" --models …` |
-| Real tasks | Run the five tasks, then `pnpm crew verdict` per thread and `pnpm crew report` |
 
 ## Troubleshooting
 

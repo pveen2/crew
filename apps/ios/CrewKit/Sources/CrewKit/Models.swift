@@ -229,7 +229,7 @@ public struct ThreadDetailResponse: Decodable, Sendable {
 }
 
 public enum DocFormat: String, LenientEnum {
-  case markdown, html, concepts, unknown
+  case markdown, html, unknown
 }
 
 public struct DocSummary: Codable, Sendable, Hashable, Identifiable {

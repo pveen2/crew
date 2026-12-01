@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "An example Crew team, eve-style: agent/ (the lead), agent/subagents/ (specialists), lib/ (shared), evals/, crew.config.ts.",
+  "description": "An example Crew team, eve-style: agent/ (the lead), agent/subagents/ (specialists), lib/ (shared), crew.config.ts.",
   "scripts": {
     "typecheck": "tsc -p ."
   },

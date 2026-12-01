@@ -3,16 +3,19 @@
 // server with the tools' own descriptions and input schemas, and offers only
 // the tools in META_READ_TOOLS, inside the ad accounts in CREW_META_AD_ACCOUNTS
 // (guard.ts). Changes are not here: they go through the meta_ads_change tool,
-// which asks the owner first.
+// which asks the owner first. With META_LIST_CHANGES=1 it also lists the tools
+// in META_WRITE_TOOLS (not read-only, refused when called), so the lazy
+// connection's meta_find can show their schemas.
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { callMeta, listMetaTools, metaFromEnv } from './client.ts';
 import { AccountGuard, allowedAccountsFromEnv } from './guard.ts';
-import { META_READ_TOOLS } from './tools.ts';
+import { META_READ_TOOLS, META_WRITE_TOOLS } from './tools.ts';
 
 const READ: ReadonlySet<string> = new Set(META_READ_TOOLS);
+const LISTED_CHANGES: ReadonlySet<string> = new Set(process.env.META_LIST_CHANGES === '1' ? META_WRITE_TOOLS : []);
 
 function asError(err: unknown) {
   return { isError: true, content: [{ type: 'text' as const, text: String((err as Error)?.message ?? err) }] };
@@ -24,8 +27,12 @@ function readTools(): Promise<Tool[]> {
   tools ??= listMetaTools(metaFromEnv())
     .then((all) =>
       all
-        .filter((t) => READ.has(t.name))
-        .map((t) => ({ ...t, annotations: { ...t.annotations, readOnlyHint: true, destructiveHint: false, openWorldHint: true } })),
+        .filter((t) => READ.has(t.name) || LISTED_CHANGES.has(t.name))
+        .map((t) =>
+          READ.has(t.name)
+            ? { ...t, annotations: { ...t.annotations, readOnlyHint: true, destructiveHint: false, openWorldHint: true } }
+            : { ...t, annotations: { ...t.annotations, readOnlyHint: false } },
+        ),
     )
     .catch((err) => {
       tools = undefined;

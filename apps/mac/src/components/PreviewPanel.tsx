@@ -5,7 +5,6 @@ import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
-import { ConceptBoard } from './ConceptBoard';
 import { DocShareButton } from './ShareDialog';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
@@ -235,10 +234,6 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
         // Popups are allowed only so target="_blank" links reach the window-open handler, which opens them in the browser.
         // Rendered once its images are in, so the frame loads one time.
         html?.id === doc.id && html.source === doc.content ? <iframe title={doc.title} sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={html.ready} /> : null
-      ) : doc.format === 'concepts' ? (
-        <div className="doc-scroll">
-          <ConceptBoard content={doc.content} docId={doc.id} threadId={threadId} />
-        </div>
       ) : (
         <div className="doc-scroll">
           <Markdown text={doc.content} className="md--doc doc-page" />

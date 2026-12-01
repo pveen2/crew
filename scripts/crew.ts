@@ -10,19 +10,14 @@
 //   approve <inboxId> | deny <inboxId>   Decide on a tool call that waits for you
 //   info                              What Crew found in packages/crew (like `eve info`)
 //   translate <agent> [claude-code|codex|grok|antigravity] [dir]   Show what an agent becomes for an engine
-//   try <agent> "<prompt>" --models claude-code/opus,codex/gpt-6.2-sol@high [--attach <image|folder>]
-//   eval [filter] [--repeat n] [--strict] [--keep]   Run packages/crew/evals against the conductor
-//   report                            Time, handoffs and verdicts per thread
-//   verdict <threadId> --quality 1-5 --app 1-5 ["note"]
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 import type { ConductorInfo, CrewEvent, Engine, ServerMessage, StateResponse, Thread, ThreadDetailResponse } from '@crew/protocol';
-import { TEAM_ROOT, listEvalFiles, loadCrew, subagentToolName } from '@crew/sdk/load';
+import { TEAM_ROOT, loadCrew, subagentToolName } from '@crew/sdk/load';
 import { ensureDirs, paths, sharedEngineHome } from '@crew/conductor/config';
 import { engines } from '@crew/conductor/engines';
 import { crewTools, translateAgent } from '@crew/conductor/translate';
@@ -55,7 +50,6 @@ async function loadQuietTools(): Promise<void> {
   if (!crew) return;
   for (const a of Object.values(crew.agents)) {
     if (!a.isLead) quietTools.add(subagentToolName(a.name));
-    for (const m of a.memories) quietTools.add(`${m.name}__save_memory`).add(`${m.name}__remove_memory`);
   }
 }
 
@@ -321,12 +315,9 @@ async function main() {
         if (a.def.approval) console.log(`  approval    custom policy in agent.ts`);
         for (const [name, c] of Object.entries(a.connections)) console.log(`  connection  ${name}: ${c.tools.allow.join(', ')}`);
         if (a.skills.length) console.log(`  skills      ${a.skills.map((sk) => (sk.shared ? `${sk.name} (lib)` : sk.name)).join(', ')}`);
-        if (a.memories.length) console.log(`  memory      ${a.memories.map((m) => m.name).join(', ')}`);
         console.log('');
       }
-      const evals = listEvalFiles();
-      console.log(`${bold('Evals')} ${dim(`(${evals.length})`)}  ${evals.map((e) => e.id).join(', ') || dim('none')}`);
-      console.log(dim(`\nEngine sign-in: ${sharedEngineHome ? 'shared with your personal setup (dev mode)' : `Crew's own, in ${dirname(paths.engines.claude)}`}`));
+      console.log(dim(`Engine sign-in: ${sharedEngineHome ? 'shared with your personal setup (dev mode)' : `Crew's own, in ${dirname(paths.engines.claude)}`}`));
       return;
     }
 
@@ -338,61 +329,10 @@ async function main() {
       const engine: Engine =
         engineArg === 'codex' || engineArg === 'claude-code' || engineArg === 'grok' || engineArg === 'antigravity' ? engineArg : agent.engine;
       const dir = dirArg ?? mkdtempSync(join(tmpdir(), `crew-${agent.name}-${engine}-`));
-      const files = translateAgent({ crew, agent, engine, workdir: dir, canDelegate: agent.isLead,
-        memories: agent.memories.map((m) => ({ name: m.name, description: m.def.description, entries: [] })),
-      });
+      const files = translateAgent({ crew, agent, engine, workdir: dir, canDelegate: agent.isLead });
       console.log(bold(`${agent.label} for ${engine}:`));
       for (const f of files) console.log('  ' + f.replace(dir + '/', ''));
       console.log(dim(`\nWritten to ${dir}`));
-      return;
-    }
-
-    case 'eval': {
-      const { runEvals } = await import('./eval.ts');
-      const repeat = flag('repeat');
-      const strict = argv.includes('--strict');
-      const keep = argv.includes('--keep');
-      const [filter] = argv.filter((a) => !a.startsWith('--'));
-      process.exitCode = await runEvals({ filter, repeat: repeat ? Number(repeat) : undefined, strict, keep });
-      return;
-    }
-
-    case 'try': {
-      const { runTry } = await import('./try.ts');
-      const models = flag('models');
-      const attach = flag('attach');
-      const noOpen = argv.includes('--no-open');
-      const [role, ...rest] = argv.filter((a) => a !== '--no-open');
-      await runTry({ role: role ?? '', prompt: rest.join(' '), models: models ?? '', attach, open: !noOpen });
-      return;
-    }
-
-    case 'report': {
-      const db = new DatabaseSync(paths.db, { readOnly: true });
-      const threads = db.prepare('SELECT * FROM threads ORDER BY created_at').all() as Array<Record<string, string | number>>;
-      const rows = threads.map((t) => {
-        const turns = db.prepare('SELECT MIN(started_at) a, MAX(COALESCE(ended_at, started_at)) b FROM turns WHERE thread_id = ?').get(t.id) as { a: number; b: number };
-        const handoffs = (db.prepare("SELECT COUNT(*) n FROM events WHERE thread_id = ? AND type = 'subagent_started'").get(t.id) as { n: number }).n;
-        const roles = (db.prepare('SELECT DISTINCT role || \' (\' || engine || \')\' r FROM sessions WHERE thread_id = ?').all(t.id) as Array<{ r: string }>).map((r) => r.r);
-        const v = db.prepare('SELECT * FROM verdicts WHERE thread_id = ?').get(t.id) as { quality?: number; app?: number; note?: string } | undefined;
-        return { id: t.id, title: t.title, status: t.status, time: turns.a ? fmtDuration(turns.b - turns.a) : '-', handoffs, roles: roles.join(', '), quality: v?.quality ?? '', app: v?.app ?? '', note: v?.note ?? '' };
-      });
-      console.log('| Thread | Task | Status | Time | Handoffs | Agents | Quality | App | Note |');
-      console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
-      for (const r of rows) console.log(`| ${r.id} | ${r.title} | ${r.status} | ${r.time} | ${r.handoffs} | ${r.roles} | ${r.quality} | ${r.app} | ${r.note} |`);
-      return;
-    }
-
-    case 'verdict': {
-      const quality = flag('quality');
-      const app = flag('app');
-      const [threadId, ...note] = argv;
-      if (!threadId) throw new Error('Usage: pnpm crew verdict <threadId> --quality 1-5 --app 1-5 ["note"]');
-      const db = new DatabaseSync(paths.db);
-      db.prepare(
-        'INSERT INTO verdicts (thread_id, quality, app, note, ts) VALUES (?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET quality = excluded.quality, app = excluded.app, note = excluded.note, ts = excluded.ts',
-      ).run(threadId, quality ? Number(quality) : null, app ? Number(app) : null, note.join(' '), Date.now());
-      console.log(green('Saved.'));
       return;
     }
 

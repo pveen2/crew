@@ -7,10 +7,8 @@
 //   agent/tools/<name>.ts              defineTool (snake_case file name = tool name)
 //   agent/skills/<name>/SKILL.md       or skills/<name>.ts → sharedSkill('<name>')
 //   agent/connections/<name>.ts        defineConnection (MCP server)
-//   agent/memory/<name>.ts             defineMemory
 //   agent/subagents/<name>/            same layout, one folder per specialist
 //   lib/                               shared factories, rules, brand, shared skills
-//   evals/**/<name>.eval.ts            defineEval (see ./evals.ts)
 //
 // The one difference from eve: `model` names a coding-agent CLI and a model on
 // it ('claude-code/opus', 'codex/gpt-6.2-sol@high', 'grok/grok-4.6', 'antigravity/gemini-4-neon-high'), because
@@ -62,7 +60,7 @@ export function parseModel(ref: string): { engine: Engine; model: string; reason
 export type ApprovalDecision = 'user-approval' | 'deny' | undefined;
 
 export interface ApprovalContext {
-  /** Tool name as the agent sees it, e.g. 'preferences__remove_memory' or 'current_time'. */
+  /** Tool name as the agent sees it, e.g. 'ask_owner' or 'current_time'. */
   toolName: string;
   input: Record<string, unknown>;
   agent: string;
@@ -77,8 +75,8 @@ export interface AgentDefinition {
   /** Display label, e.g. 'Creative strategist'. Defaults to the name in sentence case. */
   label?: string;
   /**
-   * One line. Subagents: what the lead sees when deciding whom to call (required).
-   * Lead: shown in the app.
+   * One sentence. Subagents: what the lead sees when deciding whom to call (required),
+   * on every turn, so keep it to one line. Lead: shown in the app.
    */
   description?: string;
   model: ModelRef;
@@ -174,6 +172,15 @@ export interface StdioConnection {
    * invisible until someone adds it here on purpose.
    */
   tools: { allow: string[] };
+  /**
+   * Load the tools on demand, for a server with many tools. Instead of every
+   * schema the agent gets `<name>_find(query)` (matching tools with their
+   * arguments) and `<name>_call(tool, arguments)`, which runs a tool from
+   * `allow` that the server marks read-only. The same on every engine.
+   * `reference`: more of the server's tools that find shows with `note` but
+   * call refuses, e.g. changes that go through an approval tool.
+   */
+  lazy?: boolean | { reference: string[]; note: string };
 }
 
 export type ConnectionDefinition = StdioConnection;
@@ -192,22 +199,6 @@ export interface SkillRef {
 
 export function sharedSkill(name: string): SkillRef {
   return tag('skill', { shared: name });
-}
-
-// ---------------------------------------------------------------------------
-// memory/<name>.ts: a standing document the agent keeps across threads.
-// Recalled into the agent's instructions every turn. The agent edits it with
-// `<name>__save_memory` and `<name>__remove_memory`.
-
-export interface MemoryDefinition {
-  /** What belongs in this memory. Shown to the agent. */
-  description: string;
-  /** Most entries kept; older ones are dropped first. Default 50. */
-  maxEntries?: number;
-}
-
-export function defineMemory(def: MemoryDefinition): MemoryDefinition {
-  return tag('memory', def);
 }
 
 /** One entry of CrewConfig.brand. */
@@ -233,13 +224,6 @@ export interface CrewConfig {
    * or folder at `to` inside context/brand/. Default: lib/brand.
    */
   brand?: string | BrandSource[];
-  /**
-   * The brand's fonts, for drafts the app draws itself (ad concept boards).
-   * `file` is relative to the team folder (woff2, woff, otf or ttf). `text` is
-   * the default; `accent` sets the words a headline marks with *asterisks*.
-   * Without them the app uses its own font.
-   */
-  fonts?: { text?: FontSource; accent?: FontSource };
 }
 
 export interface CodeConfig {
@@ -253,13 +237,6 @@ export interface CodeConfig {
   theme?: { path: string };
   /** Model for code_review, from another vendor than the developer. Default 'codex/gpt-6.2-sol@high'. */
   reviewer?: ModelRef;
-}
-
-export interface FontSource {
-  family: string;
-  file: string;
-  weight?: number;
-  style?: 'normal' | 'italic';
 }
 
 export function defineCrew(config: CrewConfig): CrewConfig {

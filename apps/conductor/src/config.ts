@@ -25,7 +25,6 @@ export const paths = {
   sessions: join(CREW_HOME, 'sessions'),
   /** Conductor-owned files per session (MCP config, settings). Agents do not get these as context. */
   run: join(CREW_HOME, 'run'),
-  try: join(CREW_HOME, 'try'),
   /** Bare copies of team code repos; agents with permissions 'code' clone from them. */
   repos: join(CREW_HOME, 'repos'),
   /** Images the owner attached, per thread. Agents get copies in their own attachments/ folder. */
@@ -43,6 +42,8 @@ export const paths = {
     antigravityHome: join(ENGINES, 'antigravity', 'home'),
   },
   bridge: join(CONDUCTOR_SRC, 'mcp-bridge.ts'),
+  /** Fronts a lazy connection: its tools through <name>_find and <name>_call. */
+  lazyConnection: join(CONDUCTOR_SRC, 'lazy-mcp.ts'),
 };
 
 /**
@@ -67,7 +68,6 @@ export function ensureDirs(): void {
     paths.home,
     paths.sessions,
     paths.run,
-    paths.try,
     paths.repos,
     paths.attachments,
     paths.engines.claude,
