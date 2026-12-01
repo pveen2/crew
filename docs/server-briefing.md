@@ -337,10 +337,12 @@ or an agent could edit what root runs. When `deploy/update.sh` changes in the
 repo, log it and leave the copy alone; the owner updates it over SSH.
 
 1. **Team repo:** not pulled by this script. With `CREW_TEAM_AUTO_UPDATE=1`
-   the conductor treats `CREW_TEAM_CLONE` (`~/team`) as a cache nobody edits:
-   every minute it fetches `CREW_TEAM_BRANCH` from `CREW_TEAM_REMOTE` (default
-   `origin`), exports a new commit whole into `~/team-snapshots/<sha>` (via a
-   temp folder, never changed after), checks it in a child process (loads it
+   the conductor treats `CREW_TEAM_CLONE` (`~/team`) as a cache nobody edits
+   (it only fetches into it; its checkout never moves, so `git status` there
+   says it is behind, which is expected): every minute it fetches
+   `CREW_TEAM_BRANCH` from `CREW_TEAM_REMOTE` (default `origin`), exports a
+   new commit whole into `~/team-snapshots/<sha>` (via a temp folder, never
+   changed after), checks it in a child process (loads it
    and writes every agent's files, `team-check.ts`) and switches the symlink
    `~/team-snapshots/current` to it in one rename. `CREW_TEAM_DIR` points
    through that symlink; each turn resolves it once, so a running turn keeps
