@@ -45,22 +45,22 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
   // A thread that could not be sent comes back here (also when this screen is already open):
   // its message, images, team and model, and why. Not over something being written.
-  const failed = useApp((s) => s.startFailed);
+  const failed = useApp((s) => s.startFailed.find((d) => (d.viewRole ?? '') === (initialRole ?? '')));
   const [error, setError] = useState('');
+  const empty = !text.trim() && !images.files.length && !images.processing;
   useEffect(() => {
-    if (!failed || (failed.viewRole ?? '') !== (initialRole ?? '') || text.trim() || images.files.length) return;
+    if (!failed || !empty) return;
     setText(failed.text);
     images.replace(failed.files);
     setBenched(failed.benched);
     setPickedModel(failed.pickedModel);
     setError(`The thread could not be started: ${failed.error}`);
     clearFailedStart(failed);
-    // Only when a failure arrives.
-  }, [failed]);
+  }, [failed, empty]);
 
   // Opens the thread's page at once; this screen is left (and comes back if sending fails).
   const submit = () => {
-    if ((!text.trim() && !images.files.length) || blocked || !online || getState().view.name !== 'new') return;
+    if ((!text.trim() && !images.files.length) || blocked || !online || images.processing || getState().view.name !== 'new') return;
     setError('');
     void createThread({
       text: text.trim(),
@@ -116,7 +116,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
                 </>
               }
               trailing={
-                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || !online || blocked} onClick={submit} />
+                <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || !online || blocked || images.processing} onClick={submit} />
               }
             />
             {blocked ? (
@@ -142,9 +142,9 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
  */
 export function StartingThreadView() {
   const draft = useApp((s) => s.starting);
-  // Nothing on its way (e.g. the page was reloaded): start one.
+  // Nothing on its way: start one. Not when a link is opening from here (the hash moved on).
   useEffect(() => {
-    if (!draft) navigate({ name: 'new' });
+    if (!draft && location.hash === '#starting') navigate({ name: 'new' });
   }, [draft]);
   if (!draft) return null;
   const title = draft.text.split('\n')[0]!.replace(/\s+/g, ' ').trim() || 'New thread';

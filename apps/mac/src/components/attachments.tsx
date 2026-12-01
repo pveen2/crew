@@ -22,13 +22,29 @@ const MAX_IMAGE_SIDE = 2048;
 /** Smaller images go as they are. */
 const SHRINK_ABOVE_BYTES = 1024 * 1024;
 
+/** An animated PNG (an acTL chunk before the image data) or WebP (an ANIM chunk): a JPEG would keep one frame. */
+async function isAnimated(f: File): Promise<boolean> {
+  if (f.type === 'image/jpeg') return false;
+  const head = new Uint8Array(await f.slice(0, 256 * 1024).arrayBuffer());
+  const tag = f.type === 'image/png' ? 'acTL' : 'ANIM';
+  const end = f.type === 'image/png' ? 'IDAT' : '';
+  for (let i = 0; i + 4 <= head.length; i++) {
+    const s = String.fromCharCode(head[i]!, head[i + 1]!, head[i + 2]!, head[i + 3]!);
+    if (s === tag) return true;
+    if (end && s === end) return false;
+  }
+  return false;
+}
+
 /**
  * A large PNG, JPEG or WebP as a JPEG of at most MAX_IMAGE_SIDE px, on white (JPEG has no
- * transparency). GIFs (maybe animated) and PDFs go as they are, as does anything that would not get smaller.
+ * transparency). GIFs, animated PNGs and WebPs, and PDFs go as they are, as does a small image
+ * that would not get smaller.
  */
 export async function shrinkImage(f: File): Promise<File> {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) return f;
   try {
+    if (await isAnimated(f)) return f;
     const bitmap = await createImageBitmap(f);
     const long = Math.max(bitmap.width, bitmap.height);
     if (long <= MAX_IMAGE_SIDE && f.size <= SHRINK_ABOVE_BYTES) {
@@ -68,9 +84,21 @@ export function useAttachments(initial?: File[]) {
   // The files as they are now, for picks that finish after a re-render.
   const current = useRef(files);
   current.current = files;
+  // Picks are shrunk one after another, so they land in the order they were made.
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // Picks still being shrunk: a message waits for them, or it would go without them. (One that
+  // finishes after a send was picked after it, so it is for the next message.)
+  const [processing, setProcessing] = useState(0);
 
-  const add = async (list: Iterable<File>) => {
+  const add = (list: Iterable<File>) => {
     const picked = [...list].map(typed);
+    setProcessing((n) => n + 1);
+    const run = queue.current.then(() => addNow(picked)).finally(() => setProcessing((n) => n - 1));
+    queue.current = run.catch(() => undefined);
+    return run;
+  };
+
+  const addNow = async (picked: File[]) => {
     const accepted = picked.filter((f) => ACCEPT.includes(f.type));
     const problems: string[] = [];
     if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
@@ -134,6 +162,8 @@ export function useAttachments(initial?: File[]) {
 
   return {
     files,
+    /** Picks still being shrunk; sending waits until there are none. */
+    processing: processing > 0,
     error,
     button,
     onPaste,

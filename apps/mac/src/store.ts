@@ -234,8 +234,8 @@ export interface AppState {
   closing: Record<string, true>;
   /** The new thread being sent, shown on its page until the thread itself can open. */
   starting: NewThreadDraft | null;
-  /** A new thread that could not be sent, with its error, for New thread to put back. */
-  startFailed: NewThreadDraft | null;
+  /** New threads that could not be sent, with their errors, oldest first, for New thread to put back. */
+  startFailed: NewThreadDraft[];
 }
 
 function viewFromHash(): View {
@@ -474,7 +474,7 @@ let state: AppState = {
   loadErrors: {},
   closing: {},
   starting: null,
-  startFailed: null,
+  startFailed: [],
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -1151,20 +1151,23 @@ export async function createThread(draft: NewThreadDraft): Promise<void> {
       ...(draft.model ? { model: draft.model } : {}),
     });
     set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
-    // The message stays on screen until the thread can show it.
-    if (onPage()) await loadThread(t.id).catch(() => undefined);
+    // The message stays on screen until the thread can show it (a few tries: a hiccup shows no error).
+    for (let i = 0; i < 4 && onPage() && !state.details[t.id]; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 1000 * i));
+      await loadThread(t.id).catch(() => undefined);
+    }
     if (onPage()) navigate({ name: 'thread', threadId: t.id });
     if (state.starting === draft) set({ starting: null });
   } catch (err) {
     const back = onPage();
-    set((s) => ({ startFailed: { ...draft, error: (err as Error).message }, ...(s.starting === draft ? { starting: null } : {}) }));
+    set((s) => ({ startFailed: [...s.startFailed, { ...draft, error: (err as Error).message }], ...(s.starting === draft ? { starting: null } : {}) }));
     if (back) navigate({ name: 'new', role: draft.viewRole });
   }
 }
 
 /** New thread has put a thread that failed to send back on screen. */
 export function clearFailedStart(draft: NewThreadDraft): void {
-  if (state.startFailed === draft) set({ startFailed: null });
+  set((s) => ({ startFailed: s.startFailed.filter((d) => d !== draft) }));
 }
 
 /** `replyTo`: the question this answers; only that question is resolved. */
