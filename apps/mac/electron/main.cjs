@@ -30,6 +30,8 @@ const PRELOAD = join(__dirname, 'preload.cjs');
  *   teamDir       the team folder the built-in conductor runs (default: the example team)
  *   env           extra environment for the built-in conductor, e.g. { "SHOPIFY_STORE": "…" }
  *   conductorUrl  + token: use a conductor elsewhere (a server) instead
+ *   defaultModel  the lead's model for new threads, e.g. "codex/gpt-6.2-sol@high" (Settings);
+ *                 sent with each new thread, so it also works with a conductor elsewhere
  */
 const SETTINGS_FILE = join(CREW_HOME, 'app.json');
 
@@ -266,6 +268,23 @@ function serverUrl(raw) {
     return null;
   }
 }
+
+// Settings → Default model: the lead's model for new threads, or none for the team's agent.ts.
+ipcMain.handle('crew:default-model', () => {
+  const ref = readSettings().defaultModel;
+  return typeof ref === 'string' ? ref : '';
+});
+ipcMain.handle('crew:default-model-set', (event, ref) => {
+  const frame = event.senderFrame;
+  if (!frame || frame.parent || !isAppUrl(frame.url)) return;
+  const value = typeof ref === 'string' ? ref.trim() : '';
+  // `<engine>/<model>[@effort]`; the conductor checks it again when a thread starts.
+  if (value && !/^(claude-code|codex|grok|antigravity)\/[\w.:-]+(@(low|medium|high|xhigh|max))?$/.test(value)) return;
+  const settings = readSettings();
+  if (value) settings.defaultModel = value;
+  else delete settings.defaultModel;
+  writeSettings(settings);
+});
 
 ipcMain.handle('crew:where-info', () => {
   if (process.env.CREW_CONDUCTOR_URL) return { mode: 'server', url: process.env.CREW_CONDUCTOR_URL, fixed: true };

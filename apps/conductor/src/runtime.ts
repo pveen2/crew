@@ -39,6 +39,8 @@ import type {
 } from '@crew/protocol';
 import { namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
+import { connections } from './connections.ts';
+import { codexDenyPathsProblem } from './engines/codex.ts';
 import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCrew, type LoadedTool } from '@crew/sdk/load';
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
@@ -759,20 +761,30 @@ export class Runtime {
   // -------------------------------------------------------------------------
   // Threads and messages
 
-  private createSession(crew: LoadedCrew, threadId: string, agentName: string, parent: SessionRow | null): SessionRow {
+  /** `pick`: a model the owner chose for this session instead of the agent's (parsed ModelRef). */
+  private createSession(
+    crew: LoadedCrew,
+    threadId: string,
+    agentName: string,
+    parent: SessionRow | null,
+    pick?: ReturnType<typeof parseModel>,
+  ): SessionRow {
     const agent = crew.agents[agentName];
     if (!agent) throw new Error(`Unknown agent "${agentName}"`);
     const id = newId('s');
     const now = Date.now();
+    const engine = pick?.engine ?? agent.engine;
     const session: SessionRow = {
       id,
       threadId,
       role: agent.name,
-      engine: agent.engine,
-      model: agent.model,
+      engine,
+      model: pick?.model ?? agent.model,
+      // A picked model brings its own effort (none: the engine's default); otherwise the agent's applies.
+      reasoning: pick ? (pick.reasoning ?? '') : null,
       status: 'idle',
       // Claude Code and Grok accept a session id up front; Codex and Antigravity report their own.
-      engineSessionId: agent.engine === 'codex' || agent.engine === 'antigravity' ? null : randomUUID(),
+      engineSessionId: engine === 'codex' || engine === 'antigravity' ? null : randomUUID(),
       engineSessionStarted: false,
       parentSessionId: parent?.id ?? null,
       depth: parent ? parent.depth + 1 : 0,
@@ -785,10 +797,43 @@ export class Runtime {
     return session;
   }
 
-  async createThread(text: string, roleName?: string, uploads?: AttachmentUpload[], benchedNames: string[] = [], by: string | null = null): Promise<Thread> {
+  /**
+   * Checks a model picked for a new thread: a ModelRef string, for a thread that starts
+   * with the lead, on an engine that is signed in. Returns it trimmed, or undefined for none.
+   * Throws a message for the owner.
+   */
+  async checkThreadModel(model: unknown, roleName?: string): Promise<string | undefined> {
+    if (model === undefined || model === null || model === '') return undefined;
+    if (typeof model !== 'string') throw new Error('model must be a string like "codex/gpt-6.2-sol@high"');
+    const ref = model.trim();
+    const { engine } = parseModel(ref);
+    const crew = await loadCrew();
+    if (roleName && roleName !== crew.lead) throw new Error(`Only the lead (${crew.lead}) can start on a picked model; ${roleName} keeps its own.`);
+    const id = engine === 'claude-code' ? 'claude' : engine;
+    const status = (await connections()).find((c) => c.id === id)?.status;
+    // 'unknown' (the check failed or timed out) is let through: the turn says so if it is not signed in.
+    if (status === 'signed_out' || status === 'missing') {
+      throw new Error(`${engine} is ${status === 'missing' ? 'not installed' : 'not signed in'} on this conductor. Pick another model.`);
+    }
+    const problem = engine === 'codex' ? await codexDenyPathsProblem() : null;
+    if (problem) throw new Error(problem);
+    return ref;
+  }
+
+  /** `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); default: its agent.ts. */
+  async createThread(
+    text: string,
+    roleName?: string,
+    uploads?: AttachmentUpload[],
+    benchedNames: string[] = [],
+    by: string | null = null,
+    model?: string,
+  ): Promise<Thread> {
     const crew = await loadCrew();
     const role = roleName ?? crew.lead;
     if (!crew.agents[role]) throw new Error(`Unknown agent "${role}". Agents: ${Object.keys(crew.agents).join(', ')}`);
+    const pick = model?.trim() ? parseModel(model.trim()) : undefined;
+    if (pick && role !== crew.lead) throw new Error(`Only the lead (${crew.lead}) can start on a picked model; ${role} keeps its own.`);
     const benched = [...new Set(benchedNames)];
     for (const name of benched) {
       const a = crew.agents[name];
@@ -803,14 +848,15 @@ export class Runtime {
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
     // Insert the thread first (sessions reference it), then point it at its root.
     this.store.insertThread(thread);
-    const root = this.createSession(crew, threadId, role, null);
+    const root = this.createSession(crew, threadId, role, null, pick);
     this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, threadId);
     const saved = this.withMeta(this.store.thread(threadId)!);
     this.broadcast({ kind: 'thread', thread: saved });
 
     this.emit(root, null, { type: 'message', role: 'user', text, from: 'owner', ...(createdBy ? { by: createdBy } : {}), ...(attachments.length ? { attachments } : {}) });
     void this.enqueueTurn(root.id, text + attachmentNote(attachments), { images: attachments.map((a) => a.file) });
-    void this.autoTitle(crew.agents[crew.lead] ?? crew.agents[role]!, threadId, text);
+    // On the thread's own lead model when one was picked, so the message goes only to that provider.
+    void this.autoTitle(pick ? root : (crew.agents[crew.lead] ?? crew.agents[role]!), threadId, text);
     return saved;
   }
 
@@ -819,7 +865,7 @@ export class Runtime {
    * on the lead's engine and the owner's subscription. Best effort: on any failure
    * the placeholder stays. Cancelled when the thread is renamed or closed first.
    */
-  private async autoTitle(lead: LoadedAgent, threadId: string, text: string): Promise<void> {
+  private async autoTitle(lead: Pick<LoadedAgent, 'engine' | 'model'>, threadId: string, text: string): Promise<void> {
     if (!text.trim() || this.shuttingDown) return;
     const dir = join(paths.run, `title-${threadId}`);
     const controller = new AbortController();
@@ -1397,7 +1443,7 @@ export class Runtime {
         workdir: session.workdir,
         runDir: join(paths.run, session.id),
         model: session.model,
-        reasoning: agent.reasoning,
+        reasoning: session.reasoning == null ? agent.reasoning : session.reasoning || undefined,
         permissions: agent.permissions,
         mcpServers: this.buildMcp(crew, agent, session, canDelegate),
         denyPaths: denyPaths(),

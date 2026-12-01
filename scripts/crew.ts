@@ -2,7 +2,7 @@
 //
 //   login claude|codex|grok|antigravity  Sign an engine in, in Crew's own config folder
 //   doctor                            Check engine sign-in, team definition and conductor
-//   ask "<text>" [--role gm]          Start a thread and follow it until it is done
+//   ask "<text>" [--role gm] [--model codex/gpt-6.2-sol@high]   Start a thread and follow it until it is done
 //   send <threadId> "<text>" [--session <id>]
 //   resume <threadId>                 Resume an interrupted thread
 //   status                            Threads, Inbox and who is working on what
@@ -236,9 +236,12 @@ async function main() {
 
     case 'ask': {
       const role = flag('role');
+      const hasModel = argv.includes('--model');
+      const model = flag('model');
+      if (hasModel && (!model || model.startsWith('--'))) throw new Error('--model needs a value, e.g. --model codex/gpt-6.2-sol@high');
       const text = argv.join(' ').trim();
-      if (!text) throw new Error('Usage: pnpm crew ask "<text>" [--role gm]');
-      const thread = await api<Thread>('POST', '/api/threads', { text, role });
+      if (!text) throw new Error('Usage: pnpm crew ask "<text>" [--role gm] [--model <engine>/<model>[@effort]]');
+      const thread = await api<Thread>('POST', '/api/threads', { text, role, model });
       console.log(dim(`thread ${thread.id}`));
       await follow(thread.id);
       return;

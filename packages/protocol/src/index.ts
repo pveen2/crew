@@ -94,6 +94,11 @@ export interface Session {
   role: string;
   engine: Engine;
   model: string;
+  /**
+   * Reasoning effort picked for this session (low … max); '' for the engine's default.
+   * Null: the agent definition's effort.
+   */
+  reasoning?: string | null;
   status: SessionStatus;
   /** Session id inside Claude Code or Codex, used to resume. */
   engineSessionId: string | null;
@@ -401,6 +406,11 @@ export interface CreateThreadRequest {
   role?: string;
   /** Specialists to switch off for this thread (agent names). */
   benched?: string[];
+  /**
+   * The thread owner's model for this thread, `<engine>/<model>[@effort]`, e.g.
+   * 'claude-code/opus@high'. Defaults to the model in its agent.ts. Fixed for the thread.
+   */
+  model?: string;
 }
 
 export interface SendMessageRequest {

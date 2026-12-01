@@ -106,6 +106,9 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
+      defaultModel?: () => Promise<string>;
+      setDefaultModel?: (ref: string) => Promise<void>;
     };
   }
 }
@@ -200,6 +203,11 @@ export interface AppState {
   navOpen: boolean;
   /** Show what threads and agents spent (Settings). On unless switched off; kept on this Mac. */
   showSpend: boolean;
+  /**
+   * The lead's model for new threads (Settings → Default model), `<engine>/<model>[@effort]`;
+   * '' for the team's agent.ts. In ~/.crew/app.json in the Mac app, else kept on this device.
+   */
+  defaultModel: string;
   /** Light, dark, or the Mac's setting (Settings → Appearance). Kept on this device. */
   theme: Theme;
   /** Which icon an iPhone gets when the web app is added to the home screen (Settings). Kept on this device. */
@@ -284,6 +292,7 @@ export function personName(email: string, people: Person[] = state.people): stri
 
 const SIDEBAR_KEY = 'crew.sidebar.collapsed';
 const SHOW_SPEND_KEY = 'crew.settings.showSpend';
+const DEFAULT_MODEL_KEY = 'crew.settings.defaultModel';
 const TOUCH_ICON_KEY = 'crew.settings.touchIcon';
 const PREVIEW_WIDTH_KEY = 'crew.preview.width';
 function loadWidth(key: string): number | null {
@@ -384,6 +393,7 @@ let state: AppState = {
   sidebarCollapsed: loadFlag(SIDEBAR_KEY),
   navOpen: false,
   showSpend: loadFlag(SHOW_SPEND_KEY, true),
+  defaultModel: '',
   theme: loadTheme(),
   touchIcon: loadTouchIcon(),
   previewDevice: 'desktop',
@@ -841,6 +851,28 @@ export function setShowSpend(showSpend: boolean): void {
   }
 }
 
+async function loadDefaultModel(): Promise<void> {
+  try {
+    const ref = window.crewHost?.defaultModel ? await window.crewHost.defaultModel() : (localStorage.getItem(DEFAULT_MODEL_KEY) ?? '');
+    set({ defaultModel: ref });
+  } catch {
+    /* none: the team's agent.ts */
+  }
+}
+void loadDefaultModel();
+
+/** `ref`: '' for the team's agent.ts. */
+export function setDefaultModel(ref: string): void {
+  set({ defaultModel: ref });
+  try {
+    if (window.crewHost?.setDefaultModel) void window.crewHost.setDefaultModel(ref);
+    else if (ref) localStorage.setItem(DEFAULT_MODEL_KEY, ref);
+    else localStorage.removeItem(DEFAULT_MODEL_KEY);
+  } catch {
+    /* storage unavailable: the choice lasts for this session */
+  }
+}
+
 /** Doc updates that arrived while a snapshot was loading: newer than it, so applied after. */
 let docUpdatesDuringLoad: DocSummary[] | null = null;
 let docLoads = 0;
@@ -977,9 +1009,12 @@ export function attachmentDataUrl(threadId: string, file: string): Promise<strin
   return p;
 }
 
-/** `benched`: specialists switched off for this thread; the lead cannot call them. */
-export async function createThread(text: string, role?: string, files?: File[], benched: string[] = []): Promise<void> {
-  const t = await api<Thread>('POST', '/api/threads', { text, role, attachments: await toUploads(files), benched });
+/**
+ * `benched`: specialists switched off for this thread; the lead cannot call them.
+ * `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); none for its agent.ts.
+ */
+export async function createThread(text: string, role?: string, files?: File[], benched: string[] = [], model?: string): Promise<void> {
+  const t = await api<Thread>('POST', '/api/threads', { text, role, attachments: await toUploads(files), benched, ...(model ? { model } : {}) });
   set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
   navigate({ name: 'thread', threadId: t.id });
 }

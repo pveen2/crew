@@ -733,6 +733,10 @@ body,
   color: var(--cr-color-text-tertiary);
   white-space: nowrap;
 }
+/* The thread owner's model, before the spend. */
+.header-meta--model {
+  margin-right: var(--cr-space-300);
+}
 .to-label {
   padding-left: var(--cr-space-150);
 }
