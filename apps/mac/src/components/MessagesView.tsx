@@ -379,7 +379,7 @@ const DmComposer = forwardRef<
 
   // One id per message written: a retry after a lost answer is the same message, not a second one.
   const clientId = useRef(newClientId());
-  const canSend = (text.trim() !== '' || images.files.length > 0) && !busy && online && !disabled;
+  const canSend = (text.trim() !== '' || images.files.length > 0) && !busy && online && !disabled && !images.processing;
   const submit = async () => {
     if (!canSend) return;
     const sentText = text;

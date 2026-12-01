@@ -137,6 +137,8 @@ export type View =
   | { name: 'team' }
   | { name: 'settings' }
   | { name: 'thread'; threadId: string; sessionId?: string }
+  /** A new thread on its way to the conductor: shown at once, the thread itself opens when it exists. */
+  | { name: 'starting' }
   /** A direct message: a plain chat with colleagues. */
   | { name: 'dm'; dmId: string }
   /** New message: pick who it goes to, then write. `to`: someone picked already (from search). */
@@ -237,6 +239,10 @@ export interface AppState {
   loadErrors: Record<string, string>;
   /** Threads closed in the app whose close is not sent yet: Undo can still take it back. */
   closing: Record<string, true>;
+  /** The new thread being sent, shown on its page until the thread itself can open. */
+  starting: NewThreadDraft | null;
+  /** New threads that could not be sent, with their errors, oldest first, for New thread to put back. */
+  startFailed: NewThreadDraft[];
 }
 
 function viewFromHash(): View {
@@ -474,6 +480,8 @@ let state: AppState = {
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
+  starting: null,
+  startFailed: [],
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -1043,7 +1051,7 @@ export function ensureThreads(ids: string[]): void {
   for (const id of new Set(ids)) if (!state.details[id]) void loadThread(id).catch(() => undefined);
 }
 
-/** Read picked or pasted image files for upload. */
+/** Read picked or pasted files for upload (large images were scaled down when attached). */
 async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
   return Promise.all(
     files.map(async (f) => {
@@ -1113,14 +1121,60 @@ export function attachmentDataUrl(threadId: string, file: string): Promise<strin
   return p;
 }
 
+/** A new thread as written in New thread, before the conductor has it. */
+export interface NewThreadDraft {
+  text: string;
+  files: File[];
+  /** The agent that owns it. */
+  role: string;
+  /** New thread's own route role (from search), to go back to the same screen. */
+  viewRole?: string;
+  /** Specialists switched off for this thread; the lead cannot call them. */
+  benched: string[];
+  /** The model picked in New thread, if any (`<engine>/<model>[@effort]`). */
+  pickedModel: string | null;
+  /** The model the thread starts on; none for its agent.ts. */
+  model?: string;
+  /** Why sending failed. */
+  error?: string;
+}
+
 /**
- * `benched`: specialists switched off for this thread; the lead cannot call them.
- * `model`: the thread owner's model for this thread (`<engine>/<model>[@effort]`); none for its agent.ts.
+ * Starts a thread. The page for it shows at once with the message (uploading images takes a while);
+ * the thread opens in its place when the conductor has made it. If sending fails, New thread comes
+ * back with the message, its images and the error.
  */
-export async function createThread(text: string, role?: string, files?: File[], benched: string[] = [], model?: string): Promise<void> {
-  const t = await api<Thread>('POST', '/api/threads', { text, role, attachments: await toUploads(files), benched, ...(model ? { model } : {}) });
-  set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
-  navigate({ name: 'thread', threadId: t.id });
+export async function createThread(draft: NewThreadDraft): Promise<void> {
+  set({ starting: draft });
+  navigate({ name: 'starting' });
+  // Still on this thread's page: not moved on, started another, or opened a link meanwhile.
+  const onPage = () => state.starting === draft && state.view.name === 'starting' && location.hash === '#starting';
+  try {
+    const t = await api<Thread>('POST', '/api/threads', {
+      text: draft.text,
+      role: draft.role,
+      attachments: await toUploads(draft.files),
+      benched: draft.benched,
+      ...(draft.model ? { model: draft.model } : {}),
+    });
+    set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
+    // The message stays on screen until the thread can show it (a few tries: a hiccup shows no error).
+    for (let i = 0; i < 4 && onPage() && !state.details[t.id]; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 1000 * i));
+      await loadThread(t.id).catch(() => undefined);
+    }
+    if (onPage()) navigate({ name: 'thread', threadId: t.id });
+    if (state.starting === draft) set({ starting: null });
+  } catch (err) {
+    const back = onPage();
+    set((s) => ({ startFailed: [...s.startFailed, { ...draft, error: (err as Error).message }], ...(s.starting === draft ? { starting: null } : {}) }));
+    if (back) navigate({ name: 'new', role: draft.viewRole });
+  }
+}
+
+/** New thread has put a thread that failed to send back on screen. */
+export function clearFailedStart(draft: NewThreadDraft): void {
+  set((s) => ({ startFailed: s.startFailed.filter((d) => d !== draft) }));
 }
 
 /** `replyTo`: the question this answers; only that question is resolved. */

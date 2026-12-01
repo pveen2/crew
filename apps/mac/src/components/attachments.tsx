@@ -9,10 +9,67 @@ import { attachmentUrl } from '../store';
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 const isPdf = (mime: string) => mime === 'application/pdf';
 const MAX_FILES = 8;
+/** Checked after large images are scaled down, so a huge screenshot still fits. */
 const MAX_BYTES = 10 * 1024 * 1024;
+/** Bigger files are not even decoded. */
+const MAX_PICKED_BYTES = 50 * 1024 * 1024;
 /** All files of one message together: sent as base64 JSON (a third larger), which the conductor caps at 60 MB. */
 const MAX_TOTAL_BYTES = 36 * 1024 * 1024;
 const TOO_MUCH = 'At most 36 MB of files per message; some were skipped.';
+
+/** Images wider or taller than this are scaled down before upload: a Retina screenshot is many MB. */
+const MAX_IMAGE_SIDE = 2048;
+/** Smaller images go as they are. */
+const SHRINK_ABOVE_BYTES = 1024 * 1024;
+
+/** An animated PNG (an acTL chunk before the image data) or WebP (an ANIM chunk): a JPEG would keep one frame. */
+async function isAnimated(f: File): Promise<boolean> {
+  if (f.type === 'image/jpeg') return false;
+  const head = new Uint8Array(await f.slice(0, 256 * 1024).arrayBuffer());
+  const tag = f.type === 'image/png' ? 'acTL' : 'ANIM';
+  const end = f.type === 'image/png' ? 'IDAT' : '';
+  for (let i = 0; i + 4 <= head.length; i++) {
+    const s = String.fromCharCode(head[i]!, head[i + 1]!, head[i + 2]!, head[i + 3]!);
+    if (s === tag) return true;
+    if (end && s === end) return false;
+  }
+  return false;
+}
+
+/**
+ * A large PNG, JPEG or WebP as a JPEG of at most MAX_IMAGE_SIDE px, on white (JPEG has no
+ * transparency). GIFs, animated PNGs and WebPs, and PDFs go as they are, as does a small image
+ * that would not get smaller.
+ */
+export async function shrinkImage(f: File): Promise<File> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) return f;
+  try {
+    if (await isAnimated(f)) return f;
+    const bitmap = await createImageBitmap(f);
+    const long = Math.max(bitmap.width, bitmap.height);
+    if (long <= MAX_IMAGE_SIDE && f.size <= SHRINK_ABOVE_BYTES) {
+      bitmap.close();
+      return f;
+    }
+    const scale = Math.min(1, MAX_IMAGE_SIDE / long);
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return f;
+    }
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+    // Kept when re-encoding gains nothing, unless it is too large to go as it is.
+    if (blob.size >= f.size && long <= MAX_IMAGE_SIDE) return f;
+    return new File([blob], `${f.name.replace(/\.[^.]*$/, '') || 'image'}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return f; // an image the browser cannot decode goes as it is
+  }
+}
 
 /** A PDF whose type the browser could not tell (an empty File.type) is still a PDF. */
 const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.name, { type: 'application/pdf' }) : f);
@@ -24,17 +81,34 @@ export function useAttachments(initial?: File[]) {
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
 
+  // The files as they are now, for picks that finish after a re-render.
+  const current = useRef(files);
+  current.current = files;
+  // Picks are shrunk one after another, so they land in the order they were made.
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // Picks still being shrunk: a message waits for them, or it would go without them. (One that
+  // finishes after a send was picked after it, so it is for the next message.)
+  const [processing, setProcessing] = useState(0);
+
   const add = (list: Iterable<File>) => {
     const picked = [...list].map(typed);
+    setProcessing((n) => n + 1);
+    const run = queue.current.then(() => addNow(picked)).finally(() => setProcessing((n) => n - 1));
+    queue.current = run.catch(() => undefined);
+    return run;
+  };
+
+  const addNow = async (picked: File[]) => {
     const accepted = picked.filter((f) => ACCEPT.includes(f.type));
     const problems: string[] = [];
     if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
     const empty = accepted.filter((f) => !f.size);
     if (empty.length) problems.push('Empty files were skipped.');
-    const small = accepted.filter((f) => f.size && f.size <= MAX_BYTES);
+    const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
+    const small = shrunk.filter((f) => f.size <= MAX_BYTES);
     if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
     // Checked against the files already picked, so the error is known before it is shown.
-    const next = [...files, ...small];
+    const next = [...current.current, ...small];
     if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
     const kept: File[] = [];
     let total = 0;
@@ -46,6 +120,7 @@ export function useAttachments(initial?: File[]) {
       total += f.size;
       kept.push(f);
     }
+    current.current = kept;
     setFiles(kept);
     setError(problems.join(' '));
   };
@@ -54,7 +129,7 @@ export function useAttachments(initial?: File[]) {
     const pasted = [...e.clipboardData.files];
     if (!pasted.length) return;
     e.preventDefault();
-    add(pasted);
+    void add(pasted);
   };
 
   const dropProps = {
@@ -64,7 +139,7 @@ export function useAttachments(initial?: File[]) {
     onDrop: (e: DragEvent) => {
       if (!e.dataTransfer.files.length) return;
       e.preventDefault();
-      add(e.dataTransfer.files);
+      void add(e.dataTransfer.files);
     },
   };
 
@@ -77,7 +152,7 @@ export function useAttachments(initial?: File[]) {
         multiple
         hidden
         onChange={(e) => {
-          if (e.target.files) add(e.target.files);
+          if (e.target.files) void add([...e.target.files]);
           e.target.value = '';
         }}
       />
@@ -87,12 +162,23 @@ export function useAttachments(initial?: File[]) {
 
   return {
     files,
+    /** Picks still being shrunk; sending waits until there are none. */
+    processing: processing > 0,
     error,
     button,
     onPaste,
     dropProps,
-    remove: (i: number) => setFiles((cur) => cur.filter((_, j) => j !== i)),
+    remove: (i: number) => {
+      current.current = current.current.filter((_, j) => j !== i);
+      setFiles(current.current);
+    },
+    /** Put back files kept elsewhere (a thread that could not be sent). */
+    replace: (list: File[]) => {
+      current.current = list;
+      setFiles(list);
+    },
     clear: () => {
+      current.current = [];
       setFiles([]);
       setError('');
     },
@@ -185,5 +271,28 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
         </div>
       ) : null}
     </>
+  );
+}
+
+/** Picked files shown as in a sent message, before the conductor has them (a thread being started). */
+export function LocalMessageImages({ files }: { files: File[] }) {
+  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
+  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  if (!files.length) return null;
+  return (
+    <div className="message-images">
+      {files.map((f, i) =>
+        isPdf(f.type) ? (
+          <span key={urls[i]} className="message-file">
+            <span className="message-file-kind">PDF</span>
+            <span className="message-file-name">{f.name}</span>
+          </span>
+        ) : (
+          <span key={urls[i]} className="message-image">
+            <img src={urls[i]} alt={f.name} />
+          </span>
+        ),
+      )}
+    </div>
   );
 }

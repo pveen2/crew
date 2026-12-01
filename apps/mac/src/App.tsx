@@ -9,7 +9,7 @@ import { ThreadView } from './components/ThreadView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
 import { SettingsView } from './components/SettingsView';
-import { DoneView, NewThreadView } from './components/Screens';
+import { DoneView, NewThreadView, StartingThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
 import { ShareDialog } from './components/ShareDialog';
 import { DmView, NewMessageView } from './components/MessagesView';
@@ -131,6 +131,7 @@ export function App() {
           {/* A fresh view per route: a thread's scroll position relies on it. */}
           <PaneErrorBoundary key={JSON.stringify(view)} resetKey={JSON.stringify(view)}>
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
+          {view.name === 'starting' && <StartingThreadView />}
           {view.name === 'done' && <DoneView />}
           {view.name === 'team' && <TeamView />}
           {view.name === 'settings' && <SettingsView />}

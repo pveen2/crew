@@ -34,6 +34,9 @@ function claudeEnv(): Record<string, string> {
   env.MCP_TOOL_TIMEOUT = String(60 * 60 * 1000);
   env.MCP_TIMEOUT = String(30 * 1000);
   env.DISABLE_AUTOUPDATER = '1';
+  // No auto-memory: it writes under CLAUDE_CONFIG_DIR, which is a deny path, so every
+  // attempt is refused. Agents keep what they know in AGENTS.md and the team's docs.
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   return env;
 }
 
