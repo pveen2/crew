@@ -8,13 +8,14 @@
 // server as a child and forwards to it. Only tools in tools.allow can be called,
 // and only those the server marks read-only: connections run with approve
 // 'read-only' (engines/types.ts), applied here so it holds on every engine.
-// Reference tools (lazy.reference) show up in find with a note, never in call.
+// Reference tools (lazy.reference) show up in find with a note, never in call,
+// even when tools.allow lists them too.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { ToolListChangedNotificationSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
 export interface LazySpec {
@@ -24,31 +25,46 @@ export interface LazySpec {
   allow: string[];
   reference: string[];
   note: string;
+  /** The connection's toolTimeoutSec, for each call to its server. */
+  timeoutSec: number;
 }
 
 if (!process.env.CREW_LAZY) throw new Error('lazy connection: CREW_LAZY is not set');
 const spec = JSON.parse(process.env.CREW_LAZY) as LazySpec;
-const ALLOW = new Set(spec.allow);
-const REFERENCE = new Set(spec.reference.filter((t) => !ALLOW.has(t)));
+const REFERENCE = new Set(spec.reference);
+const ALLOW = new Set(spec.allow.filter((t) => !REFERENCE.has(t)));
 
 // The child gets this process's environment (the connection's env and secrets), minus our own spec.
 const childEnv: Record<string, string> = {};
 for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'CREW_LAZY') childEnv[k] = v;
 
 let client: Promise<Client> | undefined;
+let listed: Promise<Tool[]> | undefined;
+/** The connection's server, started on first use and again after it exited. */
 function connect(): Promise<Client> {
-  client ??= (async () => {
+  if (client) return client;
+  const current: Promise<Client> = (async () => {
     const c = new Client({ name: `crew-lazy-${spec.name}`, version: '0.1.0' });
+    // The server changed its tools (one may no longer be read-only): list them again before the next find or call.
+    c.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+      listed = undefined;
+    });
+    c.onclose = () => {
+      if (client === current) {
+        client = undefined;
+        listed = undefined;
+      }
+    };
     await c.connect(new StdioClientTransport({ command: spec.command, args: spec.args, env: childEnv, stderr: 'inherit' }));
     return c;
-  })().catch((err) => {
-    client = undefined;
-    throw err;
+  })();
+  client = current;
+  current.catch(() => {
+    if (client === current) client = undefined;
   });
-  return client;
+  return current;
 }
 
-let listed: Promise<Tool[]> | undefined;
 function tools(): Promise<Tool[]> {
   listed ??= (async () => {
     const c = await connect();
@@ -148,12 +164,22 @@ server.registerTool(
       const t = (await tools()).find((x) => x.name === tool);
       if (!t) return fail(`The ${spec.name} server does not offer ${tool} now.`);
       if (t.annotations?.readOnlyHint !== true) return fail(`Refused: ${tool} changes something, and this connection only reads.`);
-      return (await (await connect()).callTool({ name: tool, arguments: args ?? {} })) as CallToolResult;
+      const options = { timeout: spec.timeoutSec * 1000 };
+      return (await (await connect()).callTool({ name: tool, arguments: args ?? {} }, undefined, options)) as CallToolResult;
     } catch (err) {
       return fail(String((err as Error)?.message ?? err));
     }
   },
 );
 
-server.server.onclose = () => void client?.then((c) => c.close()).catch(() => {});
+// The CLI closed our stdin (or the session ended): stop the connection's server and exit.
+let stopping = false;
+async function stop(): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  await client?.then((c) => c.close()).catch(() => {});
+  process.exit(0);
+}
+server.server.onclose = () => void stop();
+process.stdin.on('end', () => void stop());
 await server.connect(new StdioServerTransport());

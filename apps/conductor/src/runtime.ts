@@ -1203,7 +1203,7 @@ export class Runtime {
       if (c.lazy) {
         // Two small tools instead of every schema; the proxy starts the real server itself (lazy-mcp.ts).
         const reference = typeof c.lazy === 'object' ? c.lazy : { reference: [], note: '' };
-        const spec: LazySpec = { name, command: c.command, args: c.args ?? [], allow: c.tools.allow, ...reference };
+        const spec: LazySpec = { name, command: c.command, args: c.args ?? [], allow: c.tools.allow, ...reference, timeoutSec: c.toolTimeoutSec ?? 120 };
         servers[name] = {
           ...servers[name]!,
           command: process.execPath,

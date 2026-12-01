@@ -286,8 +286,43 @@ function toTurn(r: Row): Turn {
   };
 }
 
+/**
+ * Docs saved in the removed `concepts` format (ad concepts as JSON) read as Markdown: a heading
+ * per concept with its fields and headlines. Anything unreadable is shown as it is.
+ */
+export function conceptsToMarkdown(json: string): string {
+  try {
+    const b = JSON.parse(json) as { intro?: string; concepts?: Array<Record<string, unknown>> };
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+    const out: string[] = [];
+    if (str(b.intro)) out.push(str(b.intro), '');
+    (b.concepts ?? []).forEach((c, i) => {
+      out.push(`## ${i + 1}. ${str(c.name) || 'Concept'}`, '');
+      if (str(c.angle)) out.push(str(c.angle), '');
+      const image = c.image as Record<string, unknown> | undefined;
+      const fields: Array<[string, unknown]> = [
+        ['Tells', c.tells], ['Stop', c.stop], ['Click', c.click], ['Audience', c.audience], ['Image', image?.description],
+        ['Primary text', c.primaryText], ['Link headline', c.linkHeadline], ['Notes', c.notes],
+      ];
+      for (const [k, v] of fields) if (str(v)) out.push(`- **${k}:** ${str(v)}`);
+      const headlines = Array.isArray(c.headlines) ? c.headlines.map((h) => (typeof h === 'string' ? h : str((h as { text?: unknown })?.text))).filter(Boolean) : [];
+      if (headlines.length) out.push('- **Headlines:**', ...headlines.map((h) => `  - ${h}`));
+      out.push('');
+    });
+    return out.join('\n').trim();
+  } catch {
+    return json;
+  }
+}
+
+/** A stored doc as served: the old `concepts` format becomes Markdown. */
+function readableDoc<T extends { format?: string; content?: string }>(d: T): T {
+  if (d.format !== 'concepts') return d;
+  return { ...d, format: 'markdown', ...(typeof d.content === 'string' ? { content: conceptsToMarkdown(d.content) } : {}) };
+}
+
 function toEvent(r: Row): CrewEvent {
-  const body = JSON.parse(r.body as string) as CrewEventBody;
+  const body = readableDoc(JSON.parse(r.body as string) as CrewEventBody & { format?: string; content?: string });
   return {
     ...body,
     id: Number(r.id),
@@ -1021,7 +1056,7 @@ export class Store {
 }
 
 function toArtifact(r: Row): ArtifactRow {
-  return {
+  return readableDoc({
     id: r.id as string,
     threadId: r.thread_id as string,
     sessionId: r.session_id as string,
@@ -1034,5 +1069,5 @@ function toArtifact(r: Row): ArtifactRow {
     shownAt: r.shown_at == null ? null : Number(r.shown_at),
     approvedAt: r.approved_at == null ? null : Number(r.approved_at),
     archivedAt: r.archived_at == null ? null : Number(r.archived_at),
-  };
+  });
 }

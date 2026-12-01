@@ -342,8 +342,8 @@ Close thread also drop queued turns, and say so in the thread.
   forwards to Meta's hosted Ads MCP server (`https://mcp.facebook.com/ads`)
   with `META_ACCESS_TOKEN`, and offers only the reading tools in
   `META_READ_TOOLS` (`packages/kit/src/meta/tools.ts`). It is lazy: the agent
-  looks tools up with `meta_find` (which also shows the change tools'
-  schemas, marked as changes) and reads with `meta_call`. Every change goes
+  looks tools up with `<name>_find` (which also shows the change tools'
+  schemas, marked as changes) and reads with `<name>_call`. Every change goes
   through `meta_ads_change`, which waits in the Inbox every time (never
   allowed for a whole thread), and only for the tools in
   `META_WRITE_TOOLS`; new campaigns, ad sets and ads start paused. The card's

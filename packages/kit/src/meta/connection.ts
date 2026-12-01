@@ -9,10 +9,10 @@ import { META_READ_TOOLS, META_WRITE_TOOLS } from './tools.ts';
 // tests. Changes are not part of the connection: they go through the
 // meta_ads_change tool (tool.ts), which waits for the owner on every call.
 //
-// Lazy: the agent gets meta_find and meta_call instead of some 60 schemas.
-// meta_find also shows the change tools' schemas, so an agent can write a
-// meta_ads_change call; meta_call never runs them. The names follow the file:
-// use connections/meta.ts, as meta_ads_change's description says meta_find.
+// Lazy: the agent gets <name>_find and <name>_call (meta_find and meta_call
+// for connections/meta.ts) instead of some 60 schemas. _find also shows the
+// change tools' schemas, so an agent can write a meta_ads_change call; _call
+// never runs them.
 //
 // `adAccounts` are the only ad accounts the agent may read or change (ids, with
 // or without act_), or fromEnv('NAME') for a comma-separated list in the Crew
