@@ -194,20 +194,26 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         ]
       : [];
     // The open thread: what you can do with it, first, so ⌘K then Enter marks it done.
-    const here = view.name === 'thread' ? threads[view.threadId] : undefined;
+    // A done thread (opened from Done or search) can still be shared, not marked done again.
+    const here = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId]) : undefined;
+    // Same as the Share button in the thread's header: the lead's chat, when the server can share.
+    const canShare = Boolean(here && sharing && view.name === 'thread' && (!view.sessionId || view.sessionId === here.rootSessionId));
     const hereEntries: Entry[] = here
       ? [
-          {
-            value: `here:done:${here.id}`,
-            label: 'Mark done',
-            keywords: ['close', 'archive', 'finish', 'complete'],
-            icon: icon('check'),
-            keys: '⌘⇧D',
-            run: () => closeWithUndo(here.id),
-          },
-          // Same as the Share button in the thread's header: only top-level threads, when the server can share.
-          ...(sharing && (view.name !== 'thread' || !view.sessionId)
-            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['link', 'public', 'copy link'], icon: icon('link'), run: () => openShareDialog(here.id) }]
+          ...(here.archived
+            ? []
+            : [
+                {
+                  value: `here:done:${here.id}`,
+                  label: 'Mark done',
+                  keywords: ['close', 'archive', 'finish', 'complete'],
+                  icon: icon('check'),
+                  keys: '⌘⇧D',
+                  run: () => closeWithUndo(here.id),
+                },
+              ]),
+          ...(canShare
+            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['share', 'link', 'public', 'copy link', 'stop sharing'], icon: icon('link'), run: () => openShareDialog(here.id) }]
             : []),
         ]
       : [];
@@ -233,7 +239,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
     });
     return [
-      ...(here ? [{ label: 'This thread', entries: hereEntries }] : []),
+      ...(hereEntries.length ? [{ label: 'This thread', entries: hereEntries }] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },

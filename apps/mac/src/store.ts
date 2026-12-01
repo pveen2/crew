@@ -809,7 +809,9 @@ export function navigate(view: View): void {
   // Stepping in (another session of the same thread) shows that agent's chat too.
   const sameThread =
     view.name === 'thread' && state.view.name === 'thread' && state.view.threadId === view.threadId && state.view.sessionId === view.sessionId;
-  set({ view, navOpen: false, shareDialog: null, ...(sameThread ? {} : { previewOpen: false }) });
+  // The share dialog stays open in its own thread (a reconnect navigates to the same view), not elsewhere.
+  const keepShare = view.name === 'thread' && view.threadId === state.shareDialog;
+  set({ view, navOpen: false, ...(keepShare ? {} : { shareDialog: null }), ...(sameThread ? {} : { previewOpen: false }) });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {

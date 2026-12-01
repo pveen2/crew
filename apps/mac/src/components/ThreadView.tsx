@@ -76,7 +76,6 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { QuestionAnswer } from './QuestionAnswer';
-import { ShareDialog } from './ShareDialog';
 import { modelLabel } from '../models';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
@@ -1354,17 +1353,21 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
   );
 }
 
-/** Share, as an icon button of its own next to Mark done. It shows pressed while the thread has a link; either way it opens the share dialog. */
+/** Share, as an icon button of its own next to Mark done. Highlighted while the thread has a link; either way it opens the share dialog (shown by the app, so ⌘K can open it too). */
 function ShareButton({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
-  const shareOpen = useApp((s) => s.shareDialog === threadId);
   if (!canShare || !sharing) return null;
   return (
-    <>
-      <IconButton icon="link" tone="outline" size="md" label={shared ? 'Shared with a link' : 'Share this thread'} pressed={shared} onClick={() => openShareDialog(threadId)} />
-      {shareOpen && <ShareDialog threadId={threadId} onClose={() => openShareDialog(null)} />}
-    </>
+    <IconButton
+      icon="link"
+      tone="outline"
+      size="md"
+      label={shared ? 'Share: shared with a link' : 'Share this thread'}
+      aria-haspopup="dialog"
+      className={shared ? 'cr-icon-button--pressed' : undefined}
+      onClick={() => openShareDialog(threadId)}
+    />
   );
 }
 
