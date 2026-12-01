@@ -162,7 +162,7 @@ async function launchConductor() {
             ? {
                 CREW_TEAM_AUTO_UPDATE: '1',
                 CREW_TEAM_CLONE: teams.cloneDir(team.repo),
-                CREW_TEAM_SNAPSHOTS: teams.snapshotsDir(team.repo),
+                CREW_TEAM_SNAPSHOTS: teams.snapshotsDir(team.repo, team.branch),
                 CREW_TEAM_REMOTE: 'origin',
                 CREW_TEAM_BRANCH: team.branch,
               }

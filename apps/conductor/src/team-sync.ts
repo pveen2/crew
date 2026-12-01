@@ -38,7 +38,7 @@ const branch = process.env.CREW_TEAM_BRANCH?.trim() || 'main';
 const snapshots = process.env.CREW_TEAM_SNAPSHOTS?.trim() ? resolve(process.env.CREW_TEAM_SNAPSHOTS.trim()) : '';
 const current = join(snapshots, 'current');
 const CHECK = fileURLToPath(new URL('./team-check.ts', import.meta.url));
-const CHECK_TIMEOUT_MS = 2 * 60_000;
+const CHECK_TIMEOUT_MS = Number(process.env.CREW_TEAM_CHECK_TIMEOUT_MS) || 2 * 60_000;
 /** The team folder inside a snapshot, e.g. 'crew'. */
 const sub = relative(current, TEAM_ROOT);
 
@@ -122,13 +122,22 @@ function switchTo(sha: string) {
 async function loadError(sha: string): Promise<string> {
   const dir = join(snapshots, sha, sub);
   if (!sha || !existsSync(join(dir, 'agent', 'agent.ts'))) return `it has no team at ${sub || '.'}`;
-  return new Promise((done) =>
-    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CHECK, dir], { timeout: CHECK_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (err, out, errOut) => {
+  return new Promise((done) => {
+    let timedOut = false;
+    const child = execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CHECK, dir], { maxBuffer: 8 * 1024 * 1024 }, (err, out, errOut) => {
+      clearTimeout(timer);
+      if (timedOut) return done('the check timed out');
       if (!err && /^team ok$/m.test(out)) return done('');
       const lines = String(errOut).trim().split('\n').filter((l) => /error/i.test(l));
-      done(lines[0]?.trim() || (!err ? 'a team module ended the check early' : err.killed ? 'the check timed out' : `the check exited with ${err.code}`));
-    }),
-  );
+      done(lines[0]?.trim() || (!err ? 'a team module ended the check early' : `the check exited with ${err.code}`));
+    });
+    // Asked to stop first; a team that ignores that (or hangs in its shutdown) is killed 2 s later.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+    }, CHECK_TIMEOUT_MS);
+  });
 }
 
 /** True when CREW_TEAM_DIR (through the symlink) has a team. */

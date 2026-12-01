@@ -7,7 +7,7 @@
 //
 // A GitHub team: Crew's own clone in ~/.crew/teams/<owner>__<name>, made with
 // the owner's normal git sign-in and used only to fetch. The conductor runs
-// ~/.crew/team-snapshots/<owner>__<name>/current, a symlink to a read-only
+// ~/.crew/team-snapshots/<owner>__<name>__<branch>/current, a symlink to a read-only
 // snapshot of the branch's latest commit that it moves itself
 // (apps/conductor/src/team-sync.ts), so updates need no click and no restart.
 // Snapshots sit apart from the clones, so no repo name can land on them. The
@@ -51,11 +51,12 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
   }
 
   const cloneDir = (repo) => join(teamsDir, repo.replace('/', '__'));
-  const snapshotsDir = (repo) => join(snapshotsRoot, repo.replace('/', '__'));
+  // One per repo and branch: a branch switch gets its own snapshots and link.
+  const snapshotsDir = (repo, branch) => join(snapshotsRoot, `${repo.replace('/', '__')}__${String(branch).replace(/[^\w.-]/g, '_')}`);
 
   /** The folder the conductor should run, for the current settings. */
   function teamDir(c = config()) {
-    if (c.kind === 'github') return join(snapshotsDir(c.repo), 'current', c.path);
+    if (c.kind === 'github') return join(snapshotsDir(c.repo, c.branch), 'current', c.path);
     if (c.kind === 'folder') return c.dir;
     return exampleDir;
   }
@@ -89,7 +90,7 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
     if (c.kind === 'github') {
       try {
         // The snapshot the conductor runs now.
-        const sha = basename(readlinkSync(join(snapshotsDir(c.repo), 'current')));
+        const sha = basename(readlinkSync(join(snapshotsDir(c.repo, c.branch), 'current')));
         out.revision = await git(cloneDir(c.repo), ['log', '-1', '--format=%h %s', sha]);
       } catch {
         // Shown without a revision.
