@@ -5,11 +5,15 @@
 // question and gets text back. Grok sees only that question, gets no file
 // tools and no subagents, and may use nothing but its X search.
 //
-// Grok's X search tools (x_keyword_search, x_semantic_search, x_user_search,
-// x_thread_fetch) run on xAI's side, so `--tools` cannot name them: an
-// allow-list of them is ignored with a warning and every local tool stays on.
-// Instead every local tool is denied. When Grok warns that an entry names no
-// tool, its tool names have changed and the search refuses to run.
+// Grok's X search tools run on xAI's side, so `--tools` cannot name them (an
+// allow-list of them is ignored and every local tool stays on). Three layers
+// keep Grok to X search instead, each enough on its own for the common case:
+// - its local tools are denied by name (`--disallowed-tools`), and the
+//   Claude-style permission rules deny shell, file and web access by kind;
+// - the OS sandbox (`--sandbox minimal`) lets Grok read only its empty working
+//   folder and its own Grok folder, and write nothing there;
+// - Grok gets a minimal environment, so no GROK_* setting from the conductor
+//   turns on extra tools.
 
 import { execFile, type ExecFileException } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,17 +26,19 @@ const MODEL = 'grok-4.7';
 const TIMEOUT_MS = 4 * 60_000;
 const MAX_CHARS = 20_000;
 
-/** Grok 1.0.92's local tools: shell, files, web, images, plans, subagents. */
+/** Grok 1.0.92's local tools that exist on every route (no warnings). Plan mode's two tools go together. */
 export const GROK_LOCAL_TOOLS = [
-  'run_terminal_cmd', 'read_file', 'search_replace', 'write', 'list_dir', 'grep', 'lsp',
-  'task', 'kill_task', 'get_task_output', 'wait_tasks', 'monitor', 'todo_write',
-  'search_tool', 'use_tool', 'workflow', 'enter_plan_mode', 'exit_plan_mode',
-  'ask_user_question', 'send_feedback', 'web_fetch', 'web_search',
-  'image_gen', 'image_edit', 'image_to_video', 'reference_to_video',
+  'run_terminal_cmd', 'read_file', 'search_replace', 'write', 'list_dir', 'grep',
+  'task', 'kill_task', 'todo_write', 'search_tool', 'use_tool',
+  'enter_plan_mode', 'exit_plan_mode', 'ask_user_question', 'send_feedback',
+  'web_fetch', 'web_search', 'image_gen', 'image_edit', 'image_to_video', 'reference_to_video',
 ];
 
-/** Grok's warning when a tool filter entry matched nothing, so the filter did not hold. */
-const FILTER_WARNING = /names? no tool|removes? nothing/i;
+/** Permission rules by kind, so a renamed or new local tool is still refused. */
+const DENY_RULES = ['Bash', 'Read', 'Edit', 'Write', 'WebFetch', 'WebSearch'];
+
+/** What Grok may inherit from the conductor's environment. */
+const PASS_ENV = ['PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
 
 const RULES = `You are searching X (Twitter) for a researcher. Use X search only.
 
@@ -62,12 +68,15 @@ export async function searchX(question: string): Promise<string> {
     '--output-format', 'plain',
     '--cwd', dir,
     '--permission-mode', 'dontAsk',
+    '--sandbox', 'minimal',
+    ...DENY_RULES.flatMap((rule) => ['--deny', rule]),
     '--disallowed-tools', GROK_LOCAL_TOOLS.join(','),
     '--no-subagents',
     '--max-turns', '15',
     '-m', MODEL,
   ];
-  const env: Record<string, string | undefined> = { ...process.env, RUST_LOG: 'off' };
+  const env: Record<string, string | undefined> = { RUST_LOG: 'off' };
+  for (const name of PASS_ENV) if (process.env[name]) env[name] = process.env[name];
   if (!shared) {
     args.push('--leader-socket', join(grokHome, 'leader.sock'));
     env.GROK_HOME = grokHome;
@@ -77,14 +86,11 @@ export async function searchX(question: string): Promise<string> {
   }
 
   try {
-    const { stdout, stderr } = await exec('grok', args, { encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env });
-    const warning = stderr.split('\n').find((line) => FILTER_WARNING.test(line));
-    if (warning) throw new Error(`X search refused: Grok did not accept the tool restriction, so it could reach files and the shell. Update GROK_LOCAL_TOOLS in packages/kit/src/x/search.ts.\n${warning.trim()}`);
+    const { stdout } = await exec('grok', args, { encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env });
     const text = stdout.trim();
     if (!text) throw new Error('Grok returned nothing.');
     return text.length > MAX_CHARS ? text.slice(0, MAX_CHARS) + '\n…(cut)' : text;
   } catch (err) {
-    if ((err as Error).message.startsWith('X search refused')) throw err;
     const failure = err as ExecFileException & { stderr?: string };
     if (failure.code === 'ENOENT') throw new Error('X search is unavailable: the Grok CLI was not found on PATH.');
     if (failure.killed) throw new Error(`X search timed out after ${TIMEOUT_MS / 60_000} minutes. Ask a narrower question.`);
