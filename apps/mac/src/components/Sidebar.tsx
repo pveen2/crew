@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine } from '../store';
-import { OnlineFace, PersonFace, RoleFaces, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
+import { OnlineFace, PersonFace, RoleFace, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -451,10 +451,13 @@ function ThreadRow({
         </>
       }
       trailing={
-        thread ? (
-          <span className="list-trailing">
-            {theirs ? <PersonFace email={theirs} size={14} /> : null}
-            <RoleFaces roles={thread.roles} size="xs" />
+        thread && (theirs || thread.roles.length) ? (
+          // The same pile as the thread's header: their face first, then the agents (up to four), overlapping.
+          <span className="list-trailing face-pile row-faces">
+            {theirs ? <PersonFace email={theirs} size={18} /> : null}
+            {thread.roles.slice(0, 4).map((r) => (
+              <RoleFace key={r} role={r} size="xs" />
+            ))}
           </span>
         ) : undefined
       }

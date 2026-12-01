@@ -18,7 +18,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
+import { PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -212,14 +212,15 @@ export function DoneView() {
               // As in the sidebar: the status, else what it cost, so the faces keep their place on line two.
               subtitle={<ThreadSubtitle text={t.statusText || (showSpend ? usageLabel(t.usage) : '') || 'Closed'} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}
               trailing={
-                me && t.createdBy && t.createdBy !== me ? (
-                  <span className="list-trailing">
-                    <PersonFace email={t.createdBy} size={18} />
-                    <RoleFaces roles={t.roles} size="sm" />
+                // The same pile as the thread's header: who started it first, then the agents (up to four), overlapping.
+                (me && t.createdBy && t.createdBy !== me) || t.roles.length ? (
+                  <span className="list-trailing face-pile row-faces">
+                    {me && t.createdBy && t.createdBy !== me ? <PersonFace email={t.createdBy} size={20} /> : null}
+                    {t.roles.slice(0, 4).map((r) => (
+                      <RoleFace key={r} role={r} size="sm" />
+                    ))}
                   </span>
-                ) : (
-                  <RoleFaces roles={t.roles} size="sm" />
-                )
+                ) : undefined
               }
             />
           ))}
