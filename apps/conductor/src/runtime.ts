@@ -1824,11 +1824,14 @@ export class Runtime {
     let content = typeof args.content === 'string' ? args.content : '';
     let format = docFormat(args.format);
     let artifactId = typeof args.artifactId === 'string' ? args.artifactId.trim() : '';
+    // An old concepts doc, read as Markdown: share links keep leaving its text out.
+    let fromConcepts = false;
     if (artifactId) {
       const a = this.store.artifact(artifactId);
       if (!a || a.threadId !== session.threadId) throw new Error(`No artifact ${artifactId} in this thread.`);
       content = a.content;
       format = a.format;
+      fromConcepts = a.fromConcepts === true;
       title ||= a.title;
     }
     if (!content.trim()) throw new Error('Pass an artifactId, or content to show.');
@@ -1842,7 +1845,7 @@ export class Runtime {
     }
     this.store.markShown(artifactId, now);
     const previewId = newId('p');
-    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'preview', previewId, title, format, content, artifactId });
+    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'preview', previewId, title, format, content, artifactId, ...(fromConcepts ? { fromConcepts } : {}) });
     this.broadcastDoc(artifactId);
     // Only the thread owner's previews go to the Inbox; specialists' drafts usually feed into it.
     // Drafts go to Docs, not the Inbox: the Inbox is only for what blocks an agent.

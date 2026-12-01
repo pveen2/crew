@@ -300,28 +300,37 @@ export function conceptsToMarkdown(json: string): string {
   }
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : '');
   const out: string[] = [];
-  if (str(b?.intro)) out.push(str(b.intro), '');
+  let converted = false;
+  const line = (...l: string[]) => {
+    converted = true;
+    out.push(...l);
+  };
+  if (str(b?.intro)) line(str(b.intro), '');
+  const LABELS: Record<string, string> = {
+    tells: 'Tells', stop: 'Stop', click: 'Click', audience: 'Audience', primaryText: 'Primary text', linkHeadline: 'Link headline', notes: 'Notes',
+  };
   const concepts = Array.isArray(b?.concepts) ? b.concepts : [];
   concepts.forEach((raw, i) => {
     if (!raw || typeof raw !== 'object') return;
     const c = raw as Record<string, unknown>;
     out.push(`## ${i + 1}. ${str(c.name) || 'Concept'}`, '');
-    if (str(c.angle)) out.push(str(c.angle), '');
+    if (str(c.name)) converted = true;
+    if (str(c.angle)) line(str(c.angle), '');
+    // Every other text field, known ones by their label, unknown ones by their key.
+    for (const [k, v] of Object.entries(c)) {
+      if (k !== 'name' && k !== 'angle' && str(v)) line(`- **${LABELS[k] ?? k}:** ${str(v)}`);
+    }
     const image = (c.image && typeof c.image === 'object' ? c.image : {}) as Record<string, unknown>;
-    const fields: Array<[string, unknown]> = [
-      ['Tells', c.tells], ['Stop', c.stop], ['Click', c.click], ['Audience', c.audience],
-      ['Image', image.description], ['Image file', image.file],
-      ['Primary text', c.primaryText], ['Link headline', c.linkHeadline], ['Notes', c.notes],
-    ];
-    for (const [k, v] of fields) if (str(v)) out.push(`- **${k}:** ${str(v)}`);
+    for (const [k, v] of Object.entries(image)) {
+      if (str(v)) line(`- **${k === 'description' ? 'Image' : k === 'file' ? 'Image file' : `Image ${k}`}:** ${str(v)}`);
+    }
     const headlines = (Array.isArray(c.headlines) ? c.headlines : [])
       .map((h) => (typeof h === 'string' ? { text: h.trim(), star: false } : { text: str((h as { text?: unknown })?.text), star: (h as { star?: unknown })?.star === true }))
       .filter((h) => h.text);
-    if (headlines.length) out.push('- **Headlines:**', ...headlines.map((h) => `  - ${h.text}${h.star ? ' ★' : ''}`));
+    if (headlines.length) line('- **Headlines:**', ...headlines.map((h) => `  - ${h.text}${h.star ? ' ★' : ''}`));
     out.push('');
   });
-  const md = out.join('\n').trim();
-  return md || json;
+  return converted ? out.join('\n').trim() : json;
 }
 
 /**

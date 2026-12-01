@@ -43,12 +43,12 @@ const TIMEOUT_MS = spec.timeoutSec * 1000;
 let client: Promise<Client> | undefined;
 /** Bumped when the server's tool list changes or the server restarts: older lists are stale. */
 let generation = 0;
-let listed: { generation: number; tools: Promise<Tool[]> } | undefined;
+let listed: { generation: number; tools: Tool[] } | undefined;
 /** Server processes that have not exited yet, killed when this proxy stops. */
 const running = new Set<number>();
 
 /** The connection's server, started on first use and again after it exited. */
-function connect(): Promise<Client> {
+function connect(deadline: number, signal: AbortSignal): Promise<Client> {
   if (client) return client;
   const c = new Client({ name: `crew-lazy-${spec.name}`, version: '0.1.0' });
   // The server changed its tools (one may no longer be read-only): list them again before trusting them.
@@ -56,10 +56,8 @@ function connect(): Promise<Client> {
     generation++;
   });
   const transport = new StdioClientTransport({ command: spec.command, args: spec.args, env: childEnv, stderr: 'inherit' });
-  const current: Promise<Client> = c.connect(transport, { timeout: TIMEOUT_MS }).then(() => c);
-  // connect() spawns the process before its first await, so the pid is known now.
-  const pid = transport.pid;
-  if (pid) running.add(pid);
+  let pid: number | null = null;
+  // Set before connect(), which chains it after its own handler: pending requests fail at once when the server exits.
   transport.onclose = () => {
     if (pid) running.delete(pid);
     if (client === current) {
@@ -67,6 +65,10 @@ function connect(): Promise<Client> {
       generation++;
     }
   };
+  const current: Promise<Client> = c.connect(transport, { timeout: Math.max(1, deadline - Date.now()), signal }).then(() => c);
+  // connect() spawns the process before its first await, so the pid is known now.
+  pid = transport.pid;
+  if (pid) running.add(pid);
   client = current;
   current.catch(() => {
     if (client === current) client = undefined;
@@ -93,26 +95,21 @@ function within<T>(p: Promise<T>, deadline: number, signal: AbortSignal): Promis
 async function tools(deadline: number, signal: AbortSignal): Promise<Tool[]> {
   for (;;) {
     const gen = generation;
-    if (listed?.generation !== gen) {
-      const fetching = (async () => {
-        const c = await connect();
-        const all: Tool[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await c.listTools(cursor ? { cursor } : {}, { timeout: TIMEOUT_MS });
-          all.push(...page.tools);
-          cursor = page.nextCursor;
-        } while (cursor);
-        return all.filter((t) => ALLOW.has(t.name) || REFERENCE.has(t.name));
-      })();
-      listed = { generation: gen, tools: fetching };
-      fetching.catch(() => {
-        if (listed?.tools === fetching) listed = undefined;
-      });
+    if (listed?.generation === gen) return listed.tools;
+    const c = await within(connect(deadline, signal), deadline, signal);
+    const all: Tool[] = [];
+    let cursor: string | undefined;
+    do {
+      signal.throwIfAborted();
+      const page = await c.listTools(cursor ? { cursor } : {}, { timeout: Math.max(1, deadline - Date.now()), signal });
+      all.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    // Trusted only if the list did not change (or the server restart) while it was on its way.
+    if (gen === generation) {
+      listed = { generation: gen, tools: all.filter((t) => ALLOW.has(t.name) || REFERENCE.has(t.name)) };
+      return listed.tools;
     }
-    const all = await within(listed!.tools, deadline, signal);
-    // The list changed (or the server restarted) while this one was on its way: list again.
-    if (gen === generation) return all;
   }
 }
 
@@ -200,7 +197,7 @@ server.registerTool(
       const t = (await tools(deadline, extra.signal)).find((x) => x.name === tool);
       if (!t) return fail(`The ${spec.name} server does not offer ${tool} now.`);
       if (t.annotations?.readOnlyHint !== true) return fail(`Refused: ${tool} changes something, and this connection only reads.`);
-      const c = await within(connect(), deadline, extra.signal);
+      const c = await within(connect(deadline, extra.signal), deadline, extra.signal);
       const left = deadline - Date.now();
       if (left <= 0) return fail(`${spec.name} did not answer within ${spec.timeoutSec} s.`);
       return (await c.callTool({ name: tool, arguments: args ?? {} }, undefined, { timeout: left, signal: extra.signal })) as CallToolResult;
@@ -212,19 +209,28 @@ server.registerTool(
 
 // The CLI closed our stdin (or the session ended): stop the connection's server and exit.
 let stopping = false;
-function stop(): void {
-  if (stopping) return;
-  stopping = true;
-  // Kill rather than wait: the server may still be starting, or half closed after a failed start.
+const signalAll = (sig: NodeJS.Signals | 0) => {
   for (const pid of running) {
     try {
-      process.kill(pid, 'SIGTERM');
+      process.kill(pid, sig);
     } catch {
-      // Already gone.
+      running.delete(pid); // Already gone.
     }
   }
+};
+async function stop(): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  // Kill rather than wait for a clean close: the server may still be starting, or half closed
+  // after a failed start. SIGTERM, up to 2 s to exit, then SIGKILL.
+  signalAll('SIGTERM');
+  for (let waited = 0; running.size && waited < 2000; waited += 100) {
+    await new Promise((r) => setTimeout(r, 100));
+    signalAll(0);
+  }
+  signalAll('SIGKILL');
   process.exit(0);
 }
-server.server.onclose = stop;
-process.stdin.on('end', stop);
+server.server.onclose = () => void stop();
+process.stdin.on('end', () => void stop());
 await server.connect(new StdioServerTransport());
