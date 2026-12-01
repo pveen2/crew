@@ -60,23 +60,44 @@ function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'wor
  * conductor: the installed Codex validates a profile like Crew's, with Crew's environment.
  * An older Codex runs with sandbox_mode as before, without the denied paths.
  */
-let profilesSupported: Promise<boolean> | null = null;
-function supportsProfiles(env: Record<string, string>): Promise<boolean> {
+let profilesSupported: Promise<{ ok: boolean; version: string }> | null = null;
+function probeProfiles(): Promise<{ ok: boolean; version: string }> {
   profilesSupported ??= new Promise((resolve) => {
+    const env = codexEnv();
     const probe = profile({ permissions: 'read-only', denyPaths: [paths.run], workdir: paths.run + '/probe' });
     const args = ['app-server', '--print-startup-config', '-c', 'default_permissions="crew_probe"', '-c', `permissions.crew_probe=${toml(probe)}`];
     execFile('codex', args, { env, timeout: 30_000 }, (err) => {
-      if (!err) return resolve(true);
+      if (!err) return resolve({ ok: true, version: '' });
       execFile('codex', ['--version'], { env, timeout: 10_000 }, (_e, out) => {
+        const version = String(out ?? '').trim() || 'This Codex';
         console.warn(
-          `[crew] ${String(out ?? '').trim() || 'This Codex'} does not take a permission profile with "deny" ` +
+          `[crew] ${version} does not take a permission profile with "deny" ` +
             '(codex-cli 0.172.0 does): Codex agents run without the denied paths. Update Codex to enforce them.',
         );
-        resolve(false);
+        resolve({ ok: false, version });
       });
     });
   });
   return profilesSupported;
+}
+
+/**
+ * Null when the installed Codex enforces Crew's denied paths; otherwise why not, for the owner.
+ * A lead picked on Codex is refused then (one whose agent.ts says codex runs as before).
+ */
+export async function codexDenyPathsProblem(): Promise<string | null> {
+  const { ok, version } = await probeProfiles();
+  return ok ? null : `${version} can't enforce Crew's denied paths; update Codex or pick another model.`;
+}
+
+/** Crew's own Codex sign-in folder, and an empty HOME (Codex reads ~/.agents/skills whatever CODEX_HOME says). */
+function codexEnv(): Record<string, string> {
+  const env = agentBaseEnv();
+  if (!sharedEngineHome) {
+    env.CODEX_HOME = paths.engines.codex;
+    env.HOME = paths.engines.codexHome;
+  }
+  return env;
 }
 
 interface RpcError {
@@ -93,16 +114,11 @@ export const codex: EngineAdapter = {
 
   async run(opts: EngineRunOptions): Promise<EngineResult> {
     const started = Date.now();
-    const env = agentBaseEnv();
-    if (!sharedEngineHome) {
-      env.CODEX_HOME = paths.engines.codex;
-      // Codex reads ~/.agents/skills regardless of CODEX_HOME: point HOME at an empty folder.
-      env.HOME = paths.engines.codexHome;
-    }
+    const env = codexEnv();
 
     const cfg: Array<[string, unknown]> = [];
     if (opts.permissions === 'draft') mkdirSync(join(opts.workdir, 'drafts'), { recursive: true });
-    if (await supportsProfiles(env)) {
+    if ((await probeProfiles()).ok) {
       // A profile instead of sandbox_mode (the two do not mix), which Codex's sandbox (Seatbelt on
       // macOS, Landlock on Linux) enforces on every command. The name is the session's: Codex keeps
       // it with the thread and needs it again to resume. Not a name a config.toml would have (Codex

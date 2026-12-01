@@ -40,6 +40,7 @@ import type {
 import { namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
 import { connections } from './connections.ts';
+import { codexDenyPathsProblem } from './engines/codex.ts';
 import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCrew, type LoadedTool } from '@crew/sdk/load';
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
@@ -814,6 +815,8 @@ export class Runtime {
     if (status === 'signed_out' || status === 'missing') {
       throw new Error(`${engine} is ${status === 'missing' ? 'not installed' : 'not signed in'} on this conductor. Pick another model.`);
     }
+    const problem = engine === 'codex' ? await codexDenyPathsProblem() : null;
+    if (problem) throw new Error(problem);
     return ref;
   }
 
@@ -852,7 +855,8 @@ export class Runtime {
 
     this.emit(root, null, { type: 'message', role: 'user', text, from: 'owner', ...(createdBy ? { by: createdBy } : {}), ...(attachments.length ? { attachments } : {}) });
     void this.enqueueTurn(root.id, text + attachmentNote(attachments), { images: attachments.map((a) => a.file) });
-    void this.autoTitle(crew.agents[crew.lead] ?? crew.agents[role]!, threadId, text);
+    // On the thread's own lead model when one was picked, so the message goes only to that provider.
+    void this.autoTitle(pick ? root : (crew.agents[crew.lead] ?? crew.agents[role]!), threadId, text);
     return saved;
   }
 
@@ -861,7 +865,7 @@ export class Runtime {
    * on the lead's engine and the owner's subscription. Best effort: on any failure
    * the placeholder stays. Cancelled when the thread is renamed or closed first.
    */
-  private async autoTitle(lead: LoadedAgent, threadId: string, text: string): Promise<void> {
+  private async autoTitle(lead: Pick<LoadedAgent, 'engine' | 'model'>, threadId: string, text: string): Promise<void> {
     if (!text.trim() || this.shuttingDown) return;
     const dir = join(paths.run, `title-${threadId}`);
     const controller = new AbortController();
