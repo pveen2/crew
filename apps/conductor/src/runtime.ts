@@ -1192,6 +1192,13 @@ export class Runtime {
     this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.updateThread(threadId, { archived: true })) });
   }
 
+  /** Take a done thread back: it rejoins the open list, and can be written in again. */
+  reopenThread(threadId: string): void {
+    const thread = this.store.thread(threadId);
+    if (!thread || !thread.archived) return;
+    this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.updateThread(threadId, { archived: false })) });
+  }
+
   // -------------------------------------------------------------------------
   // Turns
 

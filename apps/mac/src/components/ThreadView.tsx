@@ -56,6 +56,7 @@ import { AttachmentTray, MessageImages, useAttachments } from './attachments';
 import { PaneResizer } from './PaneResizer';
 import {
   closeWithUndo,
+  reopen,
   Elapsed,
   Markdown,
   AgentMarkdown,
@@ -1714,8 +1715,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           ))}
         </span>
         {/* An outlined icon button, like Share: the thread goes to Done (with Undo). */}
-        {/* Not on a thread that is already done (opened from Done or search), or being marked done. */}
-        {thread.archived || closing ? null : (
+        {/* A done thread (opened from Done or search) gets Reopen in its place; neither while being marked done. */}
+        {closing ? null : thread.archived ? (
+          <IconButton icon="reload" tone="outline" size="md" label="Reopen" shortcut="mod+shift+d" onClick={() => reopen(threadId)} />
+        ) : (
           <IconButton icon="check" tone="outline" size="md" label="Mark done" shortcut="mod+shift+d" onClick={() => closeWithUndo(threadId)} />
         )}
         <ShareButton threadId={threadId} canShare={session.depth === 0} />

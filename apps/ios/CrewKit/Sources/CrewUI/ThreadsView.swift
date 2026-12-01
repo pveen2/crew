@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 import CrewKit
 
-/// Every question is its own thread. Swipe to close one.
+/// Every question is its own thread. Swipe to close one, or to reopen a closed one.
 struct ThreadsView: View {
   @Environment(AppModel.self) private var model
   @Binding var path: [Route]
@@ -32,6 +32,12 @@ struct ThreadsView: View {
         Section(isExpanded: $showClosed) {
           ForEach(model.sortedDone.prefix(50)) { t in
             NavigationLink(value: Route.thread(t.id)) { ThreadRow(thread: t) }
+              .swipeActions(edge: .trailing) {
+                Button("Reopen", systemImage: "arrow.uturn.backward.circle") {
+                  action.run { try await model.reopenThread(t.id) }
+                }
+                .tint(.blue)
+              }
           }
         } header: {
           Text("Closed")

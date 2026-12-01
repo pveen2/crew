@@ -1537,6 +1537,19 @@ export function closeThread(
   return { undo, commit };
 }
 
+/** Take a done thread back: it rejoins the list at once, and goes back to Done if the server says no. */
+export async function reopenThread(threadId: string): Promise<void> {
+  const thread = state.done[threadId] ?? state.details[threadId]?.thread;
+  if (!thread || state.closing[threadId]) return;
+  set((s) => ({ threads: { ...s.threads, [threadId]: { ...thread, archived: false } }, done: omit(s.done, threadId) }));
+  try {
+    await api('POST', `/api/threads/${threadId}/reopen`);
+  } catch (err) {
+    set((s) => ({ threads: omit(s.threads, threadId), done: { ...s.done, [threadId]: thread } }));
+    throw err;
+  }
+}
+
 /**
  * Closes still waiting are sent when the page goes (keepalive outlives it). They count as sent:
  * a page restored from the back/forward cache must not offer Undo for a close the server has.
