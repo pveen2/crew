@@ -1888,6 +1888,8 @@ export class Runtime {
     }
     if (!content.trim()) throw new Error('Pass an artifactId, or content to show.');
     title ||= 'Preview';
+    // Only an html page can sit in the thread; Markdown and concepts keep the card and the panel.
+    const inline = args.display === 'inline' && format === 'html';
 
     // Everything the owner is shown is a doc (Docs tab): content written inline becomes one too.
     const now = Date.now();
@@ -1897,12 +1899,12 @@ export class Runtime {
     }
     this.store.markShown(artifactId, now);
     const previewId = newId('p');
-    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'preview', previewId, title, format, content, artifactId, ...(fromConcepts ? { fromConcepts } : {}) });
+    this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'preview', previewId, title, format, content, artifactId, ...(fromConcepts ? { fromConcepts } : {}), ...(inline ? { inline: true } : {}) });
     this.broadcastDoc(artifactId);
     // Only the thread owner's previews go to the Inbox; specialists' drafts usually feed into it.
     // Drafts go to Docs, not the Inbox: the Inbox is only for what blocks an agent.
     this.refreshThread(session.threadId);
-    return `Shown to the owner in the preview panel as "${title}" (artifact ${artifactId}). list_docs lists the docs in this thread.`;
+    return `Shown to the owner ${inline ? 'in the thread' : 'in the preview panel'} as "${title}" (artifact ${artifactId}). list_docs lists the docs in this thread.`;
   }
 
   private saveArtifact(session: SessionRow, agent: LoadedAgent, args: Record<string, unknown>): string {

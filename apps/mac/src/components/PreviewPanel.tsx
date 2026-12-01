@@ -160,10 +160,28 @@ const ATTACHMENT_SRC = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/;
  * - Web links open as new tabs (the browser tab in the panel), never inside the frame: most sites
  *   refuse to be framed and the preview would go blank. Links within the report (#section) stay.
  */
-async function prepareHtml(html: string, threadId: string | undefined, offline = false): Promise<string> {
+async function prepareHtml(html: string, threadId: string | undefined, offline = false, followApp = false): Promise<string> {
   const parsed = new DOMParser().parseFromString(html, 'text/html');
-  // An agent's page keeps the light look it was made with, also when Crew is dark.
-  parsed.documentElement.setAttribute('data-theme', 'light');
+  // An agent's page keeps the light look it was made with, also when Crew is dark. A visual in the
+  // thread follows the app instead: its theme when one is picked, else the system's (tokens.css).
+  const appTheme = document.documentElement.getAttribute('data-theme');
+  if (!followApp) parsed.documentElement.setAttribute('data-theme', 'light');
+  else if (appTheme) parsed.documentElement.setAttribute('data-theme', appTheme);
+  else parsed.documentElement.removeAttribute('data-theme');
+  // The page sends no referrer: the app's own URL can carry its token (development in a browser),
+  // and a page could otherwise ask for it to go along with an image request.
+  for (const el of parsed.querySelectorAll('meta[name="referrer" i]')) el.remove();
+  for (const el of parsed.querySelectorAll('[referrerpolicy]')) el.removeAttribute('referrerpolicy');
+  const noReferrer = parsed.createElement('meta');
+  noReferrer.setAttribute('name', 'referrer');
+  noReferrer.setAttribute('content', 'no-referrer');
+  parsed.head.prepend(noReferrer);
+  if (followApp) {
+    // In the thread the page has no margin of its own and no background: the frame gives both.
+    const fit = parsed.createElement('style');
+    fit.textContent = 'html,body{background:transparent!important;margin:0!important}body{padding:16px!important;max-width:none!important}';
+    parsed.head.append(fit);
+  }
   if (offline) {
     // A shared doc on the public page: it loads nothing from the network (no tracking pixels, and
     // no Crew URLs a signed-in reader's browser would fetch with their login). Inline images still show.
@@ -212,6 +230,65 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
     ? `<!DOCTYPE ${dt.name}${dt.publicId ? ` PUBLIC "${dt.publicId}"` : ''}${dt.systemId ? `${dt.publicId ? '' : ' SYSTEM'} "${dt.systemId}"` : ''}>`
     : '<!DOCTYPE html>';
   return doctype + parsed.documentElement.outerHTML;
+}
+
+/**
+ * An html visual drawn in the thread (show_preview with display "inline"): the page at full width,
+ * as tall as it is, no scrolling of its own. The frame may be read by the app (to measure it) but
+ * runs no scripts. Open shows it in the panel, with Share.
+ */
+export function InlineVisual({ threadId, previewId, title, content }: { threadId: string; previewId: string; title: string; content: string }) {
+  const [ready, setReady] = useState<string | null>(null);
+  const [height, setHeight] = useState(240);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const theme = useApp((s) => s.theme);
+  useEffect(() => {
+    let live = true;
+    void prepareHtml(content, threadId, false, true).then((html) => live && setReady(html));
+    return () => {
+      live = false;
+    };
+  }, [content, threadId, theme]);
+  const observer = useRef<ResizeObserver | null>(null);
+  // The body's own height, not the document's: that is never less than the frame, so it could only grow.
+  const measure = () => {
+    const body = frame.current?.contentDocument?.body;
+    if (body) setHeight(Math.min(4000, Math.max(80, Math.ceil(body.getBoundingClientRect().height))));
+  };
+  // Once loaded, follow the page's size: a narrower thread wraps it taller, an opened <details> grows it.
+  const onLoad = () => {
+    measure();
+    observer.current?.disconnect();
+    const body = frame.current?.contentDocument?.body;
+    if (!body || typeof ResizeObserver === 'undefined') return;
+    observer.current = new ResizeObserver(measure);
+    observer.current.observe(body);
+  };
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return (
+    <figure className="inline-visual">
+      <figcaption className="inline-visual__bar">
+        <Text as="span" variant="bodySm" tone="secondary" truncate>
+          {title}
+        </Text>
+        <IconButton icon="arrowUpRight" label="Open" size="sm" iconSize={14} onClick={() => selectPreview(threadId, previewId)} />
+      </figcaption>
+      {ready ? (
+        <iframe
+          ref={frame}
+          title={title}
+          className="inline-visual__frame"
+          // Same origin only so the app can measure the page; without allow-scripts nothing in it runs.
+          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+          srcDoc={ready}
+          style={{ height }}
+          onLoad={onLoad}
+        />
+      ) : (
+        <div className="inline-visual__frame" style={{ height }} />
+      )}
+    </figure>
+  );
 }
 
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */

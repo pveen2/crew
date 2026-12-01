@@ -88,6 +88,11 @@ const HTML_GUIDE =
   'Cards: <div class="crew-grid"> of <div class="crew-card">, each a <div class="crew-card-media"> (4:5; add crew-card-media--square, --story, --wide or --contain) ' +
   'and a <div class="crew-card-body">. Images: https URLs or <img src="attachments/<file>">.';
 
+const VISUAL_GUIDE =
+  'display "inline" (html only) puts a visual in the thread itself, at full width: a mock-up, options side by side, a chart, a before/after. ' +
+  'Keep it to a screen or two with little text (long writing is a document, in the panel). It follows the owner\'s light or dark mode; ' +
+  'draw your own surfaces only inside a mock-up. Charts are inline <svg> with fixed pixel sizes, a title and labelled axes.';
+
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 const fail = (err: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: String((err as Error)?.message ?? err) }] });
 
@@ -152,12 +157,15 @@ server.registerTool(
       "Show a document in the owner's preview panel: an end product, or a document the owner asked for. Not for answers to questions; " +
       'those go in your chat reply. Pass artifactId to show an artifact as it is, or content (any length) for a document you write yourself. Markdown by default; html for layouts and for anything with images (Markdown shows no images). ' +
       'Keep your chat reply short and refer to the preview.\n\n' +
-      HTML_GUIDE,
+      HTML_GUIDE +
+      '\n\n' +
+      VISUAL_GUIDE,
     inputSchema: {
       title: z.string().optional().describe('Defaults to the artifact title'),
       artifactId: z.string().optional(),
       content: z.string().optional(),
       format: z.enum(['markdown', 'html']).optional(),
+      display: z.enum(['panel', 'inline']).optional().describe('inline: draw an html visual in the thread itself. Default panel.'),
     },
     annotations: local,
   },

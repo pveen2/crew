@@ -74,7 +74,7 @@ import {
   useRoleLabels,
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
-import { ChatBeside, DocPage, usePreviewDocs } from './PreviewPanel';
+import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { QuestionAnswer } from './QuestionAnswer';
 import { ShareDialog } from './ShareDialog';
 import { modelLabel } from '../models';
@@ -855,7 +855,11 @@ function EventRow({ threadId, event, session, answer }: { threadId: string; even
         </StatusLine>
       );
     case 'preview':
-      return <DocCard threadId={threadId} event={event} />;
+      return event.inline && event.format === 'html' ? (
+        <InlineVisual threadId={threadId} previewId={event.previewId} title={event.title} content={event.content} />
+      ) : (
+        <DocCard threadId={threadId} event={event} />
+      );
     case 'turn_started':
       if (event.callerRole) {
         return (

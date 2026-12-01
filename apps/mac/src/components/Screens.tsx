@@ -5,20 +5,21 @@ import {
   BlockStack,
   ChipSelect,
   Composer,
+  FaceStack,
+  Icon,
   IconButton,
   InlineStack,
   ListItem,
   Panel,
   PanelHeader,
   Text,
-  Tip,
   type MentionOption,
 } from '@crew/ui';
-import { Toggle } from '@ui-sdk/react/toggle';
+import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
 import { createThread, isMine, navigate, useApp } from '../store';
 import { AttachmentTray, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { PersonFace, RoleFace, RoleFaces, age, engineName, useNow, usePersonName } from './common';
+import { PersonFace, RoleFace, RoleFaces, age, engineName, useNow, usePersonName, useRoleLabels } from './common';
 import { engineReady, modelLabel, refEngine, refLabel, signedInModels } from '../models';
 
 /** The model picker's value for "the model in the team's agent.ts". */
@@ -106,11 +107,16 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
     [specialists, benched],
   );
 
+  const team = specialists.filter((r) => !benched.includes(r.name));
+
   return (
     <Panel as="main" className="pane-main pane-page">
       <div className="page-drag cr-drag" />
-      <div className="pane-scroll">
-        <BlockStack gap="600" className="new-thread">
+      <div className="pane-scroll new-thread-scroll">
+        <BlockStack gap="400" className="new-thread">
+          <Text as="h1" variant="headingMd" className="new-thread__title">
+            {role === lead ? 'What should the team work on?' : `What should the ${roleLabel} work on?`}
+          </Text>
           <BlockStack gap="200" {...images.dropProps}>
             <AttachmentTray files={images.files} onRemove={images.remove} />
             <Composer
@@ -130,30 +136,15 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
                 <>
                   {images.button}
                   {role === lead ? <ChipSelect label="Model for this thread" value={model} options={modelOptions} onChange={setPickedModel} disabled={busy} /> : null}
+                  {specialists.length > 0 && (
+                    <TeamMenu specialists={specialists} benched={benched} team={team.map((r) => r.name)} onToggle={toggle} />
+                  )}
                 </>
               }
               trailing={
                 <IconButton tone="primary" icon="arrowUp" label="Start thread" disabled={(!text.trim() && !images.files.length) || busy || !online || blocked} onClick={() => void submit()} />
               }
             />
-            {specialists.length > 0 && (
-              <InlineStack gap="100" wrap className="team-toggles" role="group" aria-label="Specialists in this thread">
-                <Text as="span" variant="bodySm" tone="secondary" className="to-label">
-                  Team
-                </Text>
-                {specialists.map((r) => {
-                  const off = benched.includes(r.name);
-                  return (
-                    <Tip key={r.name} content={off ? `${r.label} is off for this thread` : `Switch ${r.label} off for this thread`}>
-                      <Toggle className={`team-toggle${off ? ' team-toggle--off' : ''}`} pressed={!off} onPressedChange={() => toggle(r.name)}>
-                        <RoleFace role={r.name} size="xs" decorative />
-                        {r.label}
-                      </Toggle>
-                    </Tip>
-                  );
-                })}
-              </InlineStack>
-            )}
             {blocked ? (
               <Text variant="bodySm" tone="critical">
                 {signedOut} is not signed in, so this model can't start a thread. Pick another model.
@@ -167,17 +158,22 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
           </BlockStack>
           {suggestions.length > 0 && (
             <div className="suggestions" role="group" aria-label="Suggestions">
-              {suggestions.map((s) => (
+              {suggestions.slice(0, 3).map((s, i) => (
                 <button
                   key={s}
                   type="button"
                   className="suggestion cr-focusable"
+                  style={{ animationDelay: `${60 + i * 40}ms` }}
+                  title={s}
                   onClick={() => {
                     setText(s);
                     ref.current?.focus();
                   }}
                 >
-                  {s}
+                  <span className="suggestion__text">{s}</span>
+                  <span className="suggestion__arrow" aria-hidden>
+                    <Icon name="chevronRight" size={14} />
+                  </span>
                 </button>
               ))}
             </div>
@@ -185,6 +181,53 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
         </BlockStack>
       </div>
     </Panel>
+  );
+}
+
+/** The team in the composer's bar: their faces, and a menu to switch one off for this thread. */
+function TeamMenu({
+  specialists,
+  benched,
+  team,
+  onToggle,
+}: {
+  specialists: { name: string; label: string }[];
+  benched: string[];
+  team: string[];
+  onToggle: (name: string) => void;
+}) {
+  const labels = useRoleLabels();
+  const summary = benched.length === 0 ? 'Whole team' : team.length === 0 ? 'Just the lead' : `${team.length} of ${specialists.length}`;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <button type="button" className="team-trigger cr-focusable" aria-label={`Team: ${summary}`}>
+            {team.length ? <FaceStack roles={team} labels={labels} size="xs" max={5} /> : null}
+            <span>{summary}</span>
+          </button>
+        }
+      />
+      <MenuContent side="bottom" align="start" sideOffset={6} className="cr-pop cr-menu" aria-label="Specialists in this thread">
+        {specialists.map((r) => (
+          <MenuCheckboxItem
+            key={r.name}
+            value={r.name}
+            label={r.label}
+            checked={!benched.includes(r.name)}
+            onCheckedChange={() => onToggle(r.name)}
+            closeOnSelect={false}
+            className="cr-menu__item team-menu__item"
+          >
+            <RoleFace role={r.name} size="xs" decorative />
+            <span className="cr-menu__label">{r.label}</span>
+            <MenuItemIndicator className="cr-menu__check">
+              <Icon name="check" size={14} />
+            </MenuItemIndicator>
+          </MenuCheckboxItem>
+        ))}
+      </MenuContent>
+    </Menu>
   );
 }
 

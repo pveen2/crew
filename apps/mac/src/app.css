@@ -696,36 +696,125 @@ body,
   padding: var(--cr-space-300) var(--cr-space-350);
 }
 
-.new-thread {
-  max-width: var(--cr-width-reading);
-  margin: 0 auto;
-  padding: clamp(var(--cr-space-800), 14vh, calc(var(--cr-space-1000) * 4)) var(--cr-space-600) var(--cr-space-1000);
+.new-thread-scroll {
+  display: flex;
+  flex-direction: column;
 }
-/* Suggestions under the box: quiet lines, as Linear's empty states. */
+/* New thread: one question, one box, the composer a little above the middle. */
+.new-thread {
+  width: 100%;
+  max-width: var(--cr-width-reading);
+  margin: auto;
+  margin-top: max(var(--cr-space-800), 24vh);
+  padding: 0 var(--cr-space-600) var(--cr-space-1000);
+}
+.new-thread__title {
+  font-size: var(--cr-font-size-500);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+/* Two lines to start, not a tall empty box: it grows as you write. */
+.new-thread .cr-composer--tall textarea {
+  min-height: calc(var(--cr-height-control-xl) * 1.6);
+}
+/* The team in the composer bar: faces and a count; the menu switches one off. */
+.team-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  height: var(--cr-height-control-sm);
+  padding: 0 var(--cr-space-200) 0 var(--cr-space-100);
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: none;
+  color: var(--cr-color-text-tertiary);
+  font: inherit;
+  font-size: var(--cr-font-size-300);
+  cursor: default;
+}
+.team-trigger {
+  min-width: 0;
+  overflow: hidden;
+}
+/* A narrow window (the phone): just the faces, so Send stays in the bar. */
+@media (max-width: 600px) {
+  .team-trigger > span:last-child {
+    display: none;
+  }
+}
+.team-trigger .cr-face-stack {
+  padding-left: 0;
+  --cr-face-ring: var(--cr-color-bg-surface);
+}
+.team-trigger:hover,
+.team-trigger[aria-expanded='true'] {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text-secondary);
+}
+.team-menu__item .cr-menu__check {
+  width: 14px;
+  margin-left: auto;
+}
+.team-menu__item[data-state='unchecked'] .cr-face,
+.team-menu__item:not([aria-checked='true']) .cr-face {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+/* Suggestions under the box: quiet rows that light up, as Linear's empty states. */
 .suggestions {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--cr-space-050);
+  gap: var(--cr-space-025);
+  margin-inline: calc(-1 * var(--cr-space-250));
 }
 .suggestion {
-  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
   padding: var(--cr-space-150) var(--cr-space-250);
-  margin-left: calc(-1 * var(--cr-space-250));
   border: 0;
   border-radius: var(--cr-radius-250);
   background: none;
   color: var(--cr-color-text-secondary);
   font: inherit;
   text-align: left;
+  cursor: pointer;
+  animation: suggestion-in 320ms var(--cr-easing) both;
+}
+.suggestion__text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
+}
+.suggestion__arrow {
+  display: inline-flex;
+  color: var(--cr-color-text-tertiary);
+  opacity: 0;
+  translate: -4px 0;
+  transition:
+    opacity var(--cr-duration-fast) var(--cr-easing),
+    translate var(--cr-duration-fast) var(--cr-easing);
 }
 .suggestion:hover {
   background: var(--cr-color-bg-fill-hover);
   color: var(--cr-color-text);
+}
+.suggestion:is(:hover, :focus-visible) .suggestion__arrow {
+  opacity: 1;
+  translate: 0 0;
+}
+@keyframes suggestion-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .suggestion {
+    animation: none;
+  }
 }
 /* The thread header's quiet meta: spend (or age), the details on hover. */
 .header-meta {
@@ -736,43 +825,6 @@ body,
 /* The thread owner's model, before the spend. */
 .header-meta--model {
   margin-right: var(--cr-space-300);
-}
-.to-label {
-  padding-left: var(--cr-space-150);
-}
-.team-toggles {
-  flex-wrap: wrap;
-  align-items: center;
-}
-.team-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--cr-space-100);
-  height: var(--cr-height-control-sm);
-  padding: 0 var(--cr-space-150) 0 var(--cr-space-100);
-  border: 1px solid transparent;
-  border-radius: var(--cr-radius-250);
-  background: transparent;
-  color: var(--cr-color-text);
-  font: inherit;
-  font-size: var(--cr-font-size-313);
-  cursor: default;
-}
-.team-toggle:hover {
-  background: var(--cr-color-bg-fill-hover);
-}
-.team-toggle:focus-visible {
-  outline: none;
-  box-shadow: var(--cr-focus-ring);
-}
-.team-toggle--off {
-  border: 1px dashed var(--cr-color-border);
-  color: var(--cr-color-text-tertiary);
-  text-decoration: line-through;
-}
-.team-toggle--off .cr-face {
-  filter: grayscale(1);
-  opacity: 0.5;
 }
 .search-field {
   width: var(--cr-width-search);
@@ -1630,7 +1682,8 @@ body,
   }
   /* New thread: start closer to the top, the box within thumb reach. */
   .new-thread {
-    padding: var(--cr-space-700) var(--cr-space-400) var(--cr-space-800);
+    margin-top: var(--cr-space-700);
+    padding: 0 var(--cr-space-400) var(--cr-space-800);
   }
   .page {
     padding: var(--cr-space-500) var(--cr-space-400) var(--cr-space-800);
@@ -2163,6 +2216,30 @@ body,
 }
 
 /* A document in the chat: a page preview. */
+/* An html visual in the thread: the page itself at full width, a quiet title and Open above it. */
+.inline-visual {
+  margin: 0;
+  border-radius: var(--cr-radius-500);
+  box-shadow: var(--cr-shadow-border);
+  background: var(--cr-color-bg-surface);
+  overflow: hidden;
+}
+.inline-visual__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-100) var(--cr-space-150) var(--cr-space-100) var(--cr-space-400);
+  border-bottom: 1px solid var(--cr-color-border-subtle);
+}
+.inline-visual__bar > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.inline-visual__frame {
+  display: block;
+  width: 100%;
+  border: 0;
+}
 .doc-card {
   position: relative;
   display: flex;
