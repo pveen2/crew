@@ -194,6 +194,8 @@ export function usePageNotes({
 
   const remove = useCallback(
     (id: string) => {
+      // A note on its way stays until the send is done.
+      if (sending.current) return;
       // Numbers stay in order, 1 to n, as in the tray.
       setNotes((list) => list.filter((n) => n.id !== id).map((n, i) => ({ ...n, n: i + 1 })));
       crops.current.delete(id);
@@ -242,7 +244,9 @@ export function usePageNotes({
           setNotes((list) => list.filter((n) => !flight.ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
           setSelected(null);
           onDone?.();
-        } else setError(takeError(key));
+          // The message that went along goes too, unless a new one was typed meanwhile.
+          setMessage((m) => (m === flight.message ? '' : m));
+        } else setError(takeError(key) ?? 'Could not send. Try again.');
         sending.current = false;
         setBusy(false);
       });
@@ -250,10 +254,15 @@ export function usePageNotes({
     [key, setNotes],
   );
 
-  // Opened again while its notes were being sent: the same send, not a second one.
+  // Opened again while its notes were being sent: the same send, not a second one. A send that
+  // failed while the doc was closed says so now.
   useEffect(() => {
     const flight = flightOf(key);
     if (flight) follow(flight);
+    else {
+      const failed = takeError(key);
+      if (failed) setError(failed);
+    }
   }, [key, follow]);
 
   const send = useCallback(() => {
@@ -266,7 +275,7 @@ export function usePageNotes({
     const page = { title: el?.getTitle() ?? '', url: el?.getURL() ?? '' };
     const extra = message;
     const ids = new Set(batch.map((n) => n.id));
-    const flight = startFlight(key, ids, async () => {
+    const flight = startFlight(key, ids, extra, async () => {
       // Crops still being taken are waited for.
       const ready = await Promise.all(batch.map(async (n) => ({ ...n, crop: n.crop ?? (await crops.current.get(n.id)?.catch(() => null)) ?? null })));
       const files = ready.slice(0, MAX_CROPS).map(cropFile).filter((f): f is File => !!f);
@@ -280,7 +289,6 @@ export function usePageNotes({
       }
     });
     follow(flight, () => {
-      setMessage('');
       setCommenting(false);
       onSent?.();
     });
@@ -334,7 +342,7 @@ export function usePageNotes({
           crops.current.set(
             ev.id,
             // Only from the same page (the main process checks the document).
-            Promise.resolve(call('capture', { ...spot, doc: ev.doc })).then(
+            Promise.resolve(call('capture', { ...spot, doc: ev.doc, url: ev.url })).then(
               (c) => (typeof c === 'string' ? c : null),
               () => null,
             ),

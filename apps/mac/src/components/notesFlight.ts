@@ -5,6 +5,8 @@
 export interface Flight {
   /** The notes in this send. */
   ids: Set<string>;
+  /** The message that went with them. */
+  message: string;
   /** True once sent, false when it failed. */
   done: Promise<boolean>;
 }
@@ -16,9 +18,11 @@ export function flightOf(key: string): Flight | undefined {
 }
 
 /** Starts a send of `ids` for `key`; `run` sends them. */
-export function startFlight(key: string, ids: Iterable<string>, run: () => Promise<void>): Flight {
+export function startFlight(key: string, ids: Iterable<string>, message: string, run: () => Promise<void>): Flight {
+  lastErrors.delete(key);
   const flight: Flight = {
     ids: new Set(ids),
+    message,
     done: run().then(
       () => true,
       (err) => {
@@ -36,9 +40,9 @@ export function startFlight(key: string, ids: Iterable<string>, run: () => Promi
 
 const lastErrors = new Map<string, string>();
 
-/** Why the last send for `key` failed (read once). */
-export function takeError(key: string): string {
-  const e = lastErrors.get(key) ?? 'Could not send. Try again.';
+/** Why the last send for `key` failed, read once; also when it failed while the doc was closed. */
+export function takeError(key: string): string | undefined {
+  const e = lastErrors.get(key);
   lastErrors.delete(key);
   return e;
 }

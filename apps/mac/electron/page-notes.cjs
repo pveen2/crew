@@ -301,6 +301,13 @@ function elementAtTop(x, y) {
 
 // ----- keys while commenting (when the page has focus)
 function editable(t) { return t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)); }
+// Typing in a field, also inside a web component. A focused component whose inside is closed to
+// us may hold a field: its keys are left alone too.
+function typing(e) {
+  const t = (e.composedPath && e.composedPath()[0]) || e.target;
+  if (editable(t)) return true;
+  return !!(t && t.tagName && t.tagName.includes('-') && !t.shadowRoot && t.ownerDocument.activeElement === t);
+}
 function onKey(e) {
   if (!e.isTrusted) return;
   if (e.key === 'Alt') { alt = true; refreshHover(); }
@@ -309,7 +316,7 @@ function onKey(e) {
   // Esc stops commenting also from a field in the page; the other keys are text there.
   if (k === 'Escape') emit({ type: 'exit' });
   // The real target, also inside a web component (the event is retargeted to its host).
-  else if (editable((e.composedPath && e.composedPath()[0]) || e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+  else if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
   else if (k === '[' || k === ']') emit({ type: 'step', dir: k === ']' ? 1 : -1 });
   else if ((k === 'Backspace' || k === 'Delete') && pins.some((p) => p.selected)) emit({ type: 'delete' });
   else if (k.toLowerCase() === 'c') emit({ type: 'exit' });
@@ -385,8 +392,9 @@ globalThis.__crewNotes = {
     if (b.y < 0 || b.x < 0 || b.y + b.h > innerHeight || b.x + b.w > innerWidth) a.el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
     return true;
   },
-  async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight, doc: docTag }; },
-  show() { hidden = false; drawPins(); return docTag; },
+  // The document and address: a crop is only kept from the page (and route) the spot was picked on.
+  async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight, doc: docTag + ' ' + location.href }; },
+  show() { hidden = false; drawPins(); return docTag + ' ' + location.href; },
   // One poll at a time: a newer one (or stop) releases the older with nothing.
   next() { if (queue.length) return Promise.resolve(queue.splice(0)); if (waiter) waiter([]); return new Promise((r) => { waiter = r; }); },
   release() { if (waiter) { const w = waiter; waiter = null; w([]); } return true; },
@@ -465,7 +473,8 @@ function setupPageNotes({ ipcMain, webContents }) {
         // A crop of the page around a note, without the outline and pins.
         const view = await call(guest, 'hide()');
         // Only a crop of the page the spot was picked on.
-        if (arg?.doc && view.doc !== arg.doc) {
+        const want = arg?.doc ? `${arg.doc} ${arg.url ?? ''}` : null;
+        if (want && view.doc !== want) {
           await call(guest, 'show()').catch(() => undefined);
           return null;
         }
@@ -479,7 +488,7 @@ function setupPageNotes({ ipcMain, webContents }) {
           if (width < 4 || height < 4) return null;
           const img = await guest.capturePage({ x, y, width, height });
           // A new page came in while capturing: these pixels may be the new one's.
-          same = !arg?.doc || (await call(guest, 'show()').catch(() => null)) === arg.doc;
+          same = !want || (await call(guest, 'show()').catch(() => null)) === want;
           if (!same || img.isEmpty()) return null;
           // Small enough to send along: at most 1200 px wide.
           const size = img.getSize();

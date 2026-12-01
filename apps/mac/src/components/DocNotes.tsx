@@ -215,6 +215,8 @@ export function DocNotes({
   };
 
   const remove = useCallback((id: string) => {
+    // A note on its way stays until the send is done.
+    if (sending.current) return;
     setNotes((list) => list.filter((n) => n.id !== id).map((n, i) => ({ ...n, n: i + 1 })));
     setSelected((s) => (s === id ? null : s));
   }, []);
@@ -231,7 +233,9 @@ export function DocNotes({
           setNotes((list) => list.filter((n) => !flight.ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
           setSelected(null);
           onDone?.();
-        } else setError(takeError(key));
+          // The message that went along goes too, unless a new one was typed meanwhile.
+          setMessage((m) => (m === flight.message ? '' : m));
+        } else setError(takeError(key) ?? 'Could not send. Try again.');
         sending.current = false;
         setBusy(false);
       });
@@ -239,17 +243,22 @@ export function DocNotes({
     [key],
   );
 
-  // Opened again while its notes were being sent: the same send, not a second one.
+  // Opened again while its notes were being sent: the same send, not a second one. A send that
+  // failed while the doc was closed says so now.
   useEffect(() => {
     const flight = flightOf(key);
     if (flight) follow(flight);
+    else {
+      const failed = takeError(key);
+      if (failed) setError(failed);
+    }
   }, [key, follow]);
 
   const send = (list: DocNote[] = notes) => {
     if (!list.length || sending.current) return;
     const extra = message;
     const ids = new Set(list.map((n) => n.id));
-    const flight = startFlight(key, ids, async () => {
+    const flight = startFlight(key, ids, extra, async () => {
       await sendMessage(threadId, docNotesMessage(docTitle, list, extra), sessionId, undefined, undefined, {
         toAgent: true,
         // Feedback on passages, not the answer to a question the lead may have open.
@@ -261,7 +270,6 @@ export function DocNotes({
       else kept.delete(key);
     });
     follow(flight, () => {
-      setMessage('');
       close();
       onAsked();
     });
