@@ -103,7 +103,8 @@ function hook(origin) {
   if (hookedHost === host) return;
   hookedHost = host;
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`https://${host}/*`, `wss://${host}/*`] }, (details, callback) => {
-    if (token) details.requestHeaders['cf-access-token'] = token;
+    // The pattern matches any port: send the login only to the exact host it is for.
+    if (token && tokenHost === host && new URL(details.url).host === host) details.requestHeaders['cf-access-token'] = token;
     callback({ requestHeaders: details.requestHeaders });
   });
 }
@@ -135,12 +136,15 @@ async function ensureAccess(conductorUrl, home) {
   if (Date.now() < declinedUntil) return false;
   try {
     if (signingIn?.host !== host) {
-      const entry = { host, promise: signIn(origin) };
+      if (signingIn) signingIn.superseded = true;
+      const entry = { host, promise: signIn(origin), superseded: false };
       signingIn = entry;
       entry.promise.finally(() => signingIn === entry && (signingIn = null)).catch(() => {});
     }
-    const jwt = await signingIn.promise;
-    if (tokenHost !== host) return false; // switched to another server meanwhile
+    const entry = signingIn;
+    const jwt = await entry.promise;
+    // Another server, a newer sign-in or a sign-out came in meanwhile: this login is stale.
+    if (tokenHost !== host || entry.superseded) return false;
     token = jwt;
     lastSignIn = { jwt, at: Date.now() };
     writeStored(host, jwt);
@@ -159,7 +163,7 @@ async function ensureAccess(conductorUrl, home) {
  * requests that failed together do not each start a new one.
  */
 function forgetAccess(conductorUrl, home) {
-  if (!isRemote(conductorUrl) || signingIn) return;
+  if (!isRemote(conductorUrl) || signingIn?.host === new URL(conductorUrl).host) return;
   if (token && token === lastSignIn.jwt && Date.now() - lastSignIn.at < 60_000) return;
   crewHome = home;
   const host = new URL(conductorUrl).host;
@@ -195,6 +199,10 @@ async function signOut(conductorUrl, home) {
   const origin = new URL(conductorUrl).origin;
   const host = new URL(origin).host;
   token = null;
+  if (signingIn) {
+    signingIn.superseded = true;
+    signingIn = null;
+  }
   try {
     if (existsSync(storeFile())) {
       const all = JSON.parse(readFileSync(storeFile(), 'utf8'));

@@ -307,8 +307,9 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   if (next?.mode === 'server') {
     const url = serverUrl(next.url);
     if (!url) return 'Enter the server address, for example crew.example.com.';
-    // A token set by hand comes back only for the server it was set for.
-    const token = url === settings.lastServer ? settings.lastServerToken : undefined;
+    // A token set by hand stays (or comes back) only for the server it was set for.
+    const token =
+      serverUrl(settings.conductorUrl) === url ? settings.token : serverUrl(settings.lastServer) === url ? settings.lastServerToken : undefined;
     settings.conductorUrl = url;
     settings.lastServer = url;
     if (token) settings.token = token;
@@ -329,9 +330,15 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   }
   // Reconnect from scratch against the new conductor, in a new window: the
   // preload's local-conductor abilities (Start conductor) are fixed per window.
+  // Sign-in relays were for the old conductor.
+  for (const relay of relays.values()) relay.close();
   const old = BrowserWindow.fromWebContents(event.sender);
   const bounds = old?.getBounds();
-  const win = createWindow();
+  let route;
+  try {
+    route = new URL(old?.webContents.getURL() ?? '').hash;
+  } catch {}
+  const win = createWindow(route);
   if (bounds) win.setBounds(bounds);
   old?.destroy();
   return null;
@@ -405,7 +412,8 @@ function hardenBrowserSession() {
   ses.setPermissionCheckHandler(() => false);
 }
 
-function createWindow() {
+/** `openHash`: the route to open (a replaced window keeps its own). */
+function createWindow(openHash) {
   const win = new BrowserWindow({
     icon: ICON,
     width: 1440,
@@ -510,7 +518,7 @@ function createWindow() {
     guest.on('will-redirect', onlyWeb);
   });
 
-  const hash = process.env.CREW_OPEN || '';
+  const hash = openHash ?? process.env.CREW_OPEN ?? '';
   if (process.env.CREW_RENDERER_URL) win.loadURL(process.env.CREW_RENDERER_URL + hash);
   else win.loadFile(APP_FILE, { hash: hash.replace(/^#/, '') });
 
@@ -731,7 +739,8 @@ ipcMain.handle('crew:sign-out', async (event) => {
   if (!info) return;
   await signOut(info.url, CREW_HOME);
   // Give the browser a moment to end the Access session before the new sign-in opens.
-  setTimeout(() => BrowserWindow.fromWebContents(event.sender)?.webContents.reload(), 2000);
+  const sender = event.sender;
+  setTimeout(() => !sender.isDestroyed() && sender.reload(), 2000);
 });
 
 ipcMain.handle('crew:start-conductor', async (event) => {

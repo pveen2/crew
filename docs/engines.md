@@ -60,8 +60,9 @@ See what an agent becomes on an engine: `pnpm crew translate <agent> <engine>`.
   stream-json --replay-user-messages --verbose` with `--session-id`/`--resume`,
   `--permission-mode dontAsk`, a limited `--tools` set, `--strict-mcp-config`.
 - **Codex**: `codex app-server` (JSON-RPC on stdio: `thread/start` or
-  `thread/resume`, then `turn/start`) with `sandbox_mode` read-only or
-  workspace-write and `approval_policy=never`. The app server is marked
+  `thread/resume`, then `turn/start`) with `approval_policy=never` and a
+  permission profile (read-only or workspace-write, plus Crew's deny list);
+  a Codex too old for profiles runs with `sandbox_mode` and no deny list. The app server is marked
   experimental in the CLI, so a Codex update can break this adapter.
 - **Grok**: `grok --prompt-file <f> --output-format streaming-json` with
   `-s`/`-r`, `--permission-mode dontAsk` and a limited `--tools` set.

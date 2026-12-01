@@ -52,7 +52,8 @@ allowed; Grok sees the question and nothing else.
 `attachments/` into Studio: images, short videos, PDFs and self-contained HTML,
 up to 8 MB, each with a public link. Uploading needs no approval, so the link
 is public as soon as the agent uploads. Studio generations wait for approval
-every time (`alwaysAsk`).
+every time (`alwaysAsk`), even after approving all in the thread, until the
+owner chooses **Always allow in this thread** on a generation's own card.
 
 ## Meta ads (`@crew/kit/meta`)
 

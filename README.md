@@ -35,8 +35,9 @@ a live system, like your Shopify store or your Meta ads, wait for your approval
    and drag Crew to Applications.
 2. Open Crew. Until releases are signed by Apple, macOS asks once: System
    Settings → Privacy & Security → **Open Anyway**.
-3. In the sidebar, install and sign in to the engines your agents use (Claude
-   Code at least). Each opens Terminal with the right command.
+3. In **Settings → Connections**, install and sign in to the engines your
+   agents use (Claude Code at least). Each opens Terminal with the right
+   command.
 4. Click the team name at the top of the sidebar to pick a team:
    - **From GitHub**: a repo, the team folder in it and a branch, for example
      `your-org/your-repo`, `crew`, `main`. Crew keeps its own copy in
