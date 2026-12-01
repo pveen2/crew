@@ -6,9 +6,9 @@ Antigravity** CLIs, signed in with your own subscriptions. No API keys, no
 per-token bill on top of the plans you already pay for.
 
 You work with them in a Mac app (or on your iPhone, or from the terminal).
-Every question is its own thread. Agents read, research and draft; anything
-that changes a live system, like your Shopify store or your Meta ads, waits for
-your approval first.
+Every question is its own thread. Agents read, research and draft; changes to
+a live system, like your Shopify store or your Meta ads, wait for your approval
+(until you choose to always allow a tool in that thread).
 
 > **Status: early.** Everything runs on your own machine, or on one server
 > your team shares.
@@ -47,8 +47,8 @@ your approval first.
 
 The app brings its own conductor and Node, and starts and stops it with the
 app. It updates itself from GitHub Releases (checked at start and every four
-hours; click **Update Crew** in the sidebar). Keep it in a folder it can write
-to, such as Applications.
+hours; install one from **Settings → Updates**). Keep it in a folder it can
+write to, such as Applications.
 
 ### From source
 
@@ -72,8 +72,8 @@ pnpm dev                          # conductor + Mac app (or: pnpm conductor / pn
 `~/Applications`. It starts the conductor (unless one is running) and the app
 with live reload, installing dependencies first when the lockfile has changed.
 Quitting the app stops the conductor it started. Logs are in `~/.crew/logs/`.
-On a clean `main` with newer commits on GitHub, **Update Crew** pulls and
-restarts. Run `pnpm install-app` again after moving the repo.
+On a clean `main` with newer commits on GitHub, **Settings → Updates** pulls
+and restarts. Run `pnpm install-app` again after moving the repo.
 
 ## Build your team
 
@@ -117,8 +117,9 @@ The rules:
 - **`model` is `<engine>/<model>[@reasoning]`.** The one difference from eve,
   because Crew runs on the official CLIs. See [engines](docs/engines.md).
 - **One level of delegation.** The lead gets one tool per specialist
-  (`web_researcher(message)`). A specialist starts fresh with only the brief
-  and does not delegate further.
+  (`web_researcher(message)`). A specialist sees only the brief, not the
+  lead's conversation, and does not delegate further. Asked again in the same
+  thread, it continues its own session there.
 - **Subagents inherit nothing.** Shared pieces are factories from `@crew/kit`
   used in a one-line file, so an allow-list cannot drift. Only `lib/rules.md`
   and `lib/brand/` go to every agent (brand documents as a read-only
@@ -144,13 +145,14 @@ sign-in and limits: [docs/connections.md](docs/connections.md).
   sign-ins: never your personal settings, skills, MCP servers or history.
 - No shell, only the tools an agent needs, and a shared deny list for
   secrets and system folders.
-- Agents with store or customer data get no web access, so that data cannot
-  be sent out.
+- Agents with a connection (store, ads, customer data) get no web search or
+  fetch unless their `agent.ts` sets `webAccess: true`, so that data stays in.
 - Code agents work in an OS-sandboxed clone without network or credentials,
   and open pull requests. They never merge.
 - The local API listens on 127.0.0.1 only and needs a token.
 
-Known gap: Codex's sandbox does not block reads. The full picture:
+Known gap: Codex's sandbox may not block reads outside its folder. The full
+picture:
 [docs/security.md](docs/security.md).
 
 ## Terminal
@@ -207,8 +209,9 @@ threads show under **Needs you** with Resume.
   `cd node_modules/.pnpm/electron@*/node_modules/electron && mkdir -p dist && unzip -q ~/Library/Caches/electron/*/electron-v*-darwin-arm64.zip -d dist && printf 'Electron.app/Contents/MacOS/Electron' > path.txt`
 - **The app opens as plain Node**: some terminals set `ELECTRON_RUN_AS_NODE=1`.
   `pnpm app` clears it.
-- **Shopify stopped working**: its authentication expired. Sign in again from
-  the sidebar.
+- **Shopify stopped working**: its authentication expired. Sign in again in
+  **Settings → Connections**, or on a server with `shopify store auth` (see
+  [docs/connections.md](docs/connections.md)).
 - **Dev only**: `CREW_SHARED_ENGINE_HOME=1` reuses your personal Claude Code,
   Codex and Grok sign-in instead of Crew's own folders. Agents may then see your
   personal skills and settings. Don't use it for real work.

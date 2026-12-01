@@ -12,9 +12,10 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
 **Needs you** in the app's sidebar, or `pnpm crew approve|deny <id>`.
 
 - `approvalTitle(input)` sets the card's title (what changes, what it costs).
-- `alwaysAsk: true` makes every call wait again, even after "approve all in
-  this thread"; only "always allow this tool", chosen on that tool's own card,
-  lets it through (Studio generations, Meta ad changes, Shopify changes).
+- `alwaysAsk: true` makes every call wait again, even after approving all in
+  the thread; only **Always allow in this thread**, chosen on that tool's own
+  card, lets the rest of that thread's calls of that tool through (Studio
+  generations, Meta ad changes, Shopify changes).
 - A tool runs in the agent's bridge process and gets nothing from the
   conductor's environment except the variables it names in `env` (for example
   `['STUDIO_MCP_TOKEN']`), on every engine.
@@ -39,13 +40,15 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
   engine folders, `conductor.json` (the app token), `crew.db`, `~/.ssh`,
   `~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`, `~/.agents`, `~/.config` and
   `~/Library`.
-- Codex's sandbox blocks writes and network, but **not reads**: a Codex agent
-  could still `cat` a file elsewhere on disk. Containers per session are out of
-  scope.
+- Codex's sandbox blocks writes and network. Where the installed Codex
+  supports permission profiles, Crew also gives it the deny list; with the
+  older sandbox it does **not block reads**, and a Codex agent could `cat` a
+  file elsewhere on disk. Containers per session are out of scope.
 - Agents inherit only basic environment variables (PATH, HOME, locale, proxy
   settings); nothing from `.env.local`. Codex shells get only the core set.
-- Roles with a store connection (the store manager) get no web search or web
-  fetch, so store and customer data cannot be sent out.
+- Agents with a connection get no web search or web fetch by default, so store
+  and customer data cannot be sent out. An agent's `webAccess: true` turns them
+  back on: never set it on an agent with store or customer data.
 
 ## Code agents
 
@@ -90,4 +93,5 @@ For a shared conductor on a server behind Cloudflare Access, see
 - Grok has no way to pass an MCP server's env by name, so the per-session
   bridge token sits in that session's own `.grok/config.toml`. It works for
   that session only.
-- Codex agents can read files outside their session folder (see above).
+- Codex agents on the older sandbox can read files outside their session
+  folder (see above).

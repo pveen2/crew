@@ -31,6 +31,7 @@ const PRELOAD = join(__dirname, 'preload.cjs');
  *   env           extra environment for the built-in conductor, e.g. { "SHOPIFY_STORE": "…" }
  *   conductorUrl  + token: use a conductor elsewhere (a server) instead
  *   lastServer    the server last chosen on the Team screen, kept when switching back to this Mac
+ *                 (+ lastServerToken: its token, if it had one)
  *   defaultModel  the lead's model for new threads, e.g. "codex/gpt-6.2-sol@high" (Settings);
  *                 sent with each new thread, so it also works with a conductor elsewhere
  */
@@ -306,20 +307,33 @@ ipcMain.handle('crew:where-set', async (event, next) => {
   if (next?.mode === 'server') {
     const url = serverUrl(next.url);
     if (!url) return 'Enter the server address, for example crew.example.com.';
+    // A token set by hand comes back only for the server it was set for.
+    const token = url === settings.lastServer ? settings.lastServerToken : undefined;
     settings.conductorUrl = url;
     settings.lastServer = url;
-    delete settings.token;
+    if (token) settings.token = token;
+    else delete settings.token;
+    delete settings.lastServerToken;
     writeSettings(settings);
     await stopConductor();
   } else {
-    if (settings.conductorUrl) settings.lastServer = settings.conductorUrl;
+    if (settings.conductorUrl) {
+      settings.lastServer = settings.conductorUrl;
+      if (settings.token) settings.lastServerToken = settings.token;
+      else delete settings.lastServerToken;
+    }
     delete settings.conductorUrl;
     delete settings.token;
     writeSettings(settings);
     await startConductor().catch((err) => console.error('[crew] conductor:', err.message));
   }
-  // Reconnect from scratch against the new conductor.
-  BrowserWindow.fromWebContents(event.sender)?.webContents.reload();
+  // Reconnect from scratch against the new conductor, in a new window: the
+  // preload's local-conductor abilities (Start conductor) are fixed per window.
+  const old = BrowserWindow.fromWebContents(event.sender);
+  const bounds = old?.getBounds();
+  const win = createWindow();
+  if (bounds) win.setBounds(bounds);
+  old?.destroy();
   return null;
 });
 
@@ -510,6 +524,7 @@ function createWindow() {
       }, Number(process.env.CREW_SNAPSHOT_DELAY || 2500));
     });
   }
+  return win;
 }
 
 // Updates. The renderer asks `crew:update-check` for an UpdateInfo or null and

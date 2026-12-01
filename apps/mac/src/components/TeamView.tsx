@@ -171,12 +171,18 @@ function WhereCard() {
     setBusy(true);
     setError(null);
     // On success the window reloads and connects (the server asks you to sign in first).
-    const err = await host.whereSet!({ mode, url });
-    setBusy(false);
-    if (err) setError(err);
+    try {
+      const err = await host.whereSet!({ mode, url });
+      if (err) setError(err);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const pick = (mode: WhereInfo['mode']) => {
+    if (where.fixed) return;
     setError(null);
     if (mode === 'server') setAskServer(where.mode !== 'server');
     else {
@@ -223,6 +229,13 @@ function WhereCard() {
                 ? `On the team's server (${bare(where.url ?? '')}): the same agents and threads for everyone. You sign in with Google in your browser.`
                 : 'Here, on your own engine sign-ins. Choose the team below.'}
         </Text>
+        {where.mode === 'server' && !askServer && !where.fixed && !busy && (
+          <InlineStack>
+            <Button size="slim" onClick={() => setAskServer(true)}>
+              Change server
+            </Button>
+          </InlineStack>
+        )}
         {where.fixed && <Banner tone="info">Set outside the app (a checkout or CREW_CONDUCTOR_URL), so it can't be changed here.</Banner>}
         {error && <Banner tone="critical">{error}</Banner>}
       </BlockStack>

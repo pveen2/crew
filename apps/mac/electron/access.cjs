@@ -17,7 +17,8 @@ const SIGN_IN_TIMEOUT = 5 * 60_000;
 let crewHome = null;
 let token = null;
 let hookedHost = null;
-let signingIn = null;
+let tokenHost = null; // the host `token` belongs to: never sent to another server
+let signingIn = null; // { host, promise } of the browser sign-in under way
 let declinedUntil = 0;
 let lastSignIn = { jwt: null, at: 0 };
 
@@ -118,6 +119,12 @@ async function ensureAccess(conductorUrl, home) {
   crewHome = home;
   const origin = new URL(conductorUrl).origin;
   const host = new URL(origin).host;
+  if (tokenHost !== host) {
+    // Another server than before (switched on the Team screen): its login stays with it.
+    token = null;
+    tokenHost = host;
+    declinedUntil = 0;
+  }
   hook(origin);
   if (fresh(token)) return true;
   const stored = readStored(host);
@@ -127,14 +134,20 @@ async function ensureAccess(conductorUrl, home) {
   }
   if (Date.now() < declinedUntil) return false;
   try {
-    signingIn ??= signIn(origin).finally(() => (signingIn = null));
-    token = await signingIn;
-    lastSignIn = { jwt: token, at: Date.now() };
-    writeStored(host, token);
+    if (signingIn?.host !== host) {
+      const entry = { host, promise: signIn(origin) };
+      signingIn = entry;
+      entry.promise.finally(() => signingIn === entry && (signingIn = null)).catch(() => {});
+    }
+    const jwt = await signingIn.promise;
+    if (tokenHost !== host) return false; // switched to another server meanwhile
+    token = jwt;
+    lastSignIn = { jwt, at: Date.now() };
+    writeStored(host, jwt);
     return true;
   } catch (err) {
     console.error('[access] sign-in failed:', err.message);
-    declinedUntil = Date.now() + 30_000;
+    if (tokenHost === host) declinedUntil = Date.now() + 30_000;
     return false;
   }
 }

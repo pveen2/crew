@@ -7,7 +7,7 @@ subscription. This page covers how each engine is signed in, run and fed.
 | --- | --- | --- | --- |
 | Claude Code | `claude` | `claude-code/opus@high` | Claude Pro / Max / Team |
 | Codex | `codex` | `codex/gpt-6.2-sol@medium` | ChatGPT plan |
-| Grok Build | `grok` | `grok/grok-4.6` (default) or `grok/grok-4.5` | SuperGrok or X, or `XAI_API_KEY` |
+| Grok Build | `grok` | `grok/grok-4.6` (default) or `grok/grok-4.5` | SuperGrok or X (`XAI_API_KEY` is used only by the `x_search` helper) |
 | Antigravity | `agy` | `antigravity/gemini-4-neon-high` (`agy models` lists them) | Google AI Pro/Ultra or Gemini Enterprise |
 
 `model` in an agent's `agent.ts` is `<engine>/<model>[@reasoning]`.

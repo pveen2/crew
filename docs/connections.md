@@ -12,9 +12,10 @@ import { shopifyConnection } from '@crew/kit/shopify';
 export default shopifyConnection({ store });
 ```
 
-- Uses the Shopify CLI's stored authentication. Sign in with **Shopify → Sign
-  in** in the app's sidebar; it asks for the full scope list (`authScopes` in
-  `packages/kit/src/shopify/cli.ts`). Run it again when it expires.
+- Uses the Shopify CLI's stored authentication. Sign in from the app's
+  **Settings → Connections**, or on a server with `shopify store auth --store
+  <store> --scopes <scopes>`; the scope list is `authScopes` in
+  `packages/kit/src/shopify/cli.ts`. Run it again when it expires.
 - The team's store is `shopify.store` in `crew.config.ts`; `SHOPIFY_STORE` in
   the conductor environment overrides it (authenticate for that store with the
   same scopes). `pnpm crew doctor` checks the team's store.
@@ -26,8 +27,8 @@ export default shopifyConnection({ store });
   stored authentication has write access to the whole store (products, orders,
   customers, markets, shipping, discounts, themes, content and more;
   `writeScopes` in `packages/kit/src/shopify/cli.ts`), so that approval is the
-  only gate on changes. External connection tools on Codex run only when marked
-  read-only.
+  only gate on changes (until the owner chooses **Always allow in this
+  thread** on its card).
 
 ## Browser (`@crew/kit/browser`)
 
@@ -49,8 +50,9 @@ allowed; Grok sees the question and nothing else.
 
 `studioUploadTool` puts a file from an agent's `drafts/` or the owner's
 `attachments/` into Studio: images, short videos, PDFs and self-contained HTML,
-up to 8 MB, each with a public link. Studio generations wait for approval every
-time (`alwaysAsk`).
+up to 8 MB, each with a public link. Uploading needs no approval, so the link
+is public as soon as the agent uploads. Studio generations wait for approval
+every time (`alwaysAsk`).
 
 ## Meta ads (`@crew/kit/meta`)
 
@@ -60,7 +62,8 @@ time (`alwaysAsk`).
 - It is lazy: the agent looks tools up with `<name>_find` (which also shows the
   change tools' schemas, marked as changes) and reads with `<name>_call`.
 - Every change goes through `meta_ads_change`, which waits for approval every
-  time (never allowed for a whole thread), and only for the tools in
+  time, even after approving all in the thread (only **Always allow in this
+  thread** on its own card lets the rest through), and only for the tools in
   `META_WRITE_TOOLS`; new campaigns, ad sets and ads start paused. The card's
   title is the agent's summary, marked "Spends money" when the change activates
   something, boosts a post, or sets a budget, spend cap or bid

@@ -269,7 +269,7 @@ CREW_ACCESS_AUD=<Access app AUD tag>
 SSH in as `admin`, switch with `sudo -iu crew`, then from `~/crew-app`: `pnpm crew login claude` (and `codex`,
 `grok` as needed). These print a URL/code: give it to the owner to open, using
 the accounts they chose (see "Ask the owner" #8). Then `shopify store auth
---store … --scopes …` (scopes in README). Finish with `pnpm crew doctor`;
+--store … --scopes …` (scopes: `authScopes` in `packages/kit/src/shopify/cli.ts`). Finish with `pnpm crew doctor`;
 everything it checks must pass.
 
 ### B5. Run the conductor (systemd)

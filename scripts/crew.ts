@@ -219,7 +219,7 @@ async function main() {
       } else if (shopify.status === 0) {
         console.log(`${green('✓')} Shopify: signed in to ${shopifyStore}`);
       } else if (/no stored app authentication|stored app authentication.*(?:expired|no longer valid)/i.test(shopify.stderr ?? '')) {
-        console.log(`${yellow('!')} Shopify: not signed in to ${shopifyStore}. Sign in with Shopify → Sign in in the app's sidebar (see docs/connections.md).`);
+        console.log(`${yellow('!')} Shopify: not signed in to ${shopifyStore}. Sign in again in the app (Settings → Connections) or with shopify store auth (see docs/connections.md).`);
       } else {
         const reason = shopifyErrorCode === 'ETIMEDOUT' ? 'check timed out after 20 seconds' : 'store query failed';
         console.log(`${yellow('!')} Shopify: could not verify sign-in to ${shopifyStore} (${reason})`);

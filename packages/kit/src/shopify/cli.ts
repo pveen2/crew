@@ -143,7 +143,7 @@ export async function graphql(
     if (!opts.allowMutations && missing) {
       throw new Error(
         `Shopify refused the query: the stored authentication lacks ${missing}. Ask the owner to sign in to Shopify again ` +
-          `(Shopify → Sign in in Crew's sidebar, or: shopify store auth --store ${store} --scopes ${scopes}).\n${detail.slice(0, 1500)}`,
+          `(Settings → Connections in Crew, or: shopify store auth --store ${store} --scopes ${scopes}).\n${detail.slice(0, 1500)}`,
       );
     }
     if (opts.allowMutations && /access denied|scope/i.test(detail)) {
