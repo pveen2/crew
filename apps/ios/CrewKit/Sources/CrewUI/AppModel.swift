@@ -36,7 +36,6 @@ public final class AppModel {
   /// The first snapshot from the server is in.
   var loaded = false
   var teamName = "Crew"
-  var suggestions: [String] = []
   var roles: [RoleSummary] = []
   var threads: [String: CrewThread] = [:]
   var done: [String: CrewThread] = [:]
@@ -157,7 +156,7 @@ public final class AppModel {
   private func reset() {
     generation += 1
     loaded = false
-    teamName = "Crew"; suggestions = []; roles = []; activity = []; sharing = false
+    teamName = "Crew"; roles = []; activity = []; sharing = false
     threads = [:]; done = [:]; inbox = [:]; details = [:]; loadErrors = [:]
     me = nil; people = []; online = []; presence = [:]
     dms = [:]; dmMessages = [:]; dmEarly = [:]; dmLoadErrors = [:]
@@ -247,7 +246,6 @@ public final class AppModel {
     let s = try await client.get("/api/state", as: StateResponse.self)
     guard gen == generation else { return }
     teamName = s.team.name
-    suggestions = s.team.suggestions
     threads = Dictionary(s.threads.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
     done = Dictionary(s.done.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
     inbox = Dictionary(s.inbox.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })

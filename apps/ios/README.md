@@ -125,7 +125,7 @@ Tools alone lack SwiftUI's macro plugin.
 - **Inbox:** swipe right to approve, left to deny. Long-press for "Always allow this
   tool" and "Approve all in this thread".
 - **Threads:** swipe to close, a filter for Mine or All, and new threads with an agent
-  picker, suggestions and photos.
+  picker and photos.
 - **Streamed answers:** while an agent writes, its answer comes in word by word and
   the newest words fade in (the conductor's `draft` socket messages). The finished
   message carries on from where the stream was, without a jump.

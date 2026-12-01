@@ -1,6 +1,6 @@
 // New thread and Threads: no v5 design, composed from the system in the same style.
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BlockStack,
   Composer,
@@ -23,8 +23,6 @@ import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
-  // Example questions come from the team (suggestions in crew.config.ts).
-  const suggestions = useApp((s) => s.suggestions);
   const online = useApp((s) => s.connection === 'online');
   const [text, setText] = useState('');
   const images = useAttachments();
@@ -46,7 +44,6 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const toggle = (name: string) => setBenched((b) => (b.includes(name) ? b.filter((n) => n !== name) : [...b, name]));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const ref = useRef<HTMLTextAreaElement>(null);
 
   const submit = async () => {
     if ((!text.trim() && !images.files.length) || busy || blocked) return;
@@ -93,7 +90,6 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
           <BlockStack gap="200" {...images.dropProps}>
             <AttachmentTray files={images.files} onRemove={images.remove} />
             <Composer
-              ref={ref}
               enterSends={!isPhoneTouch()}
               size="tall"
               label="New thread"
@@ -129,28 +125,6 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               </Text>
             ) : null}
           </BlockStack>
-          {suggestions.length > 0 && (
-            <div className="suggestions" role="group" aria-label="Suggestions">
-              {suggestions.slice(0, 3).map((s, i) => (
-                <button
-                  key={s}
-                  type="button"
-                  className="suggestion cr-focusable"
-                  style={{ animationDelay: `${60 + i * 40}ms` }}
-                  title={s}
-                  onClick={() => {
-                    setText(s);
-                    ref.current?.focus();
-                  }}
-                >
-                  <span className="suggestion__text">{s}</span>
-                  <span className="suggestion__arrow" aria-hidden>
-                    <Icon name="chevronRight" size={14} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
         </BlockStack>
       </div>
     </Panel>
