@@ -1311,6 +1311,163 @@ body,
   display: none;
 }
 
+/* Comment on a page in the browser tab (PageNotes.tsx): the note popover, the tray, the hint. */
+.web-frame {
+  position: relative;
+}
+.page-notes-toggle {
+  flex: none;
+}
+/* Pressed (UI SDK Toggle): filled, like the primary button. */
+.page-notes-toggle[data-pressed] {
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+  box-shadow: none;
+}
+.page-notes-toggle[data-pressed]:hover {
+  background: var(--cr-color-bg-fill-brand-hover);
+}
+.page-notes-toggle__count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+  font-size: 10.5px;
+  font-weight: var(--cr-font-weight-semibold);
+  line-height: 16px;
+  text-align: center;
+}
+.page-notes-hint {
+  position: absolute;
+  left: 50%;
+  bottom: var(--cr-space-400);
+  transform: translateX(-50%);
+  display: flex;
+  gap: var(--cr-space-400);
+  padding: var(--cr-space-150) var(--cr-space-400);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-card-elevated);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.page-notes-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+}
+.page-notes-hint span:first-child {
+  color: var(--cr-color-text);
+}
+.notes-tray {
+  position: absolute;
+  left: 50%;
+  bottom: var(--cr-space-400);
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - 2 * var(--cr-space-400)));
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--cr-radius-600);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-card-elevated);
+  overflow: hidden;
+}
+.notes-tray__list {
+  margin: 0;
+  padding: var(--cr-space-100);
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.notes-tray__list:focus-visible {
+  outline: none;
+}
+/* A UI SDK listbox item: arrow keys move, the picked one shows on the page. */
+.notes-tray__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  padding: var(--cr-space-100) var(--cr-space-150);
+  border-radius: var(--cr-radius-300);
+  cursor: pointer;
+  user-select: none;
+}
+.notes-tray__row[data-highlighted] {
+  background: var(--cr-color-bg-fill-hover);
+}
+.notes-tray__row[data-selected] {
+  background: var(--cr-color-bg-fill-selected);
+}
+.notes-tray__list:focus-visible .notes-tray__row[data-highlighted] {
+  box-shadow: inset 0 0 0 2px var(--cr-color-border-focus);
+}
+.notes-tray__thumb {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--cr-radius-200);
+  background: var(--cr-color-bg-fill-hover);
+  box-shadow: var(--cr-shadow-border-subtle);
+}
+.notes-tray__thumb img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.notes-tray__thumb .notes-tray__num {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: 16px;
+  height: 16px;
+  font-size: 9.5px;
+  box-shadow: 0 0 0 1.5px var(--cr-color-bg-surface);
+}
+.notes-tray__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.notes-tray__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-150) var(--cr-space-150) var(--cr-space-150) var(--cr-space-350);
+  border-top: 1px solid var(--cr-color-border-subtle);
+}
+.notes-tray__message {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-325);
+}
+.notes-tray__message::placeholder {
+  color: var(--cr-color-text-tertiary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .notes-tray,
+  .page-notes-hint {
+    transition: opacity 140ms ease-out, translate 140ms ease-out;
+  }
+  @starting-style {
+    .notes-tray,
+    .page-notes-hint {
+      opacity: 0;
+      translate: 0 4px;
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ settings */
 
 .settings-row {
@@ -2473,50 +2630,136 @@ body,
   }
 }
 
-/* Select text in a doc: a small bar under it to ask about it, or keep or cut it. */
+/* Select text in a doc and note it (DocNotes.tsx): the passages stay marked and numbered, the
+   notes collect in the tray at the bottom. */
 .select-ask-area {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
 }
-::highlight(crew-quote) {
+.select-ask-area .doc-scroll {
+  position: relative;
+}
+::highlight(crew-quote),
+::highlight(crew-notes) {
   background-color: var(--cr-color-bg-info);
 }
-.select-ask {
-  /* Placed by the UI SDK popover, against the selected text. */
+/* A note's number at the end of its passage, like a pin on a page. */
+.note-pin {
+  position: absolute;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px 10px 10px 2px;
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: var(--cr-font-weight-semibold);
+  line-height: 20px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--cr-color-bg-surface);
+  cursor: pointer;
+  user-select: none;
+}
+.note-pin.is-selected {
+  background: #005bd3;
+  color: #fff;
+}
+/* A doc's note has no crop: only its number. */
+.notes-tray__thumb--text {
+  width: 20px;
+  height: 20px;
+  background: none;
+  box-shadow: none;
+}
+.notes-tray__thumb--text .notes-tray__num {
+  position: static;
+  width: 18px;
+  height: 18px;
+  box-shadow: none;
+}
+/* The note bar (NoteBar.tsx): saying something about a spot, in a Markdown doc (selected text)
+   or a web page (a pin). One card, placed by a UI SDK popover. */
+.note-bar {
   z-index: 30;
   width: min(360px, calc(100vw - 24px));
   padding: var(--cr-space-150);
-  display: flex;
-  flex-direction: column;
-  gap: var(--cr-space-150);
   border-radius: var(--cr-radius-500);
   background: var(--cr-color-bg-surface);
   box-shadow: var(--cr-shadow-card-elevated);
 }
-.select-ask__field {
+.note-bar__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+}
+.note-bar__where {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: var(--cr-space-100);
+  padding: var(--cr-space-050) var(--cr-space-050) 0;
+}
+.note-bar__num,
+.notes-tray__num {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px 9px 9px 2px;
+  background: #005bd3;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: var(--cr-font-weight-semibold);
+  flex: none;
+}
+.note-bar__tag {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px var(--cr-space-150);
+  border-radius: var(--cr-radius-200);
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-300);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.note-bar__field {
+  display: flex;
+  align-items: flex-end;
   gap: var(--cr-space-150);
   padding-left: var(--cr-space-200);
 }
-.select-ask__field input {
+.note-bar__field textarea {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 28px;
+  max-height: 160px;
+  padding: 5px 0;
   border: 0;
   outline: 0;
+  resize: none;
   background: transparent;
   color: var(--cr-color-text);
   font: inherit;
   font-size: var(--cr-font-size-350);
+  line-height: 18px;
 }
-.select-ask__quick {
+.note-bar__field textarea::placeholder {
+  color: var(--cr-color-text-tertiary);
+}
+.note-bar__foot {
   display: flex;
+  align-items: center;
   gap: var(--cr-space-100);
   padding-top: var(--cr-space-150);
   border-top: 1px solid var(--cr-color-border-subtle);
 }
-.select-ask__chip {
+.note-bar__chip {
   padding: var(--cr-space-075) var(--cr-space-250);
   border: 0;
   border-radius: var(--cr-radius-250);
@@ -2526,15 +2769,45 @@ body,
   font-size: var(--cr-font-size-313);
   cursor: pointer;
 }
-.select-ask__chip:hover {
+.note-bar__chip:hover {
   background: var(--cr-color-bg-fill);
 }
+.note-bar__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  padding-right: var(--cr-space-100);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-300);
+  white-space: nowrap;
+}
+/* A key, as UI SDK writes it for this platform. */
+.note-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--cr-radius-150);
+  background: var(--cr-color-bg-fill);
+  color: var(--cr-color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+}
+.cr-button .note-kbd {
+  margin-left: var(--cr-space-100);
+}
+.cr-button--primary .note-kbd {
+  background: rgb(255 255 255 / 0.16);
+  color: inherit;
+}
 @media (prefers-reduced-motion: no-preference) {
-  .select-ask {
+  .note-bar {
     transition: opacity 120ms ease-out, transform 120ms ease-out;
   }
   @starting-style {
-    .select-ask {
+    .note-bar {
       opacity: 0;
       transform: translateY(2px);
     }

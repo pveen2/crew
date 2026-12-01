@@ -1499,7 +1499,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // An open dialog, menu, list or the ask-about-this bar handles its own Escape.
       if (
         document.querySelector(
-          '[role="dialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .select-ask',
+          '[role="dialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .note-bar, .web-frame.is-commenting',
         )
       )
         return;

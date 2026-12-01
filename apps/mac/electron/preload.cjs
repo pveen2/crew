@@ -28,6 +28,14 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:notification-click', listener);
     return () => ipcRenderer.removeListener('crew:notification-click', listener);
   },
+  /** Comments on a page in a browser tab (page-notes.cjs): `id` is the tab's webContents id. */
+  pageNotes: (id, cmd, arg) => ipcRenderer.invoke('crew:page-notes', id, cmd, arg),
+  /** What the page reports while commenting (picks, keys); returns an unsubscribe. */
+  onPageNotes: (cb) => {
+    const listener = (_e, id, events) => cb(id, events);
+    ipcRenderer.on('crew:page-notes-event', listener);
+    return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
+  },
   /** Web links clicked anywhere in the app; returns an unsubscribe. */
   onOpenUrl: (cb) => {
     const listener = (_e, url) => cb(url);
