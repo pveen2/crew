@@ -43,6 +43,7 @@ import {
   sendMessage,
   setPreviewWidth,
   stopSession,
+  openShareDialog,
   togglePreview,
   useApp,
   type ThreadData,
@@ -55,9 +56,7 @@ import {
   Elapsed,
   Markdown,
   AgentMarkdown,
-  MoreMenu,
   money,
-  type MenuItem,
   PersonFace,
   markMentions,
   RoleFace,
@@ -1355,18 +1354,16 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
   );
 }
 
-/** The thread's quiet actions (share) behind ···; Mark done is a button of its own. A link icon shows while it is shared. */
-function ThreadMenu({ threadId, canShare }: { threadId: string; canShare: boolean }) {
+/** Share, as an icon button of its own next to Mark done. It shows pressed while the thread has a link; either way it opens the share dialog. */
+function ShareButton({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
-  const [shareOpen, setShareOpen] = useState(false);
-  const items: MenuItem[] = [];
-  if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => setShareOpen(true) });
+  const shareOpen = useApp((s) => s.shareDialog === threadId);
+  if (!canShare || !sharing) return null;
   return (
     <>
-      {canShare && sharing && shared ? <IconButton icon="link" label="Shared with a link" iconSize={14} onClick={() => setShareOpen(true)} /> : null}
-      {items.length ? <MoreMenu label="Thread actions" items={items} /> : null}
-      {shareOpen && <ShareDialog threadId={threadId} onClose={() => setShareOpen(false)} />}
+      <IconButton icon="link" tone="outline" size="md" label={shared ? 'Shared with a link' : 'Share this thread'} pressed={shared} onClick={() => openShareDialog(threadId)} />
+      {shareOpen && <ShareDialog threadId={threadId} onClose={() => openShareDialog(null)} />}
     </>
   );
 }
@@ -1688,17 +1685,13 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             <RoleFace key={r} role={r} size="md" />
           ))}
         </span>
-        {/* In plain words, so it is clear what it does: the thread goes to Done (with Undo). */}
+        {/* An outlined icon button, like Share: the thread goes to Done (with Undo). */}
         {/* Not on a thread that is already done (opened from Done or search), or being marked done. */}
         {thread.archived || closing ? null : (
-          <Tip content="Mark this thread done" shortcut="mod+shift+d">
-            <Button size="slim" icon="check" onClick={() => closeWithUndo(threadId)}>
-              Mark done
-            </Button>
-          </Tip>
+          <IconButton icon="check" tone="outline" size="md" label="Mark done" shortcut="mod+shift+d" onClick={() => closeWithUndo(threadId)} />
         )}
-        <ThreadMenu threadId={threadId} canShare={session.depth === 0} />
-        {cardless ? <IconButton icon="document" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
+        <ShareButton threadId={threadId} canShare={session.depth === 0} />
+        {cardless ? <IconButton icon="document" tone="outline" size="md" label="Open the pages you opened here" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>
 
       {conversation}

@@ -4,7 +4,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/reac
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
-import { dmName, loadDocs, navigate, openDoc, personName, searchMessages, useApp } from '../store';
+import { dmName, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
 import { RoleFace, age, closeWithUndo, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
@@ -103,6 +103,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [page, setPage] = useState<'search' | 'keys'>('search');
   const view = useApp((s) => s.view);
   const threads = useApp((s) => s.threads);
+  const sharing = useApp((s) => s.sharing);
+  const shares = useApp((s) => s.shares);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
   const roles = useApp((s) => s.roles);
@@ -203,6 +205,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             keys: '⌘⇧D',
             run: () => closeWithUndo(here.id),
           },
+          // Same as the Share button in the thread's header: only top-level threads, when the server can share.
+          ...(sharing && (view.name !== 'thread' || !view.sessionId)
+            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['link', 'public', 'copy link'], icon: icon('link'), run: () => openShareDialog(here.id) }]
+            : []),
         ]
       : [];
     const goEntries: Entry[] = [
@@ -236,7 +242,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'People', entries: peopleEntries },
       { label: 'Go to', entries: goEntries },
     ].filter((g) => g.entries.length);
-  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view]);
+  }, [query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);
