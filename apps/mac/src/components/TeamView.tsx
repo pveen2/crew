@@ -4,9 +4,6 @@ import { Banner, BlockStack, Button, Card, CardRowButton, InlineStack, Panel, Se
 import { navigate, useApp, type TeamInfo, type TeamSource, type WhereInfo } from '../store';
 import { RoleFace, engineName } from './common';
 
-/** The team's server. One for now, so choosing Server connects to it straight away. */
-const SERVER = 'crew.paul.studio';
-
 type Kind = TeamSource['kind'];
 
 /** Where the team comes from: the example team, a GitHub repo Crew keeps up to date, or a folder. */
@@ -146,53 +143,108 @@ export function TeamView() {
 }
 
 /**
- * Where Crew runs: this Mac's own conductor, or the team's server. Choosing one
- * switches at once; for the server the sign-in then opens in the browser.
+ * Where Crew runs: this Mac's own conductor, or the team's server at an address
+ * the owner enters (remembered for next time). Connecting switches at once; for
+ * the server the sign-in then opens in the browser.
  */
 function WhereCard() {
   const host = window.crewHost;
   const [where, setWhere] = useState<WhereInfo | null>(null);
+  // Showing the address field: Server is picked but not connected yet.
+  const [askServer, setAskServer] = useState(false);
+  const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => void host?.whereInfo?.().then(setWhere), []);
+  useEffect(
+    () =>
+      void host?.whereInfo?.().then((w) => {
+        setWhere(w);
+        setAddress(bare(w.lastServer ?? ''));
+      }),
+    [],
+  );
   if (!host?.whereInfo || !where) return null;
 
-  const choose = async (mode: WhereInfo['mode']) => {
-    if (mode === where.mode || busy) return;
+  const connect = async (mode: WhereInfo['mode'], url?: string) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     // On success the window reloads and connects (the server asks you to sign in first).
-    const err = await host.whereSet!({ mode, url: SERVER });
-    setBusy(false);
-    if (err) setError(err);
+    try {
+      const err = await host.whereSet!({ mode, url });
+      if (err) setError(err);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const pick = (mode: WhereInfo['mode']) => {
+    if (where.fixed) return;
+    setError(null);
+    if (mode === 'server') setAskServer(where.mode !== 'server');
+    else {
+      setAskServer(false);
+      if (where.mode !== 'local') void connect('local');
+    }
+  };
+
+  const shown: WhereInfo['mode'] = askServer ? 'server' : where.mode;
 
   return (
     <Card>
       <BlockStack gap="300" className="team-form">
         <SegmentedControl<WhereInfo['mode']>
           label="Where Crew runs"
-          value={where.mode}
-          onValueChange={(m) => void choose(m)}
+          value={shown}
+          onValueChange={pick}
           items={[
             { value: 'local', label: 'This Mac' },
             { value: 'server', label: 'Server' },
           ]}
         />
+        {askServer && !where.fixed && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void connect('server', address);
+            }}
+          >
+            <InlineStack gap="300" blockAlign="end">
+              <TextField showLabel label="Server address" placeholder="crew.example.com" value={address} onChange={setAddress} className="grow" />
+              <Button type="submit" variant="primary" disabled={busy || !address.trim()}>
+                Connect
+              </Button>
+            </InlineStack>
+          </form>
+        )}
         <Text variant="caption" tone="secondary">
           {busy
             ? 'Switching…'
-            : where.mode === 'server'
-              ? `On the team's server (${(where.url ?? SERVER).replace(/^https:\/\//, '')}): the same agents and threads for everyone. You sign in with Google in your browser.`
-              : 'Here, on your own engine sign-ins. Choose the team below.'}
+            : askServer
+              ? "Your team's Crew server. You sign in with Google in your browser."
+              : where.mode === 'server'
+                ? `On the team's server (${bare(where.url ?? '')}): the same agents and threads for everyone. You sign in with Google in your browser.`
+                : 'Here, on your own engine sign-ins. Choose the team below.'}
         </Text>
+        {where.mode === 'server' && !askServer && !where.fixed && !busy && (
+          <InlineStack>
+            <Button size="slim" onClick={() => setAskServer(true)}>
+              Change server
+            </Button>
+          </InlineStack>
+        )}
         {where.fixed && <Banner tone="info">Set outside the app (a checkout or CREW_CONDUCTOR_URL), so it can't be changed here.</Banner>}
         {error && <Banner tone="critical">{error}</Banner>}
       </BlockStack>
     </Card>
   );
 }
+
+/** "crew.example.com" from "https://crew.example.com". */
+const bare = (url: string) => url.replace(/^https:\/\//, '');
 
 function describe(info: TeamInfo | null): string {
   if (!info) return '…';

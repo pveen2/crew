@@ -11,7 +11,7 @@ export { SEARCH_CONSOLE_TOOLS };
 // No tool waits for the owner.
 //
 // `site` is the property exactly as Search Console names it:
-// 'sc-domain:wakey.care' (a domain property) or 'https://wakey.care/' (a URL
+// 'sc-domain:example.com' (a domain property) or 'https://example.com/' (a URL
 // prefix). The agent can only query that property.
 //
 // Signed in as a Google Cloud service account: its JSON key (as it is, or

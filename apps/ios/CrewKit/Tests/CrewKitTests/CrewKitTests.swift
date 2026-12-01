@@ -16,7 +16,7 @@ private let session = try! decode(#"{"id":"s1","threadId":"th","role":"gm","engi
 @Suite struct Decoding {
   @Test func stateResponse() throws {
     let s = try decode(#"""
-    {"team":{"name":"Wakey","suggestions":["Check the store"]},
+    {"team":{"name":"Acme","suggestions":["Check the store"]},
      "threads":[{"id":"a","title":"Prices","status":"needs_you","rootSessionId":"s1","createdAt":1,"updatedAt":2,"archived":false,
        "roles":["gm"],"statusText":"Needs you","benched":[],"usage":{"costUsd":null,"inputTokens":5,"outputTokens":6},"createdBy":null}],
      "done":[],"inbox":[{"id":"i","threadId":"a","sessionId":"s1","kind":"brand_new_kind","role":"gm","title":"T","body":"B","status":"open","createdAt":3}],

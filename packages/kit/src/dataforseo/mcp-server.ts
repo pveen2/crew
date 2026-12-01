@@ -266,7 +266,7 @@ server.registerTool(
       'The Google searches a domain (or one page URL) ranks for, from DataForSEO Labs, highest search volume first: position, ranking page, monthly volume, keyword difficulty (0-100) and estimated traffic. ' +
       'Labs covers only some languages per country: Netherlands = "nl", United Kingdom = "en". About $0.01 per call plus $0.0001 per keyword.',
     inputSchema: {
-      target: z.string().min(1).describe('A domain without https:// ("wakey.care") or a full page URL'),
+      target: z.string().min(1).describe('A domain without https:// ("example.com") or a full page URL'),
       ...place,
       limit: z.number().int().min(1).max(200).optional().describe('How many keywords to return. Default 50.'),
     },
@@ -310,7 +310,7 @@ server.registerTool(
       'Domains that compete with a domain in Google, from DataForSEO Labs: how many searches they share, their average position, organic keyword count and estimated monthly traffic. ' +
       'Labs covers only some languages per country: Netherlands = "nl", United Kingdom = "en". About $0.01 per call.',
     inputSchema: {
-      target: z.string().min(1).describe('A domain without https:// ("wakey.care")'),
+      target: z.string().min(1).describe('A domain without https:// ("example.com")'),
       ...place,
       limit: z.number().int().min(1).max(50).optional().describe('How many competitors. Default 20.'),
     },
@@ -397,7 +397,7 @@ server.registerTool(
 // a limited set of country and language pairs. LLM Responses asks a model live:
 // $0.0006 plus what the model's provider charges (tokens and web search).
 
-/** "wakey.care" from "https://www.wakey.care/x". */
+/** "example.com" from "https://www.example.com/x". */
 const bareDomain = (d: string) => d.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
 
 /** Answer text without images, Google redirect noise and text-fragment anchors. */
@@ -427,8 +427,8 @@ function excerpt(text: string | null, terms: string[], max: number): string | nu
 }
 
 const geoTarget = {
-  domain: z.string().optional().describe('A domain without https:// ("wakey.care"): finds answers that cite or mention it.'),
-  keyword: z.string().max(250).optional().describe('A brand or phrase ("wakey", "morning routine"): finds answers whose question or answer contains it.'),
+  domain: z.string().optional().describe('A domain without https:// ("example.com"): finds answers that cite or mention it.'),
+  keyword: z.string().max(250).optional().describe('A brand or phrase ("acme", "morning routine"): finds answers whose question or answer contains it.'),
   scope: z
     .enum(['any', 'sources', 'answer', 'question', 'brands'])
     .optional()
@@ -628,7 +628,7 @@ server.registerTool(
         .regex(/^[A-Za-z]{2}$/)
         .optional()
         .describe('ISO country code the web search runs from ("NL", "BE", "DE", "GB", "US"). Default: from the connection\'s location. Not used by Gemini.'),
-      look_for: z.array(z.string().min(1)).max(10).optional().describe('Brands or domains to check in the answer, e.g. ["wakey", "wakey.care", "loop earplugs"]'),
+      look_for: z.array(z.string().min(1)).max(10).optional().describe('Brands or domains to check in the answer, e.g. ["acme", "example.com", "rival brand"]'),
     },
     annotations: READ,
   },

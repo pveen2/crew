@@ -1,4 +1,4 @@
-// A small client for Wakey-style Studio MCP endpoints (Streamable HTTP, bearer
+// A small client for Studio MCP endpoints (Streamable HTTP, bearer
 // token, stateless). Used by the read-only connection (mcp-server.ts) and by the
 // approval-gated generate tool (tool.ts).
 

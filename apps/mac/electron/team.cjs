@@ -108,7 +108,7 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
     if (!next || next.kind === 'example') team = undefined;
     else if (next.kind === 'github') {
       const repo = parseRepo(next.repo);
-      if (!repo) throw new Error('Enter the repository as owner/name, for example askphill/wakey.');
+      if (!repo) throw new Error('Enter the repository as owner/name, for example your-org/your-repo.');
       team = { kind: 'github', repo, path: String(next.path || 'crew').replace(/^\/+|\/+$/g, ''), branch: String(next.branch || 'main').trim() };
       const dir = await ensureClone(team);
       await git(dir, ['fetch', '--quiet', 'origin', `+refs/heads/${team.branch}:refs/remotes/origin/${team.branch}`]);

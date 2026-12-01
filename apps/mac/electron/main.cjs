@@ -15,7 +15,7 @@ const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
-const { ensureAccess, accessToken, forgetAccess, loginEmail, signOut } = require('./access.cjs');
+const { ensureAccess, accessToken, forgetAccess, loginEmail, resetAccess, signOut } = require('./access.cjs');
 const { createServer } = require('node:http');
 
 const CREW_HOME = process.env.CREW_HOME || join(homedir(), '.crew');
@@ -30,6 +30,8 @@ const PRELOAD = join(__dirname, 'preload.cjs');
  *   teamDir       the team folder the built-in conductor runs (default: the example team)
  *   env           extra environment for the built-in conductor, e.g. { "SHOPIFY_STORE": "…" }
  *   conductorUrl  + token: use a conductor elsewhere (a server) instead
+ *   lastServer    the server last chosen on the Team screen, kept when switching back to this Mac
+ *                 (+ lastServerToken: its token, if it had one)
  *   defaultModel  the lead's model for new threads, e.g. "codex/gpt-6.2-sol@high" (Settings);
  *                 sent with each new thread, so it also works with a conductor elsewhere
  */
@@ -237,6 +239,8 @@ ipcMain.handle('crew:login-relay', async (event, port, loginId) => {
     const text = `http://127.0.0.1:${port}${req.url}`;
     let ok = false;
     try {
+      // Crew switched conductors since this relay was made: send nothing to the old one.
+      if (conductorInfo()?.url !== info.url) throw new Error('switched');
       const token = accessToken();
       const r = await fetch(`${info.url}/api/logins/${encodeURIComponent(loginId)}/input`, {
         method: 'POST',
@@ -291,28 +295,58 @@ ipcMain.handle('crew:default-model-set', (event, ref) => {
 ipcMain.handle('crew:where-info', () => {
   if (process.env.CREW_CONDUCTOR_URL) return { mode: 'server', url: process.env.CREW_CONDUCTOR_URL, fixed: true };
   const s = readSettings();
-  return s.conductorUrl ? { mode: 'server', url: s.conductorUrl, fixed: !app.isPackaged } : { mode: 'local', url: null, fixed: !app.isPackaged };
+  // lastServer: the server chosen before, so switching back to it needs no typing.
+  const lastServer = s.conductorUrl ?? s.lastServer ?? null;
+  return s.conductorUrl
+    ? { mode: 'server', url: s.conductorUrl, lastServer, fixed: !app.isPackaged }
+    : { mode: 'local', url: null, lastServer, fixed: !app.isPackaged };
 });
 ipcMain.handle('crew:where-set', async (event, next) => {
   const frame = event.senderFrame;
   if (!frame || frame.parent || !isAppUrl(frame.url)) return 'Not allowed.';
   if (!app.isPackaged || process.env.CREW_CONDUCTOR_URL) return 'From a checkout, set this with CREW_CONDUCTOR_URL.';
   const settings = readSettings();
+  const url = next?.mode === 'server' ? serverUrl(next.url) : null;
+  if (next?.mode === 'server' && !url) return 'Enter the server address, for example crew.example.com.';
+  // From here on, sign-ins and relays for the old conductor are over, before anything waits.
+  resetAccess();
+  for (const relay of relays.values()) {
+    relay.close();
+    relay.closeAllConnections();
+  }
   if (next?.mode === 'server') {
-    const url = serverUrl(next.url);
-    if (!url) return 'Enter the server address, for example crew.example.com.';
+    // A token set by hand stays (or comes back) only for the server it was set for.
+    const token =
+      serverUrl(settings.conductorUrl) === url ? settings.token : serverUrl(settings.lastServer) === url ? settings.lastServerToken : undefined;
     settings.conductorUrl = url;
-    delete settings.token;
+    settings.lastServer = url;
+    if (token) settings.token = token;
+    else delete settings.token;
+    delete settings.lastServerToken;
     writeSettings(settings);
     await stopConductor();
   } else {
+    if (settings.conductorUrl) {
+      settings.lastServer = settings.conductorUrl;
+      if (settings.token) settings.lastServerToken = settings.token;
+      else delete settings.lastServerToken;
+    }
     delete settings.conductorUrl;
     delete settings.token;
     writeSettings(settings);
     await startConductor().catch((err) => console.error('[crew] conductor:', err.message));
   }
-  // Reconnect from scratch against the new conductor.
-  BrowserWindow.fromWebContents(event.sender)?.webContents.reload();
+  // Reconnect from scratch against the new conductor, in a new window: the
+  // preload's local-conductor abilities (Start conductor) are fixed per window.
+  const old = BrowserWindow.fromWebContents(event.sender);
+  const bounds = old?.getBounds();
+  let route;
+  try {
+    route = new URL(old?.webContents.getURL() ?? '').hash;
+  } catch {}
+  const win = createWindow(route);
+  if (bounds) win.setBounds(bounds);
+  old?.destroy();
   return null;
 });
 
@@ -384,7 +418,8 @@ function hardenBrowserSession() {
   ses.setPermissionCheckHandler(() => false);
 }
 
-function createWindow() {
+/** `openHash`: the route to open (a replaced window keeps its own). */
+function createWindow(openHash) {
   const win = new BrowserWindow({
     icon: ICON,
     width: 1440,
@@ -489,7 +524,7 @@ function createWindow() {
     guest.on('will-redirect', onlyWeb);
   });
 
-  const hash = process.env.CREW_OPEN || '';
+  const hash = openHash ?? process.env.CREW_OPEN ?? '';
   if (process.env.CREW_RENDERER_URL) win.loadURL(process.env.CREW_RENDERER_URL + hash);
   else win.loadFile(APP_FILE, { hash: hash.replace(/^#/, '') });
 
@@ -503,6 +538,7 @@ function createWindow() {
       }, Number(process.env.CREW_SNAPSHOT_DELAY || 2500));
     });
   }
+  return win;
 }
 
 // Updates. The renderer asks `crew:update-check` for an UpdateInfo or null and
@@ -709,7 +745,8 @@ ipcMain.handle('crew:sign-out', async (event) => {
   if (!info) return;
   await signOut(info.url, CREW_HOME);
   // Give the browser a moment to end the Access session before the new sign-in opens.
-  setTimeout(() => BrowserWindow.fromWebContents(event.sender)?.webContents.reload(), 2000);
+  const sender = event.sender;
+  setTimeout(() => !sender.isDestroyed() && sender.reload(), 2000);
 });
 
 ipcMain.handle('crew:start-conductor', async (event) => {

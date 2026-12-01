@@ -59,7 +59,14 @@ export type TeamSource =
   | { kind: 'folder'; dir: string };
 
 /** Where Crew runs: this Mac's own conductor, or a server (behind Cloudflare Access). */
-export type WhereInfo = { mode: 'local' | 'server'; url: string | null; /** Set outside the app (a checkout, or CREW_CONDUCTOR_URL). */ fixed: boolean };
+export type WhereInfo = {
+  mode: 'local' | 'server';
+  url: string | null;
+  /** The server chosen before (or now), to fill in the address. */
+  lastServer?: string | null;
+  /** Set outside the app (a checkout, or CREW_CONDUCTOR_URL). */
+  fixed: boolean;
+};
 
 export type TeamInfo = TeamSource & {
   /** False when this app does not run its own conductor (running from a checkout, or a server). */
