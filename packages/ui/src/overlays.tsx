@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { cloneElement, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from '@ui-sdk/react/tooltip';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
@@ -92,8 +92,8 @@ export function ActionMenu({
 }
 
 /**
- * A card that opens while the pointer rests on `trigger` (or focus stays on it, or it is pressed),
- * and stays while the pointer is inside it: a peek at what the trigger stands for, like the
+ * A card that opens while the pointer rests on `trigger` (or focus stays on it), or when it is
+ * clicked, tapped or pressed with Enter or Space; it stays while the pointer is inside it: a peek at what the trigger stands for, like the
  * threads behind the folded sidebar's icon (UI SDK Hover Card). Controlled, so a choice made in
  * the card can close it.
  */
@@ -118,9 +118,20 @@ export function HoverPeek({
   align?: 'start' | 'center' | 'end';
   className?: string;
 }) {
+  // UI SDK's hover card treats its trigger as a link to follow; this one is a button, so pressing
+  // it (keyboard, touch, or a click after Escape) opens the card too, and says so.
+  const props = trigger.props as { onClick?: (e: MouseEvent<HTMLElement>) => void };
+  const button = cloneElement(trigger as ReactElement<Record<string, unknown>>, {
+    'aria-haspopup': 'dialog',
+    'aria-expanded': open,
+    onClick: (e: MouseEvent<HTMLElement>) => {
+      props.onClick?.(e);
+      if (!e.defaultPrevented) onOpenChange(true);
+    },
+  });
   return (
     <HoverCard open={open} onOpenChange={(next) => onOpenChange(next)} delay={150} closeDelay={200}>
-      <HoverCardTrigger render={trigger} />
+      <HoverCardTrigger render={button} />
       <HoverCardContent side={side} align={align} sideOffset={8} collisionPadding={8} className={cx('cr-pop cr-peek', className)} aria-label={label}>
         {children}
       </HoverCardContent>

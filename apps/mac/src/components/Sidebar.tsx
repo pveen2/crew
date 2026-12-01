@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine } from '../store';
@@ -69,6 +69,23 @@ function SectionHeader({
   );
 }
 
+/** A phone-sized window (see isPhone): the sidebar is a drawer there, always the full one. */
+const NARROW = '(max-width: 760px)';
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof matchMedia !== 'function') return () => {};
+      const q = matchMedia(NARROW);
+      q.addEventListener('change', onChange);
+      return () => q.removeEventListener('change', onChange);
+    },
+    () => typeof matchMedia === 'function' && matchMedia(NARROW).matches,
+  );
+}
+
+/** Which card of the folded rail is open: one at a time. */
+type Peek = 'threads' | 'people' | null;
+
 /** Threads in the folded rail's peek; the rest are a click away in the full sidebar. */
 const PEEK_ROWS = 8;
 
@@ -96,7 +113,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const connection = useApp((s) => s.connection);
   const starting = useApp((s) => s.conductorStarting);
   const canStart = connection === 'offline' && Boolean(window.crewHost?.startConductor);
-  const collapsed = useApp((s) => s.sidebarCollapsed);
+  const narrow = useNarrow();
+  // In the narrow drawer the full sidebar shows whatever was chosen on a wide window.
+  const collapsed = useApp((s) => s.sidebarCollapsed) && !narrow;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const now = useNow(1000);
@@ -135,7 +154,24 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     togglePreview(false);
   };
   const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
-  const [peek, setPeek] = useState(false);
+  const [openPeek, setOpenPeek] = useState<Peek>(null);
+  // A card only while the rail shows: unfolding the sidebar (⌘B) closes it.
+  const peekOf = (which: Exclude<Peek, null>) => ({
+    open: collapsed && openPeek === which,
+    onOpenChange: (next: boolean) => setOpenPeek((cur) => (next ? which : cur === which ? null : cur)),
+  });
+  useEffect(() => {
+    if (!collapsed) setOpenPeek(null);
+  }, [collapsed]);
+  const threadsPeek = peekOf('threads');
+  const setPeek = threadsPeek.onOpenChange;
+  const peek = threadsPeek.open;
+  /** "N more": the full sidebar, with that group unfolded. */
+  const showAll = (section: SectionId) => {
+    setOpenPeek(null);
+    if (folded[section]) toggleFolded(section);
+    toggleSidebar(false);
+  };
   // A row in the full sidebar (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
   const waitingRow = ({ threadId, items }: (typeof waiting)[number], surface: 'light' | 'dark') => {
     const first = items[0]!;
@@ -229,7 +265,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {rest.length > PEEK_ROWS || doneCount > 0 ? (
             <div className="sidebar-peek__footer">
               {rest.length > PEEK_ROWS ? (
-                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => { setPeek(false); toggleSidebar(false); }}>
+                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => showAll('threads')}>
                   {rest.length - PEEK_ROWS} more
                 </button>
               ) : null}
@@ -241,7 +277,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </div>
           ) : null}
         </HoverPeek>
-        {me ? <RailPeople unread={unreadDms} /> : null}
+        {me ? <RailPeople unread={unreadDms} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         <span className="cr-spacer" />
         <span className="sidebar-rail-item">
           <IconButton tone="dark" size="md" icon="settings" label={settingsTitle} pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
@@ -485,11 +521,20 @@ function DmRow({ dm, surface, now, onOpen }: { dm: Dm; surface: 'light' | 'dark'
 const PEEK_DMS = 8;
 
 /** The chats icon of the folded rail: hover shows your conversations, like the threads icon does. */
-function RailPeople({ unread }: { unread: number }) {
+function RailPeople({
+  unread,
+  open: peek,
+  onOpenChange: setPeek,
+  onMore,
+}: {
+  unread: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onMore: () => void;
+}) {
   const view = useApp((s) => s.view);
   const list = useDmList();
   const now = useNow(30_000);
-  const [peek, setPeek] = useState(false);
   const close = () => setPeek(false);
   return (
     <HoverPeek
@@ -535,10 +580,7 @@ function RailPeople({ unread }: { unread: number }) {
           <button
             type="button"
             className="sidebar-peek__more cr-focusable"
-            onClick={() => {
-              close();
-              toggleSidebar(false);
-            }}
+            onClick={onMore}
           >
             {list.length - PEEK_DMS} more
           </button>
