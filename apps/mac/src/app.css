@@ -2404,7 +2404,7 @@ body,
   background-color: var(--cr-color-bg-info);
 }
 .select-ask {
-  position: fixed;
+  /* Placed by the UI SDK popover, against the selected text. */
   z-index: 30;
   width: min(360px, calc(100vw - 24px));
   padding: var(--cr-space-150);
@@ -2917,4 +2917,40 @@ body,
 }
 .cr-chip-select .provider-logo {
   margin-right: var(--cr-space-050);
+}
+
+/* The chat slides out from the left of a doc page, and back. */
+@media (prefers-reduced-motion: no-preference) {
+  .pane-chat-beside {
+    animation: chat-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .pane-chat-beside.is-leaving {
+    animation: chat-slide-out 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane-chat-beside.is-leaving {
+    display: none;
+  }
+}
+.pane-chat-beside.is-leaving {
+  pointer-events: none;
+}
+@keyframes chat-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+@keyframes chat-slide-out {
+  to {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+.pane-chat-beside__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

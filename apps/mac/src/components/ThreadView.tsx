@@ -1422,10 +1422,19 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const streamKeys = useApp((s) => s.streamKeys);
   const draft = useVisibleDraft(session, data?.events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
-  // A doc opens as a page in place of the chat. The chat can come back beside it (⌘J).
+  // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
   const reading = previewOpen && docs.length > 0;
   const [chatBeside, setChatBeside] = useState(false);
   const chatShown = !reading || chatBeside;
+
+  // The chat slides out from the left; on hide it stays mounted while it slides back.
+  const [chatMounted, setChatMounted] = useState(false);
+  if (chatBeside && !chatMounted) setChatMounted(true);
+  useEffect(() => {
+    if (chatBeside || !chatMounted) return;
+    const t = setTimeout(() => setChatMounted(false), 180);
+    return () => clearTimeout(t);
+  }, [chatBeside, chatMounted]);
 
   useEffect(() => {
     if (!reading) setChatBeside(false);
@@ -1575,6 +1584,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   if (reading) {
     return (
       <>
+        {chatBeside || chatMounted ? (
+          <>
+            <ChatBeside title={thread.title} leaving={!chatBeside} onClose={() => setChatBeside(false)}>
+              {conversation}
+            </ChatBeside>
+            <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+          </>
+        ) : null}
         <DocPage
           threadId={threadId}
           threadTitle={thread.title}
@@ -1585,12 +1602,6 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           askSessionId={session.depth > 0 ? session.id : undefined}
           onAsked={() => setChatBeside(true)}
         />
-        {chatBeside ? (
-          <>
-            <PaneResizer target="after" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
-            <ChatBeside onClose={() => setChatBeside(false)}>{conversation}</ChatBeside>
-          </>
-        ) : null}
       </>
     );
   }
