@@ -1727,7 +1727,10 @@ export function closeThread(
     }
     return { threads, done, closing: { ...s.closing, [threadId]: true } };
   });
-  if (state.view.name === 'thread' && state.view.threadId === threadId) navigate({ name: 'new' });
+  // Marked done from inside it: off to New thread. Undo brings you back, if you are still there.
+  const leftView = state.view.name === 'thread' && state.view.threadId === threadId ? state.view : null;
+  if (leftView) navigate({ name: 'new' });
+  const landed = leftView ? state.view : null;
 
   const mine: PendingClose = { timer: 0, onSent: opts.onSent };
   /** This close is still the one waiting: takes it out of the queue. False when it is not. */
@@ -1757,6 +1760,7 @@ export function closeThread(
     if (!take()) return;
     const now = state.done[threadId] ?? thread;
     if (now) set((s) => ({ threads: { ...s.threads, [threadId]: { ...now, archived: false } }, done: omit(s.done, threadId) }));
+    if (leftView && state.view === landed) navigate(leftView);
   };
   mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
   pendingCloses.set(threadId, mine);
