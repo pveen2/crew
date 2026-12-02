@@ -388,6 +388,8 @@ export async function prepareHtml(html: string, threadId: string | undefined, sh
   style.textContent = DOCUMENT_CSS;
   parsed.head.prepend(style);
 
+  // Pin trusts this marker (the thread file an element shows): only Crew sets it, never the page.
+  for (const el of parsed.querySelectorAll(`[${FILE_ATTR}]`)) el.removeAttribute(FILE_ATTR);
   // Every place a thread image or video can go: <img src>, <video src/poster>, <source src/srcset>.
   const slots = (
     [

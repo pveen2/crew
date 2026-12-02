@@ -1542,7 +1542,9 @@ export async function unpin(boardId: string, file: string): Promise<void> {
 /** Picks or unpicks a pin on a board (at most 8: what one message can carry). */
 export function togglePinPick(boardId: string, file: string): void {
   set((s) => {
-    const now = s.pinPicks[boardId] ?? [];
+    // Only picks still on the board count (a teammate may have taken one off meanwhile).
+    const on = new Set(pinsOf(s.details[boardId]?.events).map((p) => p.file));
+    const now = (s.pinPicks[boardId] ?? []).filter((f) => on.has(f));
     const next = now.includes(file) ? now.filter((f) => f !== file) : now.length >= 8 ? now : [...now, file];
     return { pinPicks: { ...s.pinPicks, [boardId]: next } };
   });

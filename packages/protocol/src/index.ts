@@ -174,6 +174,8 @@ export interface PinSource {
   docTitle?: string;
   /** The web address of the image, or of the page it was on. */
   url?: string;
+  /** The file in that thread it was copied from. */
+  file?: string;
 }
 
 /** An image or video on a board: a file in the board's attachments, and where it came from. */

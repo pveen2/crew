@@ -4199,3 +4199,6 @@ body,
 .pane-board {
   min-width: 0;
 }
+.pin-card__pick--video {
+  cursor: default;
+}

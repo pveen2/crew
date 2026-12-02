@@ -306,6 +306,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         // The board and the image's thread must both be ones this person can see.
         if (body.board && !runtime.canSee(String(body.board), email)) return send(res, 404, { error: 'No such board' });
         if (body.from && !runtime.canSee(String(body.from.threadId), email)) return send(res, 404, { error: 'Not found' });
+        // A DM's images are for its people only: a board is the whole team's.
+        if (body.from && runtime.isDm(String(body.from.threadId))) return send(res, 400, { error: 'Images from direct messages cannot be pinned.' });
         return send(res, 200, await runtime.pin(body, email));
       }
 

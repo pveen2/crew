@@ -132,6 +132,7 @@ function cleanSource(src: PinSource | undefined): PinSource | undefined {
     ...(text(src.threadTitle) ? { threadTitle: text(src.threadTitle) } : {}),
     ...(text(src.docTitle) ? { docTitle: text(src.docTitle) } : {}),
     ...(url ? { url } : {}),
+    ...(typeof src.file === 'string' && /^[\w][\w.-]{0,120}$/.test(src.file) ? { file: src.file } : {}),
   };
   return Object.keys(out).length ? out : undefined;
 }
@@ -1123,15 +1124,12 @@ export class Runtime {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
-    // Pins picked on a board go along as the message's images: they are already in its folder.
-    const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins) : [];
+    // Pins picked on a board go along as the message's images: they are already in its folder. A pin a
+    // teammate took off meanwhile is left out rather than refusing the message; a message carries images only.
+    const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins, { skipMissing: true }) : [];
+    if (pinned.some((p) => p.mime.startsWith('video/'))) throw new Error('Only images go along with a message; the lead sees the board’s videos there.');
     if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
-    // Picked images go along as images; picked videos are named in the prompt (engines take images only).
-    const pinAtts = pinned.filter((p) => !p.mime.startsWith('video/')).map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
-    const pinVideos = pinned.filter((p) => p.mime.startsWith('video/'));
-    const videoNote = pinVideos.length
-      ? `\n\n[The owner also picked ${pinVideos.length === 1 ? 'a video' : `${pinVideos.length} videos`} from the board: ${pinVideos.map((p) => `attachments/${p.file}`).join(', ')}.]`
-      : '';
+    const pinAtts = pinned.map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
     const session = this.store.session(sessionId ?? thread.rootSessionId);
     if (!session || session.threadId !== threadId) throw new Error('That session is not part of this thread');
 
@@ -1204,7 +1202,6 @@ export class Runtime {
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments) +
-      videoNote +
       (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const prompt = promptOf(text);
@@ -1340,15 +1337,16 @@ export class Runtime {
     return saved;
   }
 
-  /** These pins of a board (each must be on it), in the order asked. */
-  private boardPins(boardId: string, files: string[]): Pin[] {
+  /** These pins of a board, in the order asked. Each must be on it, unless `skipMissing`. */
+  private boardPins(boardId: string, files: string[], opts: { skipMissing?: boolean } = {}): Pin[] {
     const board = this.store.thread(boardId);
     if (!board?.board) throw new Error('No such board.');
     const pins = new Map(this.store.pinsOf(boardId).map((p) => [p.file, p]));
-    return [...new Set(files.map(String))].map((f) => {
+    return [...new Set(files.map(String))].flatMap((f) => {
       const p = pins.get(f);
-      if (!p) throw new Error('One of those pins is no longer on the board.');
-      return p;
+      if (p) return [p];
+      if (opts.skipMissing) return [];
+      throw new Error('One of those pins is no longer on the board.');
     });
   }
 

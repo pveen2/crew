@@ -21,7 +21,7 @@ import {
   unpin,
   useApp,
 } from '../store';
-import { queueDraftFiles } from './attachments';
+import { addToDraft } from './attachments';
 
 /** What gets pinned, without the board: a thread's file, or bytes from the web, and where it was. */
 export type PinWhat = Omit<PinRequest, 'board' | 'newBoard'>;
@@ -220,7 +220,7 @@ async function whatOf(el: HTMLImageElement | HTMLVideoElement, source: { threadI
   const src = (el instanceof HTMLImageElement ? el.currentSrc || el.src : el.currentSrc || el.src || el.querySelector('source')?.src) ?? '';
   // The thread's own file, unless srcset or <picture> shows another image than the src it belongs to.
   const file = el.getAttribute(FILE_ATTR);
-  if (file && source.threadId && (!el.currentSrc || el.currentSrc === el.src)) return { from: { threadId: source.threadId, file }, source };
+  if (file && source.threadId && (!el.currentSrc || el.currentSrc === el.src)) return { from: { threadId: source.threadId, file }, source: { ...source, file } };
   const data = /^data:([\w/+.-]+);base64,(.*)$/s.exec(src);
   if (data) return { upload: { name: el.getAttribute('alt') || 'image', mime: data[1]!, data: data[2]! }, source };
   if (/^https?:/i.test(src)) return { upload: await fetchWebMedia(src), source: { ...source, url: src } };
@@ -395,17 +395,16 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const [starting, setStarting] = useState(false);
 
   /**
-   * A new thread with the picked pins in New thread's message box, through its usual checks
-   * (too large is made smaller, at most 8 files). A thread takes images, so videos stay here.
+   * A new thread with the picked pins in New thread's message box, with the checks a pick there
+   * gets (too large is made smaller, at most 8 files), done before it opens.
    */
   const startThread = async () => {
     const picked = pins.filter((p) => picks.includes(p.file));
-    const images = picked.filter((p) => !p.mime.startsWith('video/'));
-    if (images.length < picked.length) toast({ title: 'Videos stay on the board', description: 'A new thread starts with the images you picked.' });
-    if (!images.length) return;
+    if (!picked.length) return;
     setStarting(true);
     try {
-      queueDraftFiles('new:', await Promise.all(images.map((p) => pinFile(board.id, p))));
+      const left = await addToDraft('new:', await Promise.all(picked.map((p) => pinFile(board.id, p))));
+      if (left) toast({ title: 'Not every pin came along', description: left });
       clearPinPicks(board.id);
       navigate({ name: 'new' });
     } catch (err) {
@@ -463,6 +462,8 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
 }
 
 function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: boolean }) {
+  // A message carries images: a video is for the board (the lead sees it there), not for picking.
+  const video = pin.mime.startsWith('video/');
   const src = pin.source;
   const from = src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : '');
   const openSource = () => {
@@ -471,18 +472,24 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
   };
   return (
     <div className={cx('pin-card', picked && 'is-picked')}>
-      <button
-        type="button"
-        className="pin-card__pick cr-focusable"
-        aria-pressed={picked}
-        aria-label={`${picked ? 'Unselect' : 'Select'} ${pin.name}`}
-        onClick={() => togglePinPick(board.id, pin.file)}
-      >
-        <PinMedia threadId={board.id} pin={pin} />
-        <span className="pin-card__check" aria-hidden>
-          {picked ? <Icon name="check" size={12} /> : null}
+      {video ? (
+        <span className="pin-card__pick pin-card__pick--video" title="Videos stay on the board: the lead sees them there.">
+          <PinMedia threadId={board.id} pin={pin} />
         </span>
-      </button>
+      ) : (
+        <button
+          type="button"
+          className="pin-card__pick cr-focusable"
+          aria-pressed={picked}
+          aria-label={`${picked ? 'Unselect' : 'Select'} ${pin.name}`}
+          onClick={() => togglePinPick(board.id, pin.file)}
+        >
+          <PinMedia threadId={board.id} pin={pin} />
+          <span className="pin-card__check" aria-hidden>
+            {picked ? <Icon name="check" size={12} /> : null}
+          </span>
+        </button>
+      )}
       {from ? (
         <button type="button" className="pin-card__source cr-focusable" title={src?.url ?? from} onClick={openSource}>
           {src?.url && !src.threadId ? <Icon name="link" size={11} /> : <Icon name="document" size={11} />}
@@ -531,13 +538,17 @@ export function PinnableImage({ threadId, file, children }: { threadId: string; 
   const title = useApp((s) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title);
   // Not in a DM: one click would copy a private image onto a board the whole team sees.
   const inDm = useApp((s) => Boolean(s.dms[threadId]) || s.view.name === 'dm');
-  // On a board, its own pins are already there; a new upload in its chat can be pinned.
-  const pinned = useApp((s) => Boolean(s.threads[threadId]?.board) && pinsOf(s.details[threadId]?.events).some((p) => p.file === file));
+  // On a board, its pins (and images pinned from its own chat) are already there; a new upload can be pinned.
+  const pinned = useApp(
+    (s) =>
+      Boolean((s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.board) &&
+      pinsOf(s.details[threadId]?.events).some((p) => p.file === file || (p.source?.threadId === threadId && p.source.file === file)),
+  );
   if (inDm || pinned) return <>{children}</>;
   return (
     <span className="pinnable">
       {children}
-      <PinButton className="pinnable__pin" what={async () => ({ from: { threadId, file }, source: { threadId, threadTitle: title } })} />
+      <PinButton className="pinnable__pin" what={async () => ({ from: { threadId, file }, source: { threadId, threadTitle: title, file } })} />
     </span>
   );
 }

@@ -101,6 +101,35 @@ function listenForDrops() {
   });
 }
 
+/**
+ * `picked` added to `existing` as a message can carry them: images and PDFs only, images shrunk to
+ * fit, at most MAX_FILES and MAX_TOTAL_BYTES. `problems` says what was left out, and why.
+ */
+async function fitFiles(existing: File[], picked: File[]): Promise<{ kept: File[]; problems: string }> {
+  const typedPicks = picked.map(typed);
+  const accepted = typedPicks.filter((f) => ACCEPT.includes(f.type));
+  const problems: string[] = [];
+  if (accepted.length < typedPicks.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
+  const empty = accepted.filter((f) => !f.size);
+  if (empty.length) problems.push('Empty files were skipped.');
+  const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
+  const small = shrunk.filter((f) => f.size <= MAX_BYTES);
+  if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
+  const next = [...existing, ...small];
+  if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
+  const kept: File[] = [];
+  let total = 0;
+  for (const f of next.slice(0, MAX_FILES)) {
+    if (total + f.size > MAX_TOTAL_BYTES) {
+      if (!problems.includes(TOO_MUCH)) problems.push(TOO_MUCH);
+      continue;
+    }
+    total += f.size;
+    kept.push(f);
+  }
+  return { kept, problems: problems.join(' ') };
+}
+
 /** State and handlers for images and PDFs attached to a message that is being written. */
 /** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
 export function useAttachments(initial?: File[]) {
@@ -126,30 +155,11 @@ export function useAttachments(initial?: File[]) {
   };
 
   const addNow = async (picked: File[]) => {
-    const accepted = picked.filter((f) => ACCEPT.includes(f.type));
-    const problems: string[] = [];
-    if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
-    const empty = accepted.filter((f) => !f.size);
-    if (empty.length) problems.push('Empty files were skipped.');
-    const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
-    const small = shrunk.filter((f) => f.size <= MAX_BYTES);
-    if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
     // Checked against the files already picked, so the error is known before it is shown.
-    const next = [...current.current, ...small];
-    if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
-    const kept: File[] = [];
-    let total = 0;
-    for (const f of next.slice(0, MAX_FILES)) {
-      if (total + f.size > MAX_TOTAL_BYTES) {
-        if (!problems.includes(TOO_MUCH)) problems.push(TOO_MUCH);
-        continue;
-      }
-      total += f.size;
-      kept.push(f);
-    }
+    const { kept, problems } = await fitFiles(current.current, picked);
     current.current = kept;
     setFiles(kept);
-    setError(problems.join(' '));
+    setError(problems);
   };
 
   // Drops anywhere in the window come here while this is the newest composer.
@@ -208,8 +218,6 @@ export function useAttachments(initial?: File[]) {
     button,
     onPaste,
     dropProps,
-    /** Add files as if picked: checked, and images shrunk to fit. */
-    add,
     remove: (i: number) => {
       current.current = current.current.filter((_, j) => j !== i);
       setFiles(current.current);
@@ -424,25 +432,21 @@ export function afterSend(now: string, sent: string): string {
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
 
-// Files to add to a composer when it opens (by useDraft's key), through its usual checks.
-const queued = new Map<string, File[]>();
-
-/** Adds files to a composer (`key` as useDraft's; New thread's is 'new:') when it next opens, as if picked there. */
-export function queueDraftFiles(key: string, files: File[]): void {
-  queued.set(key, [...(queued.get(key) ?? []), ...files]);
+/**
+ * Adds files to a composer's kept draft (`key` as useDraft's; New thread's is 'new:') before it
+ * opens, with the checks a pick there gets. Resolves with what was left out, and why ('' for nothing).
+ */
+export async function addToDraft(key: string, files: File[]): Promise<string> {
+  const kept = drafts.get(key);
+  const { kept: next, problems } = await fitFiles(kept?.files ?? [], files);
+  drafts.set(key, { text: kept?.text ?? '', files: next });
+  return problems;
 }
 
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
 export function useDraft(key: string | null) {
   const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
   const images = useAttachments(key ? drafts.get(key)?.files : undefined);
-  // Files queued for this composer (Start thread with pins): added as if picked, so they are checked and shrunk.
-  useEffect(() => {
-    const files = key ? queued.get(key) : undefined;
-    if (!key || !files?.length) return;
-    queued.delete(key);
-    void images.add(files);
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!key) return;
     if (text || images.files.length) drafts.set(key, { text, files: images.files });
