@@ -65,10 +65,16 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // ⌘N: a new thread. ⇧⌘N: a new message, when there are people to message (a team server).
-      if (e.metaKey && e.key.toLowerCase() === 'n') {
+      // Search closes too: on the same page, navigating changes nothing that would close it.
+      if (e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        if (!e.shiftKey) navigate({ name: 'new' });
-        else if (getState().me) navigate({ name: 'message' });
+        if (!e.shiftKey) {
+          setSearching(false);
+          navigate({ name: 'new' });
+        } else if (getState().me) {
+          setSearching(false);
+          navigate({ name: 'message' });
+        }
       }
       if (e.metaKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
