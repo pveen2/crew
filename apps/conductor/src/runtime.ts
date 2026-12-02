@@ -110,12 +110,25 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
 /**
- * The thread files an HTML doc shows: `attachments/<file>` as a src, poster or srcset
- * (the places the app fills in; see prepareHtml in PreviewPanel.tsx).
+ * The thread files an HTML doc shows: `attachments/<file>` as the whole src, poster or srcset of an
+ * <img>, <video> or <source> (the places the app fills in; see prepareHtml in PreviewPanel.tsx).
+ * A share link serves these and no others, so it errs on the side of leaving one out: comments and
+ * raw-text elements are skipped, and so is anything that is not such an attribute (data-src, text).
  */
 export function docAttachments(html: string): Set<string> {
   const files = new Set<string>();
-  for (const m of html.matchAll(/\b(?:src|poster|srcset)\s*=\s*["']?\s*(?:\.\/)?attachments\/([\w][\w.-]*)/gi)) files.add(m[1]!);
+  const shown = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(script|style|template|textarea|noscript|title|xmp|iframe|noembed|plaintext)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+  for (const tag of shown.matchAll(/<(img|video|source)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi)) {
+    const video = tag[1]!.toLowerCase() === 'video';
+    for (const attr of tag[2]!.matchAll(/(?:^|\s)(src|poster|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+      const name = attr[1]!.toLowerCase();
+      if (name === 'poster' ? !video : name === 'srcset' && video) continue;
+      const file = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/.exec((attr[2] ?? attr[3] ?? attr[4] ?? '').trim())?.[1];
+      if (file) files.add(file);
+    }
+  }
   return files;
 }
 
