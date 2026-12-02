@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
-import { Banner, Button, IconButton, Toasts } from '@crew/ui';
+import { Banner, BlockStack, Button, IconButton, Text, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
@@ -26,6 +26,7 @@ export function App() {
   const navOpen = useApp((s) => s.navOpen);
   const phone = useIsPhone();
   const teamName = useApp((s) => s.teamName) || 'Crew';
+  const signedOut = useApp((s) => s.signedOut);
   const [searching, setSearching] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   usePinWhileFolding(workspace, collapsed);
@@ -85,6 +86,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Signed out (web): the shortcuts would act on a Crew that is gone.
+      if (getState().signedOut) return;
       // Escape closes the mobile navigation drawer when open.
       if (e.key === 'Escape' && !e.defaultPrevented && getState().navOpen && isPhone()) {
         e.preventDefault();
@@ -137,6 +140,8 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  if (signedOut) return <SignedOutPage team={teamName} leaving={signedOut === 'leaving'} />;
 
   return (
     <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}`}>
@@ -265,4 +270,20 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
     timer = window.setTimeout(done, ms + 200);
     return done;
   }, [collapsed, ref]);
+}
+
+/** The web app after Sign out. Sign in goes through the login again, which can be another account. */
+function SignedOutPage({ team, leaving }: { team: string; leaving: boolean }) {
+  return (
+    <div className="signed-out cr-root">
+      <BlockStack gap="300" inlineAlign="center" className="signed-out__box">
+        <Text variant="headingLg">{leaving ? 'Signing out…' : 'Signed out'}</Text>
+        <Text tone="secondary">{leaving ? `Signing you out of ${team}.` : `You are signed out of ${team}.`}</Text>
+        {/* Only once the logout went through: before that, the old login would still let you in. */}
+        <Button variant="primary" disabled={leaving} onClick={() => location.replace('/')}>
+          Sign in
+        </Button>
+      </BlockStack>
+    </div>
+  );
 }

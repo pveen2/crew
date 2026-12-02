@@ -236,6 +236,8 @@ export interface AppState {
   shareDialog: string | null;
   /** Team server: who is signed in (null on a Mac: one person, no Mine/All). */
   me: string | null;
+  /** The web app after Sign out: the signed-out page instead of Crew ('leaving' until the logout went through). */
+  signedOut: false | 'leaving' | 'done';
   /** Team server: everyone who has signed in. */
   people: Person[];
   /** Team server: my direct messages, by id. */
@@ -628,6 +630,7 @@ let state: AppState = {
   shares: {},
   shareDialog: null,
   me: null,
+  signedOut: false,
   people: [],
   dms: {},
   dmMessages: {},
@@ -949,8 +952,8 @@ async function accessExpired(): Promise<void> {
   } catch {
     return; // offline: keep retrying quietly
   }
-  // A later try got through meanwhile: nothing to sign in to.
-  if (ws?.readyState === WebSocket.OPEN) return;
+  // A later try got through meanwhile, or signed out: nothing to sign in to.
+  if (ws?.readyState === WebSocket.OPEN || state.signedOut) return;
   const KEY = 'crew.access.reloadedAt';
   try {
     if (Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60_000) return;
@@ -958,6 +961,50 @@ async function accessExpired(): Promise<void> {
   } catch {}
   location.reload();
 }
+
+/**
+ * The web app's Sign out. Cloudflare Access's logout ends the session in every
+ * app and clears its cookie here; fetched rather than opened, so its bare page
+ * is not where you land. Crew stops reconnecting and shows the signed-out page:
+ * going straight back to the login would sign you in again at once while Google
+ * remembers you.
+ */
+export async function signOutOfWeb(): Promise<void> {
+  if (state.signedOut) return;
+  leave();
+  // Crew's other tabs in this browser stop too, and offer Sign in again only once the logout went through.
+  signOutChannel?.postMessage('leaving');
+  let ok = false;
+  try {
+    ok = (await fetch('/cdn-cgi/access/logout', { cache: 'no-store', credentials: 'same-origin' })).ok;
+  } catch {}
+  signOutChannel?.postMessage('done');
+  // Not through: Cloudflare's own logout page does the same, and says so.
+  if (!ok) return void location.assign('/cdn-cgi/access/logout');
+  set({ signedOut: 'done' });
+}
+
+/** Stops connecting and shows the signed-out page. */
+function leave(): void {
+  attempt++;
+  window.clearTimeout(retryTimer);
+  window.clearTimeout(offlineTimer);
+  const old = ws;
+  ws = null;
+  pending = null;
+  old?.close();
+  // A tool sign-in under way stops asking the server.
+  window.clearInterval(loginPoll);
+  set({ signedOut: 'leaving', serverLogin: null, serverLoginError: null });
+}
+
+const signOutChannel = webApp && 'BroadcastChannel' in window ? new BroadcastChannel('crew-sign-out') : null;
+signOutChannel?.addEventListener('message', (e: MessageEvent) => {
+  if (state.signedOut === 'done') return;
+  if (!state.signedOut) leave();
+  // 'done' also when the logout failed there: that tab opens Cloudflare's logout page, which ends it.
+  if (e.data === 'done') set({ signedOut: 'done' });
+});
 
 /** Failed tries since the app was last online: the wait before the next one grows. */
 let attempts = 0;
@@ -1015,6 +1062,7 @@ const SNAPSHOT_DEADLINE_MS = 15_000;
  * flight is buffered and replayed on top of it, so nothing is lost.
  */
 export async function connect(): Promise<void> {
+  if (state.signedOut) return;
   const mine = ++attempt;
   window.clearTimeout(retryTimer);
   // One socket at a time: the one this replaces must not retry or deliver messages.
@@ -1077,7 +1125,7 @@ export async function connect(): Promise<void> {
     await refreshState();
     // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
     // (Also from an attempt that was replaced: its snapshot is in the store already.)
-    if (knownMe && state.me && knownMe !== state.me.toLowerCase()) return void location.reload();
+    if (knownMe && state.me && knownMe !== state.me.toLowerCase() && !state.signedOut) return void location.reload();
     if (!current()) return;
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
@@ -2452,5 +2500,5 @@ export function closeServerLogin(): void {
 
 // Coming back from Terminal or the browser: check again, past the cache.
 window.addEventListener('focus', () => {
-  if (state.connection === 'online') void loadConnections(true);
+  if (state.connection === 'online' && !state.signedOut) void loadConnections(true);
 });
