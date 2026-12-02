@@ -208,6 +208,8 @@ export function useAttachments(initial?: File[]) {
     button,
     onPaste,
     dropProps,
+    /** Add files as if picked: checked, and images shrunk to fit. */
+    add,
     remove: (i: number) => {
       current.current = current.current.filter((_, j) => j !== i);
       setFiles(current.current);
@@ -422,16 +424,25 @@ export function afterSend(now: string, sent: string): string {
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
 
-/** Puts files in a composer's kept draft (`key` as useDraft's; New thread's is 'new:'), before it opens. */
-export function seedDraft(key: string, files: File[]): void {
-  const kept = drafts.get(key);
-  drafts.set(key, { text: kept?.text ?? '', files: [...(kept?.files ?? []), ...files].slice(0, MAX_FILES) });
+// Files to add to a composer when it opens (by useDraft's key), through its usual checks.
+const queued = new Map<string, File[]>();
+
+/** Adds files to a composer (`key` as useDraft's; New thread's is 'new:') when it next opens, as if picked there. */
+export function queueDraftFiles(key: string, files: File[]): void {
+  queued.set(key, [...(queued.get(key) ?? []), ...files]);
 }
 
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
 export function useDraft(key: string | null) {
   const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
   const images = useAttachments(key ? drafts.get(key)?.files : undefined);
+  // Files queued for this composer (Start thread with pins): added as if picked, so they are checked and shrunk.
+  useEffect(() => {
+    const files = key ? queued.get(key) : undefined;
+    if (!key || !files?.length) return;
+    queued.delete(key);
+    void images.add(files);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!key) return;
     if (text || images.files.length) drafts.set(key, { text, files: images.files });

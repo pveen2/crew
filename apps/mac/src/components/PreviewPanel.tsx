@@ -542,11 +542,10 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
           <Markdown text={doc.content} className="md--doc doc-page" />
         </div>
       )}
-      {pinnable ? (
+      {pinnable && doc.format === 'html' ? (
         <PinLayer
           key={`${doc.id}:${html?.id ?? ''}`}
-          frame={doc.format === 'html' ? frame : undefined}
-          root={doc.format === 'html' ? undefined : scroller}
+          frame={frame}
           layer={frameBox}
           source={{ threadId, threadTitle, docTitle: doc.title }}
         />

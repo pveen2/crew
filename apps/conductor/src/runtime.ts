@@ -634,7 +634,8 @@ export class Runtime {
     if (!held.length) return { sessionId: session.id };
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const who = by ? this.nameOf(by) : 'The owner';
-    const prompt = `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.`;
+    const prompt =
+      `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` + (thread.board ? this.boardNote(threadId) : '');
     const images = held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : []));
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
@@ -1125,7 +1126,12 @@ export class Runtime {
     // Pins picked on a board go along as the message's images: they are already in its folder.
     const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins) : [];
     if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
-    const pinAtts = pinned.map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
+    // Picked images go along as images; picked videos are named in the prompt (engines take images only).
+    const pinAtts = pinned.filter((p) => !p.mime.startsWith('video/')).map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
+    const pinVideos = pinned.filter((p) => p.mime.startsWith('video/'));
+    const videoNote = pinVideos.length
+      ? `\n\n[The owner also picked ${pinVideos.length === 1 ? 'a video' : `${pinVideos.length} videos`} from the board: ${pinVideos.map((p) => `attachments/${p.file}`).join(', ')}.]`
+      : '';
     const session = this.store.session(sessionId ?? thread.rootSessionId);
     if (!session || session.threadId !== threadId) throw new Error('That session is not part of this thread');
 
@@ -1198,6 +1204,7 @@ export class Runtime {
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments) +
+      videoNote +
       (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const prompt = promptOf(text);
@@ -1224,7 +1231,8 @@ export class Runtime {
     if (steeringEnabled && run?.steer && !queued && !(answered && session.depth > 0)) {
       // The images must be in the agent's folder before it reads the message;
       // a new turn copies them at its start, a steered message has to do it here.
-      if (images.length) syncAttachments(threadId, session.workdir);
+      // On a board the prompt lists every pin, so the newest must be there too.
+      if (images.length || thread.board) syncAttachments(threadId, session.workdir);
       const read = run.steer(prompt, images.map((f) => join(session.workdir, 'attachments', f)));
       const event = this.emit(session, run.turnId, { ...message, delivery: 'steer' });
       read.then(

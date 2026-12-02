@@ -90,7 +90,7 @@ import {
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
-import { BoardPage, PickedPins } from './Boards';
+import { BoardPage, PickedPins, useLivePicks } from './Boards';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { modelLabel } from '../models';
 
@@ -1087,7 +1087,8 @@ function ThreadComposer({
   const [error, setError] = useState('');
   // On a board, the pins picked in its grid go along with the message (to the lead).
   const onBoard = useApp((s) => Boolean((s.threads[threadId] ?? s.details[threadId]?.thread)?.board)) && session.depth === 0;
-  const picks = useApp((s) => (onBoard ? s.pinPicks[threadId] : undefined)) ?? NO_PICKS;
+  const livePicks = useLivePicks(threadId);
+  const picks = onBoard ? livePicks : NO_PICKS;
   const labels = useRoleLabels();
   const label = roleLabel(labels, session.role);
   const online = useApp((s) => s.connection === 'online');

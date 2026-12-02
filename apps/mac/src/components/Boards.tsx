@@ -1,7 +1,7 @@
 // Boards: moodboards of pinned images. Pin on any image (a doc's, a message's), a Boards tab in
 // the rail, and a board itself: its pins in a grid, with its chat beside it.
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
 import { Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, TextField, Tip, cx, toast } from '@crew/ui';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
@@ -21,7 +21,7 @@ import {
   unpin,
   useApp,
 } from '../store';
-import { seedDraft } from './attachments';
+import { queueDraftFiles } from './attachments';
 
 /** What gets pinned, without the board: a thread's file, or bytes from the web, and where it was. */
 export type PinWhat = Omit<PinRequest, 'board' | 'newBoard'>;
@@ -217,9 +217,10 @@ function mediaOf(target: EventTarget | null): HTMLImageElement | HTMLVideoElemen
 
 /** What Pin sends for an image in a doc: the thread's file, its inline bytes, or its web address. */
 async function whatOf(el: HTMLImageElement | HTMLVideoElement, source: { threadId?: string; threadTitle?: string; docTitle?: string }): Promise<PinWhat> {
-  const file = el.getAttribute(FILE_ATTR);
-  if (file && source.threadId) return { from: { threadId: source.threadId, file }, source };
   const src = (el instanceof HTMLImageElement ? el.currentSrc || el.src : el.currentSrc || el.src || el.querySelector('source')?.src) ?? '';
+  // The thread's own file, unless srcset or <picture> shows another image than the src it belongs to.
+  const file = el.getAttribute(FILE_ATTR);
+  if (file && source.threadId && (!el.currentSrc || el.currentSrc === el.src)) return { from: { threadId: source.threadId, file }, source };
   const data = /^data:([\w/+.-]+);base64,(.*)$/s.exec(src);
   if (data) return { upload: { name: el.getAttribute('alt') || 'image', mime: data[1]!, data: data[2]! }, source };
   if (/^https?:/i.test(src)) return { upload: await fetchWebMedia(src), source: { ...source, url: src } };
@@ -227,17 +228,15 @@ async function whatOf(el: HTMLImageElement | HTMLVideoElement, source: { threadI
 }
 
 /**
- * Pin over the image under the pointer in a doc: a sandboxed frame the app can read (`frame`), or
- * Markdown in the app itself (`root`). Sits in `layer`, a positioned box around either.
+ * Pin over the image under the pointer in an HTML doc: a sandboxed frame the app can read. Sits in
+ * `layer`, a positioned box around it. (Markdown docs show no images: the sanitizer removes them.)
  */
 export function PinLayer({
   frame,
-  root,
   layer,
   source,
 }: {
-  frame?: RefObject<HTMLIFrameElement | null>;
-  root?: RefObject<HTMLElement | null>;
+  frame: RefObject<HTMLIFrameElement | null>;
   layer: RefObject<HTMLElement | null>;
   source: { threadId?: string; threadTitle?: string; docTitle?: string };
 }) {
@@ -246,24 +245,21 @@ export function PinLayer({
   const held = useRef(false);
   const hide = useRef<number | undefined>(undefined);
   // A frame's document changes when it loads again: listen to the one it has now.
-  const [doc, setDoc] = useState<Document | HTMLElement | null>(null);
+  const [doc, setDoc] = useState<Document | null>(null);
   useEffect(() => {
-    const el = frame?.current;
-    if (!el) {
-      setDoc(root?.current ?? null);
-      return;
-    }
+    const el = frame.current;
+    if (!el) return;
     const attach = () => setDoc(el.contentDocument);
     attach();
     el.addEventListener('load', attach);
     return () => el.removeEventListener('load', attach);
-  }, [frame, root]);
+  }, [frame]);
 
   const place = (t: Element | null) => {
     const host = layer.current;
     if (!t || !host || !t.isConnected) return setBox(null);
     const r = t.getBoundingClientRect();
-    const off = frame?.current?.getBoundingClientRect();
+    const off = frame.current?.getBoundingClientRect();
     const h = host.getBoundingClientRect();
     const top = r.top + (off?.top ?? 0) - h.top;
     const left = r.left + (off?.left ?? 0) - h.left;
@@ -289,14 +285,12 @@ export function PinLayer({
     const moved = () => target && place(target);
     doc.addEventListener('mouseover', over);
     doc.addEventListener('mouseout', out);
-    // A frame's document is from the frame's own window: not an instance of this window's Document.
-    const scroller: EventTarget = doc.nodeType === Node.DOCUMENT_NODE ? doc : ((doc as HTMLElement).closest('.doc-scroll') ?? doc);
-    scroller.addEventListener('scroll', moved, { capture: true, passive: true });
+    doc.addEventListener('scroll', moved, { capture: true, passive: true });
     window.addEventListener('resize', moved);
     return () => {
       doc.removeEventListener('mouseover', over);
       doc.removeEventListener('mouseout', out);
-      scroller.removeEventListener('scroll', moved, { capture: true });
+      doc.removeEventListener('scroll', moved, { capture: true });
       window.removeEventListener('resize', moved);
     };
   }, [doc, target]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -379,22 +373,39 @@ export function NewBoardButton() {
 
 const pinCount = (n: number) => (n === 1 ? '1 pin' : `${n} pins`);
 
+/** A board's picks that are still on it: one a teammate took off meanwhile is no longer picked. */
+export function useLivePicks(boardId: string): string[] {
+  const picks = useApp((s) => s.pinPicks[boardId]);
+  const events = useApp((s) => s.details[boardId]?.events);
+  return useMemo(() => {
+    if (!picks?.length) return NO_PICKS;
+    const on = new Set(pinsOf(events).map((p) => p.file));
+    return picks.filter((f) => on.has(f));
+  }, [picks, events]);
+}
+const NO_PICKS: string[] = [];
+
 // ---------------------------------------------------------------------------
 // A board: its pins in a grid
 
 export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; chatShown: boolean; onToggleChat: () => void }) {
   const events = useApp((s) => s.details[board.id]?.events);
-  const picks = useApp((s) => s.pinPicks[board.id]) ?? [];
   const pins = pinsOf(events);
+  const picks = useLivePicks(board.id);
   const [starting, setStarting] = useState(false);
 
-  /** A new thread with the picked pins attached, in New thread's message box. */
+  /**
+   * A new thread with the picked pins in New thread's message box, through its usual checks
+   * (too large is made smaller, at most 8 files). A thread takes images, so videos stay here.
+   */
   const startThread = async () => {
-    const picked = pins.filter((p) => picks.includes(p.file) && !p.mime.startsWith('video/'));
-    if (!picked.length) return;
+    const picked = pins.filter((p) => picks.includes(p.file));
+    const images = picked.filter((p) => !p.mime.startsWith('video/'));
+    if (images.length < picked.length) toast({ title: 'Videos stay on the board', description: 'A new thread starts with the images you picked.' });
+    if (!images.length) return;
     setStarting(true);
     try {
-      seedDraft('new:', await Promise.all(picked.map((p) => pinFile(board.id, p))));
+      queueDraftFiles('new:', await Promise.all(images.map((p) => pinFile(board.id, p))));
       clearPinPicks(board.id);
       navigate({ name: 'new' });
     } catch (err) {
@@ -500,7 +511,7 @@ function hostOf(url: string): string {
 /** The pins picked on a board, above its composer: they go along with the next message. */
 export function PickedPins({ board }: { board: string }) {
   const events = useApp((s) => s.details[board]?.events);
-  const picks = useApp((s) => s.pinPicks[board]) ?? [];
+  const picks = useLivePicks(board);
   if (!picks.length) return null;
   const pins = pinsOf(events).filter((p) => picks.includes(p.file));
   return (
@@ -518,9 +529,11 @@ export function PickedPins({ board }: { board: string }) {
 /** A thread image in a message, with Pin on hover. */
 export function PinnableImage({ threadId, file, children }: { threadId: string; file: string; children: ReactNode }) {
   const title = useApp((s) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title);
-  const isBoard = useApp((s) => Boolean(s.threads[threadId]?.board));
-  // On a board its own images are already pins.
-  if (isBoard) return <>{children}</>;
+  // Not in a DM: one click would copy a private image onto a board the whole team sees.
+  const inDm = useApp((s) => Boolean(s.dms[threadId]) || s.view.name === 'dm');
+  // On a board, its own pins are already there; a new upload in its chat can be pinned.
+  const pinned = useApp((s) => Boolean(s.threads[threadId]?.board) && pinsOf(s.details[threadId]?.events).some((p) => p.file === file));
+  if (inDm || pinned) return <>{children}</>;
   return (
     <span className="pinnable">
       {children}

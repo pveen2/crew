@@ -15,6 +15,8 @@ const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
+const { lookup } = require('node:dns/promises');
+const { isIP } = require('node:net');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
@@ -419,27 +421,48 @@ ipcMain.handle('crew:open-external', (event, url) => {
 /** What Pin may fetch from the web for a board: images, and short videos. */
 const PIN_MEDIA = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm']);
 const MAX_PIN_MEDIA = 25 * 1024 * 1024;
-/** A host on this Mac or its network: Pin never fetches those (a doc must not reach into the LAN). */
-function isLocalHost(host) {
+/** A host name for this Mac or its network: Pin never fetches those (a doc must not reach into the LAN). */
+function isLocalName(host) {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase();
-  return (
-    h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80') ||
-    /^(127|10|0)\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
-  );
+  return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan');
+}
+/** An address on this Mac, its network, or not routable on the internet (v4, v6 and v4-mapped v6). */
+function isPrivateIp(ip) {
+  const a = ip.toLowerCase().replace(/^::ffff:/, '');
+  if (isIP(a) === 4) {
+    const [x, y] = a.split('.').map(Number);
+    return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
+  }
+  return a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('ff');
+}
+/** Refuses a URL whose host is, or resolves to, this Mac or its network. */
+async function checkPublicHost(url) {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (isLocalName(host)) throw new Error('Images on this Mac or its network cannot be pinned.');
+  const addresses = isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
+  if (!addresses.length || addresses.some((a) => isPrivateIp(a.address))) throw new Error('Images on this Mac or its network cannot be pinned.');
 }
 /**
  * An image or video on the web, for Pin: a doc's images come from other sites, which seldom let a
  * page read them. Fetched without cookies (Node's fetch, not the browser session), up to 25 MB.
+ * Every hop is checked (redirects are followed by hand), so a public link cannot lead into the LAN.
  */
 ipcMain.handle('crew:fetch-media', async (event, url) => {
   const frame = event.senderFrame;
   if (!frame || frame.parent || !isAppUrl(frame.url)) throw new Error('Not allowed');
   if (typeof url !== 'string' || !isWebUrl(url)) throw new Error('Only web images can be pinned.');
-  const target = new URL(url);
-  if (isLocalHost(target.hostname)) throw new Error('Images on this Mac or its network cannot be pinned.');
-  const res = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(20_000), headers: { accept: 'image/*,video/mp4,video/webm;q=0.8' } });
+  let target = new URL(url);
+  let res;
+  for (let hop = 0; ; hop++) {
+    await checkPublicHost(target);
+    res = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(20_000), headers: { accept: 'image/*,video/mp4,video/webm;q=0.8' } });
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!next) break;
+    if (hop >= 5) throw new Error('The site redirected too many times.');
+    target = new URL(next, target);
+    if (!isWebUrl(target.href)) throw new Error('Only web images can be pinned.');
+  }
   if (!res.ok) throw new Error(`The site answered ${res.status}.`);
-  if (isLocalHost(new URL(res.url).hostname)) throw new Error('Images on this Mac or its network cannot be pinned.');
   const mime = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
   if (!PIN_MEDIA.has(mime)) throw new Error(mime ? `That is ${mime}; only PNG, JPEG, GIF, WebP, MP4 and WebM can be pinned.` : 'That is not an image.');
   if (Number(res.headers.get('content-length') ?? 0) > MAX_PIN_MEDIA) throw new Error('That file is larger than 25 MB.');
