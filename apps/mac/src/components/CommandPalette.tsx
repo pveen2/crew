@@ -66,8 +66,27 @@ function wordsFilter(item: { value: string; label: string; keywords?: string[] }
   const label = fold(item.label);
   const text = [label, ...(item.keywords ?? []).map(fold)].join(' ');
   if (!words.every((w) => text.includes(w))) return 0;
-  // A title that starts with what was typed first, then one that has it, then a keyword match.
-  return label.startsWith(words[0]!) ? 3 : words.every((w) => label.includes(w)) ? 2 : 1;
+  // A title with every word first (starting with the first word before one that only has them), then a
+  // title that starts with the first word, then a match through keywords (a doc's thread title).
+  const all = words.every((w) => label.includes(w));
+  const starts = label.startsWith(words[0]!);
+  return all ? (starts ? 4 : 3) : starts ? 2 : 1;
+}
+
+/**
+ * Whether an entry matches, for Command (which keeps the rows in the order shown). How well it matches
+ * orders the rows inside their group (rankWithin).
+ */
+function matches(item: { value: string; label: string; keywords?: string[] }, query: string): number {
+  return wordsFilter(item, query) > 0 ? 1 : 0;
+}
+
+/** A group's entries, best match first; equal ones keep their order. */
+function rankWithin<T extends { value: string; label: string; keywords?: string[] }>(entries: T[], query: string): T[] {
+  return entries
+    .map((e, i) => ({ e, i, score: wordsFilter(e, query) }))
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .map((x) => x.e);
 }
 
 /** `text` with the typed words in bold (UI SDK text-match). */
@@ -322,13 +341,19 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(hereEntries.length ? [{ label: view.name === 'thread' ? 'This thread' : 'Selected thread', entries: hereEntries }] : []),
       ...(goNamed && view.name === 'thread' ? [go] : []),
       { label: 'Threads', entries: threadEntries },
-      { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
       { label: 'Agents', entries: agentEntries },
       { label: 'People', entries: peopleEntries },
       ...(goNamed ? [] : [go]),
-    ].filter((g) => g.entries.length);
+      // What was said, from the server a moment after typing: last, so arriving late it adds rows at
+      // the end instead of pushing the highlighted one (and what Enter opens) down.
+      { label: 'Messages', entries: messageEntries },
+    ]
+      // Best match first within a group (a title that starts with what you typed). Across groups the
+      // order is as listed: Enter and the arrow keys follow what you see, top row first.
+      .map((g) => (typed ? { ...g, entries: rankWithin(g.entries, query) } : g))
+      .filter((g) => g.entries.length);
     // `open`: the row selected in a list is read when search opens.
   }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing]);
 
@@ -346,7 +371,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         {page === 'keys' ? (
           <ShortcutsPage onBack={() => setPage('search')} onClose={onClose} />
         ) : (
-          <Command query={query} onQueryChange={setQuery} onAction={run} filter={wordsFilter} loop>
+          <Command query={query} onQueryChange={setQuery} onAction={run} filter={matches} loop>
             {/* Escape closes at once, also with something typed (Command would clear the text first). */}
             <div
               className="palette__field"
