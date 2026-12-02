@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BlockStack, Button, InlineStack, Modal, Spinner, Text } from '@crew/ui';
 import type { DocShare, DocSummary } from '@crew/protocol';
-import { loadDocShare, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
-import { ago, useNow } from './common';
+import { loadDocShare, loadThread, shareDoc, shareThread, unshareDoc, unshareThread, useApp } from '../store';
+import { agoInSentence, useNow } from './common';
 
 /**
  * Share a thread read-only. The link shows the thread as it was when shared (the
@@ -12,10 +12,22 @@ import { ago, useNow } from './common';
  */
 export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: () => void }) {
   const share = useApp((s) => s.shares[threadId]);
+  const loadError = useApp((s) => s.loadErrors[threadId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
   const now = useNow(30_000);
+
+  // If opened (e.g. from ⌘K) before this thread's details loaded, load it so we don't spin forever.
+  useEffect(() => {
+    if (share !== undefined || loadError) return;
+    void loadThread(threadId);
+  }, [share, loadError, threadId]);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  const shownError = error || (share === undefined ? loadError : '');
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -33,7 +45,8 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setError('Could not copy. Select the link and copy it.');
     }
@@ -43,12 +56,11 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
     <Modal open onClose={onClose} title="Share this thread" className="share-dialog">
       <BlockStack gap="400">
         {share === undefined ? (
-          // Not loaded yet (opened from ⌘K before the thread): no Create link, which would update a link it may already have.
-          <Spinner label="Loading" />
+          shownError ? null : <Spinner label="Loading" />
         ) : share ? (
           <>
             <Text tone="secondary">
-              Anyone with the link can read the thread as it was {ago(share.sharedAt, now)}, without signing in. They cannot reply.
+              Anyone with the link can read the thread as it was {agoInSentence(share.sharedAt, now)}, without signing in. They cannot reply.
               New messages are not shared until you update the link.
             </Text>
             <InlineStack gap="200" blockAlign="center">
@@ -60,11 +72,15 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
           </>
         ) : (
           <Text tone="secondary">
-            Makes a read-only link to the thread as it is now: your messages, the agent's answers and its Markdown drafts. Tool calls and
-            approvals are left out. Anyone with the link can read it, without signing in.
+            Creates a read-only link to the thread as it is now: your messages, the agent’s answers, and its Markdown drafts. Tool calls and
+            approvals are left out. Anyone with the link can read it without signing in.
           </Text>
         )}
-        {error && <Text tone="critical">{error}</Text>}
+        {shownError && (
+          <Text tone="critical" role="alert">
+            {shownError}
+          </Text>
+        )}
         <InlineStack gap="200" align="end">
           {share && (
             <Button variant="tertiary" className="share-stop" disabled={busy} onClick={() => void act(() => unshareThread(threadId))}>
@@ -75,6 +91,11 @@ export function ShareDialog({ threadId, onClose }: { threadId: string; onClose: 
           <Button variant="secondary" onClick={onClose}>
             Done
           </Button>
+          {share === undefined && shownError ? (
+            <Button variant="primary" onClick={() => void loadThread(threadId)}>
+              Retry
+            </Button>
+          ) : null}
           {share === undefined ? null : share ? (
             <Button disabled={busy} icon="reload" onClick={() => void act(() => shareThread(threadId))}>
               Update to now
@@ -106,6 +127,8 @@ export function DocShareButton({ summary }: { summary: DocSummary }) {
   // undefined while loading; 'failed' when it could not be loaded. Until it is known, the dialog
   // offers no Create link: the doc may already have a link, and that would point it here.
   const [share, setShare] = useState<DocShare | null | undefined | 'failed'>(undefined);
+  const [retryCount, setRetryCount] = useState(0);
+  const retry = useCallback(() => setRetryCount((n) => n + 1), []);
   useEffect(() => {
     if (!sharing) return;
     let live = true;
@@ -117,14 +140,22 @@ export function DocShareButton({ summary }: { summary: DocSummary }) {
     return () => {
       live = false;
     };
-  }, [sharing, summary.id]);
+  }, [sharing, summary.id, retryCount]);
   if (!sharing || (summary.format !== 'markdown' && summary.format !== 'html')) return null;
   return (
     <>
-      <Button size="slim" icon="link" aria-pressed={typeof share === 'object' && share !== null} onClick={() => setOpen(true)}>
+      <Button
+        size="slim"
+        icon="link"
+        aria-pressed={typeof share === 'object' && share !== null}
+        onClick={() => {
+          if (share === 'failed') retry();
+          setOpen(true);
+        }}
+      >
         {typeof share === 'object' && share !== null ? 'Shared' : 'Share'}
       </Button>
-      {open && <DocShareDialog summary={summary} share={share} onShare={setShare} onClose={() => setOpen(false)} />}
+      {open && <DocShareDialog summary={summary} share={share} onShare={setShare} onRetry={retry} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -133,26 +164,32 @@ function DocShareDialog({
   summary,
   share,
   onShare,
+  onRetry,
   onClose,
 }: {
   summary: DocSummary;
   share: DocShare | null | undefined | 'failed';
   onShare: (share: DocShare | null) => void;
+  onRetry: () => void;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
   const now = useNow(30_000);
   const known = share !== undefined && share !== 'failed';
   const link = known ? share : null;
   const other = Boolean(link && link.docId !== summary.id);
 
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
   const copy = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setError('Could not copy. Select the link and copy it.');
     }
@@ -183,13 +220,20 @@ function DocShareDialog({
         {share === undefined ? (
           <Spinner label="Loading" />
         ) : share === 'failed' ? (
-          <Text tone="critical">Could not check whether this doc is shared. Close and try again.</Text>
+          <InlineStack gap="200" blockAlign="center">
+            <Text tone="critical" role="alert" className="grow">
+              Could not check whether this doc is shared.
+            </Text>
+            <Button size="slim" onClick={onRetry}>
+              Retry
+            </Button>
+          </InlineStack>
         ) : link ? (
           <>
             <Text tone="secondary">
               {other
-                ? `The link shows another version of this doc, shared ${ago(link.sharedAt, now)}. `
-                : `Anyone with the link can read this version, shared ${ago(link.sharedAt, now)}, without signing in. `}
+                ? `The link shows another version of this doc, shared ${agoInSentence(link.sharedAt, now)}. `
+                : `Anyone with the link can read this version, shared ${agoInSentence(link.sharedAt, now)}, without signing in. `}
               Newer versions are not shared until you share them here; the link stays the same.
             </Text>
             <InlineStack gap="200" blockAlign="center">
@@ -201,11 +245,15 @@ function DocShareDialog({
           </>
         ) : (
           <Text tone="secondary">
-            Makes a read-only link to this version of the doc. Anyone with the link can read it, without signing in. The thread it came from
+            Creates a read-only link to this version of the doc. Anyone with the link can read it without signing in. The thread it came from
             is not shared.
           </Text>
         )}
-        {error && <Text tone="critical">{error}</Text>}
+        {error && (
+          <Text tone="critical" role="alert">
+            {error}
+          </Text>
+        )}
         <InlineStack gap="200" align="end">
           {link && (
             <Button

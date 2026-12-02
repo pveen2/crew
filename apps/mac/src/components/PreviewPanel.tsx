@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip } from '@crew/ui';
+import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip, toast } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
@@ -28,9 +28,27 @@ export function usePreviewDocs(threadId: string, openOnly = false): PreviewDoc[]
   }, [data, extra, closed]);
 }
 
-/** "GM · 46m ago" above a document. */
+/** "GM · 46m ago" above a document, with a quick Copy Markdown action for Markdown docs. */
 function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode }) {
   const fromLabel = useRoleLabel(doc.from ?? '');
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
+  useEffect(() => {
+    setCopied(false);
+  }, [doc.id]);
+
+  const copyMarkdown = () => {
+    void navigator.clipboard
+      ?.writeText(doc.content)
+      .then(() => {
+        setCopied(true);
+        if (timer.current !== null) clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => toast.error({ title: 'Could not copy document' }));
+  };
+
   return (
     <InlineStack gap="250" paddingBlock="300" paddingInline="400" className="preview-bar">
       <InlineStack gap="150" grow className="preview-source">
@@ -40,6 +58,11 @@ function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode
           {ago(doc.ts)}
         </Text>
       </InlineStack>
+      {doc.format === 'markdown' && doc.content ? (
+        <Button size="slim" variant="tertiary" icon={copied ? 'check' : 'copy'} onClick={copyMarkdown}>
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      ) : null}
       {children}
     </InlineStack>
   );
@@ -50,7 +73,7 @@ function useDocSummary(artifactId: string | undefined): DocSummary | undefined {
   const loaded = useApp((s) => s.docs !== null);
   const summary = useApp((s) => (artifactId ? s.docs?.[artifactId] : undefined));
   useEffect(() => {
-    if (artifactId && !loaded) void loadDocs();
+    if (artifactId && !loaded) void loadDocs().catch(() => undefined);
   }, [artifactId, loaded]);
   // Not in the list (it changed since it loaded): fetch this one doc.
   useEffect(() => {
@@ -73,6 +96,7 @@ interface WebviewElement extends HTMLWebViewElement {
   goBack(): void;
   goForward(): void;
   reload(): void;
+  stop(): void;
   loadURL(url: string): Promise<void>;
   getWebContentsId(): number;
   getTitle(): string;
@@ -169,7 +193,12 @@ function WebDoc({
       <InlineStack gap="100" paddingBlock="200" paddingInline="400" className="preview-bar">
         <IconButton icon="chevronLeft" label="Back" iconSize={14} disabled={!nav.back} onClick={() => ref.current?.goBack()} />
         <IconButton icon="chevronRight" label="Forward" iconSize={14} disabled={!nav.forward} onClick={() => ref.current?.goForward()} />
-        <IconButton icon={nav.loading ? 'close' : 'reload'} label="Reload" iconSize={14} onClick={() => ref.current?.reload()} />
+        <IconButton
+          icon={nav.loading ? 'close' : 'reload'}
+          label={nav.loading ? 'Stop loading' : 'Reload'}
+          iconSize={14}
+          onClick={() => (nav.loading ? ref.current?.stop() : ref.current?.reload())}
+        />
         <form
           className="web-address"
           onSubmit={(e) => {
@@ -209,7 +238,7 @@ function WebDoc({
           icon="arrowUpRight"
           label="Open in browser"
           iconSize={14}
-          onClick={() => void window.crewHost?.openExternal?.(ref.current?.getURL() || doc.content)}
+          onClick={() => void window.crewHost?.openExternal?.(pageUrl() || doc.content)}
         />
       </InlineStack>
       <div className={`doc-frame web-frame${notes.commenting ? ' is-commenting' : ''}`}>
@@ -244,10 +273,30 @@ function BlankTab({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId
             updateWebPreview(threadId, doc.id, { content: url, title });
           }}
         >
-          <input ref={input} aria-label="Address" placeholder="Search or type a URL" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
+          <input
+            ref={input}
+            aria-label="Address"
+            placeholder="Search or type a URL"
+            value={address}
+            spellCheck={false}
+            onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return;
+              if (address) {
+                e.preventDefault();
+                setAddress('');
+              } else {
+                e.currentTarget.blur();
+              }
+            }}
+          />
         </form>
       </InlineStack>
-      <div className="doc-frame web-frame web-frame--blank" />
+      <div className="doc-frame web-frame web-frame--blank">
+        <Text as="p" variant="bodySm" tone="tertiary">
+          Type a URL or search query above to browse alongside this thread.
+        </Text>
+      </div>
     </div>
   );
 }
@@ -535,7 +584,7 @@ export function DocPage({
             </Button>
           </Tip>
         )}
-        <IconButton icon="chevronLeft" label="Back to the thread (Esc)" onClick={() => togglePreview(false)} />
+        <IconButton icon="chevronLeft" label="Back to the thread" shortcut="escape" onClick={() => togglePreview(false)} />
         <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
           {threadTitle}
         </button>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { DocSummary } from '@crew/protocol';
 import { BlockStack, Button, ContextMenu, Icon, Panel, PanelHeader, SegmentedControl, Spinner, Text, cx, toast } from '@crew/ui';
 import { isMyDoc, isNewDoc, loadDoc, loadDocs, openDoc, removeDocThread, restoreDocs, setDocsScope, useApp } from '../store';
-import { Markdown, RoleFace, age, useNow } from './common';
+import { Markdown, RoleFace, age, isModKey, useNow } from './common';
 import { prepareHtml } from './PreviewPanel';
 import { DocShareButton } from './ShareDialog';
 
@@ -81,7 +81,7 @@ export function DocsView() {
       <div className="pane-scroll">
         {docs === null && loadError ? (
           <BlockStack gap="200" inlineAlign="start" className="list-empty">
-            <Text tone="secondary">Couldn’t load Docs.</Text>
+            <Text tone="secondary" role="alert">Couldn’t load Docs.</Text>
             <Button onClick={reload}>Retry</Button>
           </BlockStack>
         ) : docs === null ? (
@@ -145,7 +145,9 @@ function moveFocus(e: KeyboardEvent<HTMLDivElement>) {
       return step === 'down' ? r.top > from.bottom - 1 : r.bottom < from.top + 1;
     });
     const rowTop = step === 'down' ? Math.min(...rows.map((c) => c.getBoundingClientRect().top)) : Math.max(...rows.map((c) => c.getBoundingClientRect().top));
-    next = rows.filter((c) => c.getBoundingClientRect().top === rowTop).sort((a, b) => Math.abs(a.getBoundingClientRect().left - from.left) - Math.abs(b.getBoundingClientRect().left - from.left))[0];
+    next = rows
+      .filter((c) => Math.abs(c.getBoundingClientRect().top - rowTop) < 4)
+      .sort((a, b) => Math.abs(a.getBoundingClientRect().left - from.left) - Math.abs(b.getBoundingClientRect().left - from.left))[0];
   }
   if (!next) return;
   e.preventDefault();
@@ -159,7 +161,7 @@ function removeFromDocs(doc: DocSummary) {
     (removed) =>
       toast({
         title: 'Removed from Docs',
-        description: `${doc.title}. It’s still in its thread and in search.`,
+        description: `${doc.title.replace(/\.+$/, '')}. It’s still in its thread and in search.`,
         action: {
           label: 'Undo',
           // Every version that went, so the card comes back as it was.
@@ -203,7 +205,7 @@ function DocCard({ doc, versions, unread, shownAt, now }: { doc: DocSummary; ver
           className="docs-card__open cr-focusable"
           onClick={open}
           onKeyDown={(e) => {
-            if (e.key === 'Backspace' && e.metaKey && !e.altKey && !e.ctrlKey) {
+            if (e.key === 'Backspace' && isModKey(e) && !e.altKey && !e.shiftKey) {
               e.preventDefault();
               // Held down, the key repeats on the card that takes the focus next: one card per press.
               if (e.repeat) return;
@@ -215,7 +217,6 @@ function DocCard({ doc, versions, unread, shownAt, now }: { doc: DocSummary; ver
               removeFromDocs(doc);
             }
           }}
-          title={doc.title}
         >
           <DocThumb doc={doc} />
           <span className="docs-card__meta">
@@ -223,11 +224,16 @@ function DocCard({ doc, versions, unread, shownAt, now }: { doc: DocSummary; ver
             <span className="docs-card__text">
               <span className="docs-card__title">
                 <span className="docs-card__title-text">{doc.title}</span>
-                {unread ? <span className="cr-dot" aria-label="New" /> : null}
+                {unread ? <span className="cr-dot" role="img" aria-label="New" /> : null}
               </span>
               <span className="docs-card__sub">
-                {doc.threadTitle || 'Untitled thread'}
-                {versions.length > 1 ? ` · ${versions.length} versions` : ''} · {age(shownAt, now)}
+                {[
+                  doc.threadTitle && doc.threadTitle.trim() !== doc.title.trim() ? doc.threadTitle : null,
+                  versions.length > 1 ? `${versions.length} versions` : null,
+                  age(shownAt, now),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </span>
             </span>
           </span>
@@ -268,7 +274,15 @@ function DocThumb({ doc }: { doc: DocSummary }) {
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), { rootMargin: '400px 0px' });
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' },
+    );
     io.observe(el);
     return () => {
       ro.disconnect();

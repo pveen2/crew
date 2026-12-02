@@ -1,10 +1,10 @@
 // Direct messages (team server): plain chats between people, like Slack. No agent
 // is in them. New message picks who it goes to (To:), then you write.
 
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DmMessage, Person } from '@crew/protocol';
-import { BlockStack, Button, Composer, IconButton, InlineStack, Panel, PanelHeader, Shimmer, Text, cx } from '@crew/ui';
-import { dmName, dmWith, isPhone, loadDm, loadOlderDm, markDmSeen, setPreviewDm, navigate, personName, sendDm, sendDmTo, sendTyping, useApp } from '../store';
+import { BlockStack, Button, Composer, Icon, IconButton, Panel, PanelHeader, Shimmer, Text, cx } from '@crew/ui';
+import { dmName, dmWith, isPhone, loadDm, loadOlderDm, markDmSeen, setPreviewDm, navigate, personName, sameEmail, sendDm, sendDmTo, sendTyping, useApp } from '../store';
 import { isPhoneTouch } from '../swipe';
 import {
   Combobox,
@@ -19,7 +19,7 @@ import {
   ComboboxValue,
 } from '@ui-sdk/react/combobox';
 import { AttachmentTray, MessageImages, afterSend, useDraft } from './attachments';
-import { Markdown, OnlineFace, PersonFace, clock } from './common';
+import { Markdown, OnlineFace, PersonFace, clock, formatList } from './common';
 import { TypingLine } from './ThreadView';
 
 /** Messages from one person this close together share one name and face. */
@@ -56,9 +56,14 @@ export function DmView({ dmId }: { dmId: string }) {
         <PanelHeader size="lg" />
         <div className="pane-center">
           {loadError || (messages && !dm) ? (
-            <Text as="p" tone="secondary">
-              This conversation could not be opened.
-            </Text>
+            <BlockStack gap="300" inlineAlign="center">
+              <Text as="p" tone="secondary" role="alert">
+                This conversation could not be opened.
+              </Text>
+              <Button variant="secondary" onClick={() => void loadDm(dmId)}>
+                Retry
+              </Button>
+            </BlockStack>
           ) : (
             <Shimmer>Loading</Shimmer>
           )}
@@ -67,10 +72,10 @@ export function DmView({ dmId }: { dmId: string }) {
     );
   }
 
-  const others = dm.people.filter((p) => p !== me);
+  const others = dm.people.filter((p) => !sameEmail(p, me));
   const name = dmName(dm, me, people);
-  const here = others.filter((p) => viewing?.includes(p));
-  const on = others.filter((p) => online.includes(p));
+  const here = others.filter((p) => viewing?.some((v) => sameEmail(v, p)));
+  const on = others.filter((p) => online.some((o) => sameEmail(o, p)));
   const caption =
     others.length === 1
       ? here.length
@@ -79,7 +84,7 @@ export function DmView({ dmId }: { dmId: string }) {
           ? 'Online'
           : 'Offline'
       : on.length
-        ? `${on.map((e) => personName(e, people)).join(', ')} online`
+        ? `${formatList(on.map((e) => personName(e, people)))} online`
         : 'Nobody else online';
 
   return (
@@ -93,25 +98,32 @@ export function DmView({ dmId }: { dmId: string }) {
         </div>
         <span className="cr-spacer" />
         <span className="header-meta phone-hide">{caption}</span>
-        <span className="header-faces face-pile">
+        <span className="header-faces face-pile" role="group" aria-label="In this conversation">
           {others.map((p) => (
             <OnlineFace key={p} email={p} size={24} />
           ))}
         </span>
       </PanelHeader>
-      <Conversation key={dmId} dmId={dmId} messages={messages} sent={sent} />
-      <div className="composer-dock">
-        <TypingLine threadId={dmId} />
-        <DmComposer
-          key={dmId}
-          draftKey={`dm:${dmId}`}
-          placeholder={`Message ${name}`}
-          onSend={(text, files, clientId) => {
-            setSent((n) => n + 1);
-            return sendDm(dmId, text, files, clientId);
-          }}
-        />
-      </div>
+      <Conversation
+        key={dmId}
+        dmId={dmId}
+        messages={messages}
+        sent={sent}
+        dock={
+          <>
+            <TypingLine threadId={dmId} />
+            <DmComposer
+              key={dmId}
+              draftKey={`dm:${dmId}`}
+              placeholder={`Message ${name}`}
+              onSend={(text, files, clientId) => {
+                setSent((n) => n + 1);
+                return sendDm(dmId, text, files, clientId);
+              }}
+            />
+          </>
+        }
+      />
     </Panel>
   );
 }
@@ -227,23 +239,39 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
       </Combobox>
 
       {existing ? (
-        <Conversation key={existing.id} dmId={existing.id} messages={messages} sent={sent} />
+        <Conversation
+          key={existing.id}
+          dmId={existing.id}
+          messages={messages}
+          sent={sent}
+          dock={
+            <DmComposer
+              ref={composer}
+              // Not kept: a draft for one person must not turn up addressed to another.
+              draftKey={null}
+              placeholder={to.length ? `Message ${to.map((e) => personName(e, people)).join(', ')}` : 'Start a new message'}
+              disabled={!to.length}
+              autoFocus={false}
+              onSend={send}
+            />
+          }
+        />
       ) : (
         <div className="pane-scroll">
-          {to.length ? <Intro with={to} /> : null}
+          <div className="chat dm-chat">{to.length ? <Intro with={to} /> : null}</div>
+          <div className="composer-dock">
+            <DmComposer
+              ref={composer}
+              // Not kept: a draft for one person must not turn up addressed to another.
+              draftKey={null}
+              placeholder={to.length ? `Message ${to.map((e) => personName(e, people)).join(', ')}` : 'Start a new message'}
+              disabled={!to.length}
+              autoFocus={false}
+              onSend={send}
+            />
+          </div>
         </div>
       )}
-      <div className="composer-dock">
-        <DmComposer
-          ref={composer}
-          // Not kept: a draft for one person must not turn up addressed to another.
-          draftKey={null}
-          placeholder={to.length ? `Message ${to.map((e) => personName(e, people)).join(', ')}` : 'Start a new message'}
-          disabled={!to.length}
-          autoFocus={false}
-          onSend={send}
-        />
-      </div>
     </Panel>
   );
 }
@@ -251,8 +279,8 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
 /** People matching what was typed in To: names starting with it first, then names or emails containing it. With nothing typed, who is online first. */
 function matchPeople(people: Person[], query: string, skip: string[], online: string[]): Person[] {
   const q = query.trim().toLowerCase();
-  const left = people.filter((p) => !skip.includes(p.email));
-  if (!q) return [...left].sort((a, b) => Number(online.includes(b.email)) - Number(online.includes(a.email)) || a.name.localeCompare(b.name));
+  const left = people.filter((p) => !skip.some((s) => sameEmail(s, p.email)));
+  if (!q) return [...left].sort((a, b) => Number(online.some((o) => sameEmail(o, b.email))) - Number(online.some((o) => sameEmail(o, a.email))) || a.name.localeCompare(b.name));
   const starts = left.filter((p) => p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(q)));
   const within = left.filter((p) => !starts.includes(p) && (p.name.toLowerCase().includes(q) || p.email.includes(q)));
   return [...starts, ...within];
@@ -273,16 +301,19 @@ function Intro({ with: others }: { with: string[] }) {
         {names.join(', ')}
       </Text>
       <Text as="p" tone="secondary">
-        This is the start of your conversation with {names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]}. Only you {names.length > 1 ? 'all' : 'two'} see it.
+        This is the start of your conversation with {formatList(names)}.{' '}
+        {names.length > 1 ? 'Only people in this conversation can see it.' : 'Only you two can see it.'}
       </Text>
     </div>
   );
 }
 
 /** A DM's messages as chat bubbles: mine on the right, theirs on the left with a face and name. */
-function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: DmMessage[] | undefined; sent?: number }) {
+function Conversation({ dmId, messages, sent = 0, dock }: { dmId: string; messages: DmMessage[] | undefined; sent?: number; dock?: ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const jumping = useRef(false);
+  const [showJump, setShowJump] = useState(false);
   const hasMore = useApp((s) => s.dmHasMore[dmId]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState('');
@@ -295,6 +326,7 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
     const el = scroller.current;
     if (!sent || !el) return;
     stick.current = true;
+    setShowJump(false);
     el.scrollTop = el.scrollHeight;
   }, [sent]);
   // An image that loads after it is in: stay at the bottom, unless scrolled up.
@@ -326,14 +358,40 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
       setLoadingOlder(false);
     }
   };
+  const jumpToLatest = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = true;
+    setShowJump(false);
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      jumping.current = false;
+      el.scrollTop = el.scrollHeight;
+    } else {
+      jumping.current = true;
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  };
 
   return (
     <div
       className="pane-scroll"
       ref={scroller}
+      onWheel={() => {
+        jumping.current = false;
+      }}
+      onTouchStart={() => {
+        jumping.current = false;
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (jumping.current) {
+          if (dist < 80) jumping.current = false;
+          else return;
+        }
+        stick.current = dist < 80;
+        setShowJump(dist > 180);
       }}
     >
       {!messages ? (
@@ -355,11 +413,22 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             // A name and face where someone starts talking; not on every line of a quick run.
-            const grouped = Boolean(prev && prev.by === m.by && m.ts - prev.ts < GROUP_MS);
+            const grouped = Boolean(prev && sameEmail(prev.by, m.by) && m.ts - prev.ts < GROUP_MS);
             return <Bubble key={m.id} message={m} grouped={grouped} />;
           })}
         </div>
       )}
+      {dock ? (
+        <div className="composer-dock">
+          {showJump ? (
+            <button type="button" className="jump-bottom cr-focusable" onClick={jumpToLatest}>
+              <Icon name="chevronDown" size={13} />
+              Jump to latest
+            </button>
+          ) : null}
+          {dock}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -367,7 +436,7 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
 function Bubble({ message: m, grouped }: { message: DmMessage; grouped: boolean }) {
   const me = useApp((s) => s.me);
   const name = useApp((s) => personName(m.by, s.people));
-  const mine = m.by === me;
+  const mine = sameEmail(m.by, me);
   return (
     <div className={cx(mine ? 'owner-message' : 'person-message', grouped && 'dm-grouped')} title={clock(m.ts)}>
       {!mine && !grouped ? (
@@ -435,7 +504,7 @@ const DmComposer = forwardRef<
   return (
     <BlockStack gap="200" {...images.dropProps}>
       {error || images.error ? (
-        <Text as="p" variant="bodySm" tone="critical" className="typing-line">
+        <Text as="p" variant="bodySm" tone="critical" role="alert" className="typing-line">
           {error || images.error}
         </Text>
       ) : null}

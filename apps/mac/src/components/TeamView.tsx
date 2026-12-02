@@ -38,7 +38,7 @@ export function TeamView() {
   if (!host?.teamInfo) {
     return (
       <Page>
-        <Text tone="secondary">The team is chosen in the installed Crew app. From a checkout, set CREW_TEAM_DIR in .env.local.</Text>
+        <Text tone="secondary">This team is configured by the server or local app running Crew.</Text>
       </Page>
     );
   }
@@ -50,12 +50,17 @@ export function TeamView() {
     setBusy(true);
     setError(null);
     setSaved(false);
-    const err = await host.teamSet!(next);
-    setBusy(false);
-    if (err) setError(err);
-    else {
-      setSaved(true);
-      void load();
+    try {
+      const err = await host.teamSet!(next);
+      if (err) setError(err);
+      else {
+        setSaved(true);
+        void load();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -78,7 +83,11 @@ export function TeamView() {
           <SegmentedControl<Kind>
             label="Team source"
             value={kind}
-            onValueChange={setKind}
+            onValueChange={(v) => {
+              setKind(v);
+              setError(null);
+              setSaved(false);
+            }}
             items={[
               { value: 'github', label: 'From GitHub' },
               { value: 'folder', label: 'Folder on this Mac' },
@@ -89,7 +98,7 @@ export function TeamView() {
           {kind === 'github' && (
             <BlockStack gap="300">
               <TextField showLabel label="Repository" placeholder="owner/name" value={repo} onChange={setRepo} />
-              <InlineStack gap="300">
+              <InlineStack gap="300" wrap>
                 <TextField showLabel label="Team folder in the repo" value={path} onChange={setPath} className="grow" />
                 <TextField showLabel label="Branch" value={branch} onChange={setBranch} className="grow" />
               </InlineStack>
@@ -102,7 +111,7 @@ export function TeamView() {
 
           {kind === 'folder' && (
             <BlockStack gap="300">
-              <InlineStack gap="300" blockAlign="end">
+              <InlineStack gap="300" blockAlign="end" wrap>
                 <TextField showLabel label="Team folder" placeholder="/Users/you/repo/crew" value={dir} onChange={setDir} className="grow" />
                 <Button
                   onClick={async () => {
@@ -212,11 +221,29 @@ function WhereCard() {
               e.preventDefault();
               void connect('server', address);
             }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !busy) {
+                e.preventDefault();
+                setAskServer(false);
+                setError(null);
+              }
+            }}
           >
-            <InlineStack gap="300" blockAlign="end">
-              <TextField showLabel label="Server address" placeholder="crew.example.com" value={address} onChange={setAddress} className="grow" />
+            <InlineStack gap="200" blockAlign="end" wrap>
+              <TextField showLabel label="Server address" placeholder="crew.example.com" value={address} onChange={setAddress} className="grow" autoFocus />
               <Button type="submit" variant="primary" disabled={busy || !address.trim()}>
                 Connect
+              </Button>
+              <Button
+                type="button"
+                variant="tertiary"
+                disabled={busy}
+                onClick={() => {
+                  setAskServer(false);
+                  setError(null);
+                }}
+              >
+                Cancel
               </Button>
             </InlineStack>
           </form>
@@ -263,12 +290,12 @@ function Page({ children }: { children: React.ReactNode }) {
           <BlockStack>
             <Text variant="headingLg">Team</Text>
             <Text variant="bodyMd" tone="secondary">
-              Your agents, and where their definition comes from.
+              Your agents and team settings.
             </Text>
           </BlockStack>
           <Agents />
-          <BlockStack as="section" gap="200" aria-label="Where the team comes from">
-            <Text variant="headingMd">Where the team comes from</Text>
+          <BlockStack as="section" gap="200" aria-label="Team source">
+            <Text variant="headingMd">Team source</Text>
             {children}
           </BlockStack>
         </BlockStack>
@@ -337,7 +364,7 @@ function RoleCard({ role, activity }: { role: RoleSummary; activity: AgentActivi
             {working ? working.threadTitle : role.description}
           </Text>
           <Text as="span" variant="micro" tone="tertiary" leading="snug" truncate>
-            {engineName(role.engine)} · {modelLabel(role.engine as Engine, role.model)} · {role.permissions === 'draft' ? 'drafts' : role.permissions === 'code' ? 'code, pull requests' : 'read only'}
+            {engineName(role.engine)} · {modelLabel(role.engine as Engine, role.model)} · {role.permissions === 'draft' ? 'drafts' : role.permissions === 'code' ? 'code, pull requests' : 'read-only'}
           </Text>
         </BlockStack>
         <Text as="span" variant="caption" tone={state.tone} className="no-shrink">

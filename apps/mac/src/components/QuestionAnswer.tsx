@@ -107,9 +107,7 @@ export function QuestionAnswer({
                   ) : null}
                   {o.label}
                   {i === recommended ? (
-                    <Text as="span" variant="caption" tone="secondary">
-                      Suggested
-                    </Text>
+                    <span className="answer-option__badge">Suggested</span>
                   ) : null}
                 </span>
                 {o.detail ? (

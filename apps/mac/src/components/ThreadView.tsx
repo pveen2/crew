@@ -16,6 +16,7 @@ import {
   TextField,
   Tip,
   cx,
+  toast,
   type BadgeTone,
   type IconName,
   type MentionOption,
@@ -25,6 +26,7 @@ import {
   forMe,
   isPhone,
   leadingPerson,
+  loadThread,
   mentionedPeople,
   mergePullRequest,
   navigate,
@@ -34,6 +36,7 @@ import {
   followThread,
   isMine,
   releaseThread,
+  sameEmail,
   sendTyping,
   removeQueuedMessage,
   renameThread,
@@ -71,6 +74,8 @@ import {
   clock,
   duration,
   engineName,
+  formatList,
+  isModKey,
   oneLine,
   usageLabel,
   usageTitle,
@@ -314,9 +319,23 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
           {status === 'running' ? time : [badge.label === 'Done' ? '' : badge.label, time, spent].filter(Boolean).join(' · ')}
         </span>
         <span className="sub-line__actions">
-          {live ? <IconButton icon="stop" label={`Stop ${label}`} iconSize={13} onClick={() => void stopSession(start.childSessionId)} /> : null}
+          {live ? (
+            <IconButton
+              icon="stop"
+              label={`Stop ${label}`}
+              iconSize={13}
+              onClick={() => void stopSession(start.childSessionId).catch((err: Error) => toast.error({ title: `Could not stop ${label}`, description: err.message }))}
+            />
+          ) : null}
           {status === 'interrupted' || status === 'error' ? (
-            <Button size="slim" variant="tertiary" icon="play" onClick={() => void resumeSession(start.childSessionId)}>
+            <Button
+              size="slim"
+              variant="tertiary"
+              icon="play"
+              onClick={() =>
+                void resumeSession(start.childSessionId).catch((err: Error) => toast.error({ title: `Could not resume ${label}`, description: err.message }))
+              }
+            >
               {status === 'interrupted' ? 'Resume' : 'Retry'}
             </Button>
           ) : null}
@@ -454,7 +473,10 @@ function NeedsYouCard({ threadId, event, role, answer }: { threadId: string; eve
             recommended={event.recommended}
             multiSelect={event.multiSelect}
             actions={
-              <Button variant="tertiary" onClick={() => void resolveInbox(event.inboxId)}>
+              <Button
+                variant="tertiary"
+                onClick={() => void resolveInbox(event.inboxId).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}
+              >
                 Dismiss
               </Button>
             }
@@ -542,7 +564,9 @@ function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
   // only when the title shows all of it.
   const [firstLine, ...rest] = item.body.split('\n');
   const body = item.kind === 'needs_you' && firstLine?.trim() === item.title.trim() ? rest.join('\n').trim() : item.body;
-  const dismiss = (label = 'Dismiss') => <Button onClick={() => void resolveInbox(item.id)}>{label}</Button>;
+  const dismiss = (label = 'Dismiss') => (
+    <Button onClick={() => void resolveInbox(item.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}>{label}</Button>
+  );
   return (
     <Card variant="elevated">
       <BlockStack gap="250">
@@ -575,7 +599,11 @@ function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
             ) : item.kind === 'interrupted' ? (
               <>
                 {dismiss()}
-                <Button variant="primary" icon="play" onClick={() => void resumeThread(item.threadId)}>
+                <Button
+                  variant="primary"
+                  icon="play"
+                  onClick={() => void resumeThread(item.threadId).catch((err: Error) => toast.error({ title: 'Could not resume', description: err.message }))}
+                >
                   Resume
                 </Button>
               </>
@@ -614,7 +642,7 @@ function PullRequestActions({ item }: { item: InboxItem }) {
   };
   return (
     <>
-      <Button onClick={() => void resolveInbox(item.id)}>Done</Button>
+      <Button onClick={() => void resolveInbox(item.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}>Done</Button>
       {item.url ? (
         <>
           <Button icon="arrowUpRight" onClick={() => openExternal(item.url!)}>
@@ -731,7 +759,7 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
   const events = useApp((s) => s.details[threadId]?.events);
   const dropped = events ? deliveryOf(event, events, session).state === 'dropped' : false;
   const me = useApp((s) => s.me);
-  const colleague = me && event.by && event.by !== me ? event.by : null;
+  const colleague = me && event.by && !sameEmail(event.by, me) ? event.by : null;
   const name = usePersonName(colleague);
   const people = useApp((s) => s.people);
   const names = useMemo(() => people.map((p) => p.name), [people]);
@@ -810,22 +838,37 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
               e.preventDefault();
               if (draft.trim()) void act(() => editQueuedMessage(event.id, draft.trim()));
             }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !busy) {
+                e.preventDefault();
+                setEditing(false);
+                setError('');
+              }
+            }}
           >
-            <TextField variant="message" label="Edit message" value={draft} onChange={setDraft} disabled={busy} />
+            <TextField variant="message" label="Edit message" autoFocus value={draft} onChange={setDraft} disabled={busy} />
           </form>
         ) : (
           <Text as="span" variant="bodySm" truncate>
             {info.text}
           </Text>
         )}
-        <Text as="span" variant="caption" tone={error ? 'critical' : 'secondary'}>
+        <Text as="span" variant="caption" tone={error ? 'critical' : 'secondary'} role={error ? 'alert' : undefined}>
           {error || status}
         </Text>
       </BlockStack>
       {canChange ? (
         editing ? (
           <InlineStack gap="100">
-            <Button size="slim" variant="tertiary" onClick={() => setEditing(false)} disabled={busy}>
+            <Button
+              size="slim"
+              variant="tertiary"
+              onClick={() => {
+                setEditing(false);
+                setError('');
+              }}
+              disabled={busy}
+            >
               Cancel
             </Button>
             <Button size="slim" variant="primary" onClick={() => void act(() => editQueuedMessage(event.id, draft.trim()))} disabled={busy || !draft.trim()}>
@@ -864,12 +907,14 @@ function EventRow({ threadId, event, session, answer }: { threadId: string; even
       return <NeedsYouCard threadId={threadId} event={event} role={session.role} answer={answer} />;
     case 'approval':
       return <InlineApproval inboxId={event.inboxId} />;
-    case 'approval_done':
+    case 'approval_done': {
+      const tool = event.toolName.replace(/^mcp__[^_]+__/, '').replace(/[_-]+/g, ' ').trim();
       return (
         <StatusLine tone={event.approved ? 'secondary' : 'caution'} icon={event.approved ? 'check' : 'alert'}>
-          {event.approved ? 'Approved' : event.stopped ? 'Not decided, the work was stopped' : 'Denied'}: {event.toolName.replace(/^mcp__crew__/, '')}
+          {event.approved ? 'Approved' : event.stopped ? 'Not decided, the work was stopped' : 'Denied'}: {tool || event.toolName}
         </StatusLine>
       );
+    }
     case 'preview':
       return event.inline && event.format === 'html' ? (
         <InlineVisual threadId={threadId} previewId={event.previewId} title={event.title} content={event.content} />
@@ -1203,7 +1248,13 @@ function ThreadComposer({
         trailing={
           <>
             {working && !text.trim() && !images.files.length ? (
-              <IconButton tone="primary" icon="stop" label={`Stop ${label}`} disabled={!online} onClick={() => void stopSession(session.id)} />
+              <IconButton
+                tone="primary"
+                icon="stop"
+                label={`Stop ${label}`}
+                disabled={!online}
+                onClick={() => void stopSession(session.id).catch((err: Error) => toast.error({ title: `Could not stop ${label}`, description: err.message }))}
+              />
             ) : (
               <IconButton tone="primary" icon="arrowUp" label="Send" disabled={(!text.trim() && !images.files.length) || busy || !online || images.processing} onClick={() => void submit()} />
             )}
@@ -1254,12 +1305,12 @@ export function TypingLine({ threadId }: { threadId: string }) {
   const me = useApp((s) => s.me);
   const typing = useApp((s) => s.presence[threadId]?.typing);
   const people = useApp((s) => s.people);
-  const others = (typing ?? []).filter((e) => e !== me);
+  const others = (typing ?? []).filter((e) => !sameEmail(e, me));
   if (!others.length) return null;
   const names = others.map((e) => personName(e, people));
   return (
     <Text as="p" variant="caption" tone="secondary" className="typing-line" aria-live="polite">
-      {names.length === 1 ? `${names[0]} is typing…` : `${names.join(' and ')} are typing…`}
+      {names.length === 1 ? `${names[0]} is typing…` : `${formatList(names)} are typing…`}
     </Text>
   );
 }
@@ -1284,7 +1335,7 @@ function HeldLine({ threadId, data, session, label }: { threadId: string; data: 
     <InlineStack gap="150" blockAlign="center" className="session-status held-line">
       <Icon name="clock" size={13} />
       <Text as="span" variant="bodySm" tone="secondary" className="grow">
-        {label} is waiting for {waiting.map((e) => personName(e, people)).join(', ')}
+        {label} is waiting for {formatList(waiting.map((e) => personName(e, people)))}
       </Text>
       <Button
         size="slim"
@@ -1293,7 +1344,9 @@ function HeldLine({ threadId, data, session, label }: { threadId: string; data: 
         disabled={busy || !online}
         onClick={() => {
           setBusy(true);
-          void releaseThread(threadId).finally(() => setBusy(false));
+          void releaseThread(threadId)
+            .catch((err: Error) => toast.error({ title: 'Could not continue', description: err.message }))
+            .finally(() => setBusy(false));
         }}
       >
         Go ahead
@@ -1370,12 +1423,21 @@ function SessionStatus({ session }: { session: Session }) {
         {failed ? `${label}’s last turn failed.` : `${label} was interrupted by a restart.`}
       </Text>
       {stopped ? (
-        <Button size="slim" variant="secondary" icon="play" onClick={() => void resumeSession(session.id)}>
+        <Button
+          size="slim"
+          variant="secondary"
+          icon="play"
+          onClick={() => void resumeSession(session.id).catch((err: Error) => toast.error({ title: `Could not resume ${label}`, description: err.message }))}
+        >
           {failed ? 'Retry' : 'Resume'}
         </Button>
       ) : null}
       {waiting ? (
-        <Button size="slim" variant="tertiary" onClick={() => void resolveInbox(waiting.id)}>
+        <Button
+          size="slim"
+          variant="tertiary"
+          onClick={() => void resolveInbox(waiting.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}
+        >
           Dismiss
         </Button>
       ) : null}
@@ -1539,12 +1601,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const docs = usePreviewDocs(threadId, true);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const jumping = useRef(false);
+  const [showJump, setShowJump] = useState(false);
   // The lead's chat is the same with or without its id in the route.
   const placeKey = `${threadId}:${sessionId && sessionId !== thread?.rootSessionId ? sessionId : ''}`;
   const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
-  const starter = usePersonName(me && thread?.createdBy && thread.createdBy !== me ? thread.createdBy : null);
+  const starter = usePersonName(me && thread?.createdBy && !sameEmail(thread.createdBy, me) ? thread.createdBy : null);
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
@@ -1588,7 +1652,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (reading || !hasDocs) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'j') return;
+      if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
       // A held key opens the doc once, and does not go on to toggle the chat beside it.
       if (!e.repeat) togglePreview(true);
@@ -1600,7 +1664,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (!reading) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.key.toLowerCase() === 'j') {
+      if (isModKey(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         if (!e.repeat) setChatBeside(!getState().chatBeside);
         return;
@@ -1611,10 +1675,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
-      // An open dialog, menu, list or the ask-about-this bar handles its own Escape.
+      // An open dialog, menu, list, popover, or the ask-about-this bar handles its own Escape.
       if (
         document.querySelector(
-          '[role="dialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .note-bar, .web-frame.is-commenting',
+          '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="popover-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .cr-peek, .note-bar, .web-frame.is-commenting',
         )
       )
         return;
@@ -1673,14 +1737,25 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   }, [hasData, chatShown, reading]);
   useEffect(() => {
     stick.current = true;
+    jumping.current = false;
+    setShowJump(false);
   }, [sessionId]);
   // Sending: back down to the answer, also when scrolled up.
-  const toBottom = () => {
+  const toBottom = (smooth = false) => {
     stick.current = true;
+    setShowJump(false);
     // Also from the chat beside a doc: closing the doc lands at the bottom, still following.
     chatPlaces.delete(placeKey);
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (smooth && !reduced) {
+      jumping.current = true;
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      jumping.current = false;
+      el.scrollTop = el.scrollHeight;
+    }
   };
 
   if (!thread || !data || !session) {
@@ -1690,13 +1765,20 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         <PanelHeader size="lg" />
         <div className="pane-center">
           {missing ? (
-            <BlockStack gap="300" align="center">
-              <Text as="p" tone="secondary">
+            <BlockStack gap="300" inlineAlign="center">
+              <Text as="p" tone="secondary" role="alert">
                 {loadError ? `This thread could not be opened: ${loadError}` : 'That agent is not part of this thread.'}
               </Text>
-              <Button variant="secondary" onClick={() => navigate(loadError ? { name: 'new' } : { name: 'thread', threadId })}>
-                {loadError ? 'Start a new thread' : 'Open the thread'}
-              </Button>
+              <InlineStack gap="200">
+                {loadError ? (
+                  <Button variant="primary" onClick={() => void loadThread(threadId)}>
+                    Retry
+                  </Button>
+                ) : null}
+                <Button variant="secondary" onClick={() => navigate(loadError ? { name: 'new' } : { name: 'thread', threadId })}>
+                  {loadError ? 'Start a new thread' : 'Open the thread'}
+                </Button>
+              </InlineStack>
             </BlockStack>
           ) : (
             <Shimmer>Loading</Shimmer>
@@ -1715,9 +1797,21 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       <div
         className="pane-scroll"
         ref={scroller}
+        onWheel={() => {
+          jumping.current = false;
+        }}
+        onTouchStart={() => {
+          jumping.current = false;
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (jumping.current) {
+            if (dist < 80) jumping.current = false;
+            else return;
+          }
+          stick.current = dist < 80;
+          setShowJump(dist > 180);
           // The chat beside a doc is narrower: only the full chat's place counts.
           if (!reading) chatPlaces.set(placeKey, chatPlace(el, stick.current));
         }}
@@ -1751,9 +1845,15 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         </div>
         {/* Inside the scroller and sticky at its foot: the chat scrolls on right under the box, not cut off above it. */}
         <div className="composer-dock">
+          {showJump ? (
+            <button type="button" className="jump-bottom cr-focusable" onClick={() => toBottom(true)}>
+              <Icon name="chevronDown" size={13} />
+              Jump to latest
+            </button>
+          ) : null}
           <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
           {/* Keyed by session: a draft never follows you to another agent. */}
-          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
+          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={() => toBottom()} />
         </div>
       </div>
     </>
@@ -1803,7 +1903,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             />
             <RoleFace role={session.role} size="md" />
             <BlockStack className="thread-title__text">
-              <Text variant="headingMd" as="span" leading="tight" truncate>
+              <Text variant="headingMd" as="h1" leading="tight" truncate>
                 {label}
               </Text>
               <Text variant="caption" tone="secondary" leading="tight" truncate>
@@ -1820,25 +1920,28 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         <span className="cr-spacer" />
         {/* The model the thread owner runs on in this thread, picked when it started. */}
         {session.depth === 0 ? (
-          <span className="header-meta header-meta--model phone-hide" title={`${engineName(session.engine)} · ${session.model}${session.reasoning ? ` · ${session.reasoning} effort` : ''}`}>
-            {modelLabel(session.engine, session.model, session.reasoning)}
-          </span>
+          <Tip content={`${engineName(session.engine)} · ${modelLabel(session.engine, session.model, session.reasoning)}`}>
+            <span className="header-meta header-meta--model phone-hide">
+              {modelLabel(session.engine, session.model, session.reasoning)}
+            </span>
+          </Tip>
         ) : null}
-        <span
-          className="header-meta phone-hide numeric"
-          title={[
+        <Tip
+          content={[
             starter ? `Started by ${starter}` : '',
             `Started ${ago(thread.createdAt, now)}`,
-            thread.benched?.length ? `Without ${thread.benched.map((r) => roleLabel(labels, r)).join(', ')}` : '',
+            thread.benched?.length ? `Without ${formatList(thread.benched.map((r) => roleLabel(labels, r)))}` : '',
             showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
           ]
             .filter(Boolean)
-            .join('\n')}
+            .join(' · ')}
         >
-          {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
-        </span>
+          <span className="header-meta phone-hide numeric">
+            {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
+          </span>
+        </Tip>
         {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
-        <span className="header-faces face-pile phone-hide" aria-label="In this thread">
+        <span className="header-faces face-pile phone-hide" role="group" aria-label="In this thread">
           {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}
           {thread.roles.map((r) => (
             <RoleFace key={r} role={r} size="md" />
@@ -1869,33 +1972,44 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
 function ThreadTitle({ threadId, title }: { threadId: string; title: string }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
   // Each edit gets a number: a save that finishes after Escape, or after a new edit began, leaves it alone.
   const edit = useRef(0);
   const done = useRef(false);
   const original = useRef(title);
+
+  const finish = (restoreFocus = false) => {
+    setEditing(false);
+    setSaving(false);
+    if (restoreFocus) requestAnimationFrame(() => trigger.current?.focus());
+  };
 
   const start = () => {
     edit.current += 1;
     original.current = title;
     setDraft(title);
     setError('');
+    setSaving(false);
     done.current = false;
     setEditing(true);
   };
-  const save = async () => {
+  const save = async (restoreFocus = false) => {
     if (done.current) return;
     done.current = true;
     const mine = edit.current;
     const next = draft.trim();
     // Untouched: nothing to save, even if the title changed meanwhile (the auto-title arrived).
-    if (!next || next === original.current.trim()) return setEditing(false);
+    if (!next || next === original.current.trim()) return finish(restoreFocus);
+    setSaving(true);
     try {
       await renameThread(threadId, next);
-      if (edit.current === mine) setEditing(false);
+      if (edit.current === mine) finish(restoreFocus);
     } catch (err) {
       if (edit.current !== mine) return;
       done.current = false;
+      setSaving(false);
       setError((err as Error).message || 'Could not rename the thread.');
     }
   };
@@ -1906,36 +2020,46 @@ function ThreadTitle({ threadId, title }: { threadId: string; title: string }) {
         className="thread-title__form"
         onSubmit={(e) => {
           e.preventDefault();
-          void save();
+          void save(true);
         }}
       >
         <TextField
           label="Thread title"
           value={draft}
-          onChange={setDraft}
+          onChange={(v) => {
+            setDraft(v);
+            if (error) setError('');
+          }}
           autoFocus
+          disabled={saving}
           maxLength={64}
-          title={error || undefined}
           className={error ? 'thread-title__input thread-title__input--error' : 'thread-title__input'}
           onFocus={(e) => e.currentTarget.select()}
-          onBlur={() => void save()}
+          onBlur={() => void save(false)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault();
               done.current = true;
               edit.current += 1;
-              setEditing(false);
+              finish(true);
             }
           }}
         />
+        {error ? (
+          <Text as="span" variant="caption" tone="critical" role="alert" className="thread-title__error">
+            {error}
+          </Text>
+        ) : null}
       </form>
     );
   }
   return (
     <Text variant="headingMd" as="h1" leading="tight" truncate>
-      <button type="button" className="thread-title__rename" title="Rename thread" onClick={start}>
-        {title}
-      </button>
+      <Tip content="Rename thread">
+        <button ref={trigger} type="button" className="thread-title__rename cr-focusable" onClick={start}>
+          {title}
+        </button>
+      </Tip>
     </Text>
   );
 }

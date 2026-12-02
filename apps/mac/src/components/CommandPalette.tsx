@@ -27,18 +27,23 @@ interface Entry {
 }
 
 /** Every keyboard shortcut in the app, for the Keyboard shortcuts page in ⌘K. */
-const SHORTCUTS: { keys: string; label: string; where?: string }[] = [
-  { keys: '⌘K', label: 'Search, and what you can do here' },
+const SHORTCUTS: { keys: string; label: string; where?: string; teamOnly?: boolean }[] = [
+  { keys: '⌘K', label: 'Search and quick actions' },
   { keys: '⌘N', label: 'New thread' },
-  { keys: '⌘⇧N', label: 'New message', where: 'On a team server' },
-  { keys: '⌘⇧D', label: 'Mark the thread done, or reopen it', where: 'In a thread, or on a row of All threads or Done' },
+  { keys: '⌘⇧N', label: 'New message', where: 'On a team server', teamOnly: true },
+  { keys: '⌘⇧D', label: 'Mark thread done, or reopen it', where: 'In a thread, or on a row in All threads or Done' },
   { keys: '↑ ↓', label: 'Move between threads', where: 'In All threads or Done (J and K too)' },
   { keys: '⌘J', label: 'Show or hide the chat beside a doc', where: 'With a doc open' },
+  { keys: '⌘⇧C', label: 'Add a note on selected text or page', where: 'In a doc or browser tab' },
+  { keys: '[ ]', label: 'Previous or next note', where: 'With notes in a doc or browser tab' },
+  { keys: '⌘T', label: 'New browser tab', where: 'With a doc open (Mac app)' },
+  { keys: '⌘W', label: 'Close the current tab', where: 'With a doc open' },
   { keys: '⌘⌫', label: 'Remove a doc from Docs', where: 'On the Docs page' },
   { keys: '⌘B', label: 'Show or hide the sidebar' },
+  { keys: '⌘,', label: 'Open Settings' },
   { keys: '↵', label: 'Send', where: 'In the composer' },
   { keys: '⇧↵', label: 'New line', where: 'In the composer' },
-  { keys: 'Esc', label: 'Close search, a menu or a doc' },
+  { keys: 'Esc', label: 'Close search, a menu, or a doc' },
 ];
 
 /** One doc per thread and title, its newest version (by when it was made), most recently shown first. */
@@ -106,7 +111,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
  * What was said that matches `query`, from the server, a moment after typing stops. Only hits for
  * what is typed now: while the next answer is on its way, Enter cannot open a match for old words.
  */
-function useMessageHits(query: string, open: boolean): SearchHit[] {
+function useMessageHits(query: string, open: boolean): { hits: SearchHit[]; loading: boolean } {
   const [found, setFound] = useState<{ q: string; hits: SearchHit[] }>({ q: '', hits: [] });
   const q = query.trim();
   // Closed: forget them, so the same words typed again later wait for a fresh answer.
@@ -117,14 +122,17 @@ function useMessageHits(query: string, open: boolean): SearchHit[] {
     if (!open || q.length < 2) return;
     let live = true;
     const timer = window.setTimeout(() => {
-      void searchMessages(q).then((hits) => live && setFound({ q, hits }));
+      void searchMessages(q)
+        .then((hits) => live && setFound({ q, hits }))
+        .catch(() => live && setFound({ q, hits: [] }));
     }, 200);
     return () => {
       live = false;
       window.clearTimeout(timer);
     };
   }, [q, open]);
-  return open && found.q === q ? found.hits : [];
+  const loading = open && q.length >= 2 && found.q !== q;
+  return { hits: open && found.q === q ? found.hits : [], loading };
 }
 
 /**
@@ -147,7 +155,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
   const labels = useRoleLabels();
-  const hits = useMessageHits(query, open);
+  const { hits, loading: searchingMessages } = useMessageHits(query, open);
 
   useEffect(() => {
     if (!open) return;
@@ -303,7 +311,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             ? [{ value: `here:leave:${here.id}`, label: 'Leave thread', snippet: inList, keywords: ['leave', 'unfollow', 'mute', 'remove me', 'exit'], icon: icon('leave'), run: () => leave(here.id) }]
             : []),
           ...(canShare
-            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['share', 'link', 'public', 'copy link', 'stop sharing'], icon: icon('link'), run: () => openShareDialog(here.id) }]
+            ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Manage share link…' : 'Share…', keywords: ['share', 'link', 'public', 'copy link', 'stop sharing'], icon: icon('link'), run: () => openShareDialog(here.id) }]
             : []),
         ]
       : [];
@@ -314,7 +322,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:docs', label: 'Docs', keywords: ['documents', 'pages', 'gallery', 'artifacts', 'reports'], icon: icon('gallery'), run: () => navigate({ name: 'docs' }) },
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
-      { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
+      { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), keys: '⌘,', run: () => navigate({ name: 'settings' }) },
       { value: 'go:keys', label: 'Keyboard shortcuts', keywords: ['keys', 'hotkeys', 'help'], icon: icon('command'), stay: true, run: () => setPage('keys') },
     ];
     // What was said: the newest match in each thread or DM, under its title.
@@ -369,7 +377,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       <DialogContent className="palette">
         <DialogTitle className="cr-visually-hidden">{page === 'keys' ? 'Keyboard shortcuts' : 'Search'}</DialogTitle>
         {page === 'keys' ? (
-          <ShortcutsPage onBack={() => setPage('search')} onClose={onClose} />
+          <ShortcutsPage hasTeamServer={Boolean(me)} onBack={() => setPage('search')} onClose={onClose} />
         ) : (
           <Command query={query} onQueryChange={setQuery} onAction={run} filter={matches} loop>
             {/* Escape closes at once, also with something typed (Command would clear the text first). */}
@@ -385,7 +393,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               <Icon name="search" size={15} />
               <CommandInput aria-label="Search threads, docs, agents and people" placeholder="Search threads, docs, agents…" />
             </div>
-            <CommandEmpty className="palette__empty">Nothing found.</CommandEmpty>
+            <CommandEmpty className="palette__empty">{searchingMessages ? 'Searching messages…' : 'No matching results.'}</CommandEmpty>
             <CommandList className="palette__list">
               {groups.map((g) => (
                 <CommandGroup key={g.label} className="palette__group">
@@ -397,7 +405,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                       </span>
                       {e.snippet ? (
                         <span className="palette__text palette__text--two">
-                          <span className="palette__title">{e.label}</span>
+                          <span className="palette__title">
+                            <Highlight text={e.label} query={query} />
+                          </span>
                           <span className="palette__snippet">
                             <Highlight text={e.snippet} query={query} />
                           </span>
@@ -423,6 +433,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                 <kbd>↑</kbd>
                 <kbd>↓</kbd> move
               </span>
+              <span>
+                <kbd>esc</kbd> close
+              </span>
               <span className="cr-spacer" />
               <button type="button" className="palette__footer-link cr-focusable" onClick={() => setPage('keys')}>
                 Keyboard shortcuts
@@ -436,10 +449,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 }
 
 /** Every shortcut in one list; Backspace or ← goes back to search, Escape closes. */
-function ShortcutsPage({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
+function ShortcutsPage({ hasTeamServer, onBack, onClose }: { hasTeamServer: boolean; onBack: () => void; onClose: () => void }) {
   const page = useRef<HTMLDivElement>(null);
   // Once, when it opens: the keys below work at once (later renders leave focus where it is).
   useEffect(() => page.current?.focus(), []);
+  const shown = SHORTCUTS.filter((k) => !k.teamOnly || hasTeamServer);
   return (
     <div
       className="palette-keys"
@@ -463,7 +477,7 @@ function ShortcutsPage({ onBack, onClose }: { onBack: () => void; onClose: () =>
         <span className="palette-keys__title">Keyboard shortcuts</span>
       </div>
       <ul className="palette-keys__list">
-        {SHORTCUTS.map((k) => (
+        {shown.map((k) => (
           <li key={k.keys} className="palette-keys__row">
             <span className="palette-keys__label">
               {k.label}

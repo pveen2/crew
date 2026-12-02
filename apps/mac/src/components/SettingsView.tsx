@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ConnectionStatus } from '@crew/protocol';
-import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text } from '@crew/ui';
+import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text, toast } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
 import { askNotificationPermission, notificationPermission } from '../notify';
 import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
-import { PersonFace, useUpdateWaiting } from './common';
+import { PersonFace, formatList } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
 import { ModelPicker, TEAM_MODEL } from './ModelPicker';
@@ -16,20 +16,22 @@ import { ModelPicker, TEAM_MODEL } from './ModelPicker';
 function NotificationsCard() {
   const notify = useApp((s) => s.notify);
   const [permission, setPermission] = useState(notificationPermission);
+  const blocked = permission === 'denied' || permission === 'unsupported';
   const ask = async () => {
     await askNotificationPermission();
     setPermission(notificationPermission());
   };
   const toggle = (on: boolean) => {
+    if (blocked) return;
     setNotify(on);
     if (on && permission === 'default') void ask();
   };
   const where = window.crewHost ? 'the Dock icon' : 'the tab';
   let help = `When Crew is not in front: an approval, a question, a tag, a message, or a thread of yours that finished. The number on ${where} counts what waits on you.`;
   // On, but the browser has not said yes yet: say why the button is there next to a switch that is on.
-  if (notify && permission === 'default') help = 'They are on here, but your browser still has to allow them for this site.';
-  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings.';
-  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications.';
+  if (notify && permission === 'default') help = 'Enabled in Crew, but your browser still needs permission for this site.';
+  if (permission === 'denied') help = 'Blocked by your browser for this site. Allow notifications in site settings to enable.';
+  if (permission === 'unsupported') help = 'This browser does not support notifications.';
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">
@@ -46,7 +48,7 @@ function NotificationsCard() {
             Allow in browser
           </Button>
         ) : null}
-        <Switch checked={notify} onChange={toggle} labelledBy="setting-notify" describedBy="setting-notify-help" />
+        <Switch checked={blocked ? false : notify} disabled={blocked} onChange={toggle} labelledBy="setting-notify" describedBy="setting-notify-help" />
       </InlineStack>
     </Card>
   );
@@ -83,7 +85,7 @@ export function SettingsView() {
                   Appearance
                 </Text>
                 <Text variant="bodySm" tone="secondary">
-                  Light or dark. System follows your Mac.
+                  Light or dark. System follows {window.crewHost ? 'your Mac' : 'your device'}.
                 </Text>
               </BlockStack>
               <SegmentedControl<Theme>
@@ -232,10 +234,15 @@ function UpdatesCard() {
     if (!update) return;
     if (update.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
     setInstalling(true);
-    // On success Crew quits and opens the new version.
-    const error = await window.crewHost!.updateApply();
-    setInstalling(false);
-    if (error) window.alert(`Could not update:\n${error}`);
+    try {
+      // On success Crew quits and opens the new version.
+      const error = await window.crewHost!.updateApply();
+      if (error) toast.error({ title: 'Could not update', description: error });
+    } catch (err) {
+      toast.error({ title: 'Could not update', description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInstalling(false);
+    }
   };
 
   const update = result?.update;
@@ -309,8 +316,13 @@ function ConnectionsCard() {
               <Text as="span" variant="bodySm" tone="secondary" truncate>
                 {waiting
                   ? 'Finish in Terminal. This updates when it is done.'
-                  : [c.detail, c.usedBy.length ? `Used by ${c.usedBy.join(', ')}` : 'Not used by the team right now'].filter(Boolean).join(' · ')}
-                {!ok && !waiting && c.onServer ? '. The server admin signs it in, once, for the whole team.' : ''}
+                  : [
+                      c.detail,
+                      c.usedBy.length ? `Used by ${formatList(c.usedBy)}` : 'Not used by the team right now',
+                      !ok && c.onServer ? 'The server admin signs it in once for the whole team.' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
               </Text>
             </div>
             {!ok && c.canSignIn && !c.onServer ? (
@@ -334,12 +346,26 @@ function ConnectionsCard() {
 function MacAppCard() {
   const [copied, setCopied] = useState(false);
   const [downloads, setDownloads] = useState<MacDownloads | null>(null);
-  useEffect(() => void latestMacDownloads().then(setDownloads), []);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    void latestMacDownloads()
+      .then((d) => live && setDownloads(d))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    };
+  }, []);
   const copy = () =>
-    void navigator.clipboard.writeText(MAC_INSTALL_COMMAND).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    void navigator.clipboard
+      ?.writeText(MAC_INSTALL_COMMAND)
+      .then(() => {
+        setCopied(true);
+        if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => toast.error({ title: 'Could not copy command' }));
 
   return (
     <Card>
@@ -363,7 +389,7 @@ function MacAppCard() {
           Or download it. macOS then asks once: open Crew, click Done, and allow it in System Settings → Privacy & Security
           → Open Anyway.
         </Text>
-        <InlineStack gap="200">
+        <InlineStack gap="200" wrap>
           {/* Until GitHub answers (or if it can't be reached), both go to the release page. */}
           <a className="cr-button cr-button--secondary cr-button--slim" href={downloads?.arm64 ?? MAC_RELEASES}>
             <Icon name="download" size={13} />
