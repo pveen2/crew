@@ -97,8 +97,8 @@ function loadTab(): Tab {
 
 /** Threads in the folded rail's peek; the rest are a click away in the panel. */
 const PEEK_ROWS = 8;
-/** Faces on a thread row, people first. */
-const ROW_FACES = 4;
+/** Faces on a thread row, people first; the rest are counted ("+2"). */
+const ROW_FACES = 2;
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
@@ -550,21 +550,24 @@ function ThreadRow({
 }) {
   const others = thread ? otherPeople(thread, me) : [];
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
-  // The pile beside the title: the other people in it, then the agents, overlapping; four at most, so the
-  // title keeps its room (a narrow phone drawer included).
-  const shownPeople = others.slice(0, 3);
-  const shownRoles = thread ? thread.roles.slice(0, Math.max(0, ROW_FACES - shownPeople.length)) : [];
-  const faces =
-    shownPeople.length || shownRoles.length ? (
-      <span className="list-trailing face-pile row-faces">
-        {shownPeople.map((p) => (
-          <PersonFace key={p} email={p} size={18} />
-        ))}
-        {shownRoles.map((r) => (
-          <RoleFace key={r} role={r} size="xs" />
-        ))}
-      </span>
-    ) : null;
+  // The pile beside the title: the other people in it, then the agents, overlapping; two at most and a
+  // count of the rest, so the title keeps its room.
+  const everyone = [...others.map((p) => ({ person: p })), ...(thread?.roles ?? []).map((r) => ({ role: r }))];
+  // A "+1" would take the room of the face it hides: show that face instead.
+  const shown = everyone.slice(0, everyone.length === ROW_FACES + 1 ? ROW_FACES + 1 : ROW_FACES);
+  const hidden = everyone.length - shown.length;
+  const faces = shown.length ? (
+    <span className="list-trailing face-pile row-faces">
+      {shown.map((f) =>
+        'person' in f ? <PersonFace key={`p:${f.person}`} email={f.person} size={18} /> : <RoleFace key={`r:${f.role}`} role={f.role} size="xs" />,
+      )}
+      {hidden > 0 ? (
+        <span className="row-faces__more numeric" role="img" aria-label={`and ${hidden} more`}>
+          +{hidden}
+        </span>
+      ) : null}
+    </span>
+  ) : null;
   return (
     <ListItem
       surface={surface}
