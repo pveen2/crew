@@ -12,7 +12,6 @@ import {
   Panel,
   PanelHeader,
   Shimmer,
-  Spinner,
   Text,
   TextField,
   Tip,
@@ -294,12 +293,13 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
     <div className={`sub-line sub-line--${status}`}>
       <div className="sub-line__row">
         <span className="sub-line__face" aria-hidden="true">
-          {/* Waiting on you is not working: a clock, not a spinner. */}
-          {live && waiting ? <Icon name="clock" size={14} /> : live ? <Spinner size={14} label="" /> : <RoleFace role={start.role} size="xs" decorative />}
+          {/* Waiting on you is not working: a clock. Otherwise the agent's face, so you see who it is. */}
+          {live && waiting ? <Icon name="clock" size={14} /> : <RoleFace role={start.role} size="xs" decorative />}
         </span>
         <button type="button" className="sub-line__toggle cr-focusable" aria-expanded={open} aria-controls={detailsId} onClick={() => setOpen(!open)}>
           <span className="sub-line__name">{label}</span>
-          <span className="sub-line__what">{line}</span>
+          {/* While it works, a light sweeps over what it is doing, as with "Thinking". */}
+          <span className={status === 'running' && !waiting ? 'sub-line__what cr-shimmer' : 'sub-line__what'}>{line}</span>
         </button>
         <span className={`sub-line__meta sub-line__meta--${badge.tone}`} title={showSpend ? usageTitle(childUsage) || undefined : undefined}>
           {status === 'running' ? time : [badge.label === 'Done' ? '' : badge.label, time, spent].filter(Boolean).join(' · ')}
