@@ -404,6 +404,7 @@ export function setDocsScope(docsScope: DocsScope): void {
  */
 export function isMyDoc(doc: DocSummary, me: string | null): boolean {
   if (!me || doc.threadCreatedBy === undefined) return true;
+  if (doc.threadLeft?.includes(me)) return false;
   return doc.threadCreatedBy === me || Boolean(doc.threadPeople?.includes(me));
 }
 
@@ -425,7 +426,7 @@ function loadDmSeen(): Record<string, number> {
   }
 }
 
-/** Mine: I started it, wrote in it or was tagged. Without people (a Mac) everything is mine. */
+/** Mine: I started it, wrote in it or was tagged, and did not leave it. Without people (a Mac) everything is mine. */
 /** The row selected (focused) in All threads or Done, for ⌘K to act on, like the open thread. Null when none. */
 let selectedListRow: string | null = null;
 export function setSelectedListRow(threadId: string | null): void {
@@ -437,6 +438,8 @@ export function getSelectedListRow(): string | null {
 
 export function isMine(thread: Thread | undefined, me: string | null): boolean {
   if (!me || !thread) return true;
+  // Left: not yours any more, even if you started it.
+  if (thread.left?.includes(me)) return false;
   return thread.createdBy === me || Boolean(thread.people?.includes(me));
 }
 
@@ -772,7 +775,19 @@ function onMessage(msg: ServerMessage): void {
           threads[msg.thread.id] = msg.thread;
           delete done[msg.thread.id];
         }
-        return { threads, done };
+        // An older done thread lives only in its details: keep who is in it current there too.
+        const d = s.details[msg.thread.id];
+        const details = d ? { ...s.details, [msg.thread.id]: { ...d, thread: msg.thread } } : s.details;
+        // Docs' Mine reads who is in a doc's thread from the doc: someone joined or left.
+        let docs = s.docs;
+        if (docs && Object.values(docs).some((doc) => doc.threadId === msg.thread.id)) {
+          docs = { ...docs };
+          for (const doc of Object.values(docs)) {
+            if (doc.threadId !== msg.thread.id || doc.threadCreatedBy === undefined) continue;
+            docs[doc.id] = { ...doc, threadCreatedBy: msg.thread.createdBy ?? null, threadPeople: msg.thread.people ?? [], threadLeft: msg.thread.left ?? [] };
+          }
+        }
+        return { threads, done, details, docs };
       });
       scheduleStateRefresh();
       break;
@@ -1533,7 +1548,6 @@ export function sendTyping(): void {
   sendPresence(true);
 }
 
-/** Go ahead: the agent stops waiting for the people it held off for. */
 /** Follow a thread: it shows in your threads. */
 export async function followThread(threadId: string): Promise<void> {
   const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/follow`);
@@ -1541,6 +1555,13 @@ export async function followThread(threadId: string): Promise<void> {
   onMessage({ kind: 'thread', thread });
 }
 
+/** Leave a thread: it goes out of your threads (even one you started) until you write in it or join again. */
+export async function leaveThread(threadId: string): Promise<void> {
+  const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/leave`);
+  onMessage({ kind: 'thread', thread });
+}
+
+/** Go ahead: the agent stops waiting for the people it held off for. */
 export async function releaseThread(threadId: string): Promise<void> {
   await api('POST', `/api/threads/${threadId}/release`);
 }

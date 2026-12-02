@@ -146,7 +146,7 @@ function check(): void {
   if (backOnline && workingWhenOffline) {
     for (const id of workingWhenOffline) {
       const t = s.threads[id];
-      if (t?.status === 'idle' && !s.closing[id] && !waitsOnMe(s, id)) notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
+      if (t?.status === 'idle' && isMine(t, s.me) && !s.closing[id] && !waitsOnMe(s, id)) notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
     }
     workingWhenOffline = null;
   }

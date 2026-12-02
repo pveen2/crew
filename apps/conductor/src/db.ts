@@ -139,6 +139,13 @@ CREATE TABLE IF NOT EXISTS thread_people (
   email TEXT NOT NULL,
   PRIMARY KEY (thread_id, email)
 );
+-- Who left a thread: out of their threads even if they started it, until they write,
+-- are tagged or join again.
+CREATE TABLE IF NOT EXISTS thread_left (
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  email TEXT NOT NULL,
+  PRIMARY KEY (thread_id, email)
+);
 CREATE TABLE IF NOT EXISTS people (
   email TEXT PRIMARY KEY,
   first_seen INTEGER NOT NULL,
@@ -657,6 +664,17 @@ export class Store {
 
   addThreadPerson(threadId: string, email: string): void {
     this.run('INSERT OR IGNORE INTO thread_people (thread_id, email) VALUES (?, ?)', threadId, email.toLowerCase());
+    this.run('DELETE FROM thread_left WHERE thread_id = ? AND email = ?', threadId, email.toLowerCase());
+  }
+  /** Leave a thread: out of its people, and marked as left (which also outweighs having started it). */
+  removeThreadPerson(threadId: string, email: string): void {
+    this.transaction(() => {
+      this.run('DELETE FROM thread_people WHERE thread_id = ? AND email = ?', threadId, email.toLowerCase());
+      this.run('INSERT OR IGNORE INTO thread_left (thread_id, email) VALUES (?, ?)', threadId, email.toLowerCase());
+    });
+  }
+  leftOfThread(threadId: string): string[] {
+    return this.all('SELECT email FROM thread_left WHERE thread_id = ? ORDER BY rowid', threadId).map((r) => r.email as string);
   }
   /** An old DM thread (from before DMs were their own thing): hidden from everyone. */
   isDmThread(threadId: string): boolean {
