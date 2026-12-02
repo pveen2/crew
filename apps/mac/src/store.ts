@@ -800,6 +800,8 @@ async function accessExpired(): Promise<void> {
   } catch {
     return; // offline: keep retrying quietly
   }
+  // A later try got through meanwhile: nothing to sign in to.
+  if (ws?.readyState === WebSocket.OPEN) return;
   const KEY = 'crew.access.reloadedAt';
   try {
     if (Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60_000) return;
@@ -808,56 +810,136 @@ async function accessExpired(): Promise<void> {
   location.reload();
 }
 
-function retry(ms: number): void {
-  set({ connection: 'offline' });
-  setTimeout(() => void connect(), ms);
+/** Failed tries since the app was last online: the wait before the next one grows. */
+let attempts = 0;
+let retryTimer: number | undefined;
+let offlineTimer: number | undefined;
+/** Online at least once: a drop after that is retried quietly before it counts as offline. */
+let wasOnline = false;
+/** Who the app was signed in as when last online (team server). */
+let knownMe: string | null = null;
+/** How long a dropped connection may take to come back before the app says it is offline. */
+const OFFLINE_AFTER_MS = 8000;
+
+/** A short drop (a proxy, the network, a restart): reconnecting, without an alarm unless it lasts. */
+function dropped(): void {
+  if (!wasOnline) return set({ connection: 'offline' });
+  if (state.connection !== 'online') return;
+  set({ connection: 'connecting' });
+  window.clearTimeout(offlineTimer);
+  offlineTimer = window.setTimeout(() => {
+    if (state.connection !== 'online') set({ connection: 'offline' });
+  }, OFFLINE_AFTER_MS);
 }
+
+function retry(): void {
+  attempts++;
+  dropped();
+  window.clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => void connect(), Math.min(250 * 2 ** (attempts - 1), 5000));
+}
+
+/**
+ * Back from sleep, or the network is back: a socket that looks open may be dead
+ * (the server dropped it meanwhile). Start over now instead of waiting for it to time out.
+ */
+let hiddenAt = 0;
+function wake(): void {
+  if (!wasOnline) return;
+  attempts = 0;
+  void connect();
+}
+window.addEventListener('online', wake);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  // Away a minute or more (the Mac may have slept): check the connection is still there.
+  else if (hiddenAt && Date.now() - hiddenAt > 60_000) wake();
+});
+
+/** Numbers connect attempts: a newer one replaces an older one still in flight. */
+let attempt = 0;
+/** A socket that opened but whose snapshot does not come within this long is given up on. */
+const SNAPSHOT_DEADLINE_MS = 15_000;
 
 /**
  * Subscribe first, then fetch: anything that happens while the snapshot is in
  * flight is buffered and replayed on top of it, so nothing is lost.
  */
 export async function connect(): Promise<void> {
-  conn = await resolveConductor();
-  if (!conn) return retry(2000);
+  const mine = ++attempt;
+  window.clearTimeout(retryTimer);
+  // One socket at a time: the one this replaces must not retry or deliver messages.
+  const old = ws;
+  ws = null;
+  pending = null;
+  if (old) {
+    old.close();
+    dropped();
+  }
+
+  const found = await resolveConductor();
+  if (mine !== attempt) return;
+  conn = found;
+  if (!conn) return retry();
 
   const socket = new WebSocket(conn.url.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(conn.token)}`);
   ws = socket;
   pending = [];
-  socket.onmessage = (m) => onMessage(JSON.parse(String(m.data)) as ServerMessage);
-  socket.onclose = () => {
-    if (ws === socket) retry(1500);
+  socket.onmessage = (m) => {
+    if (ws === socket) onMessage(JSON.parse(String(m.data)) as ServerMessage);
   };
+  socket.onclose = () => {
+    if (ws === socket) retry();
+  };
+  // Not through the handshake and the snapshot within this long: give up on this socket and retry.
+  let committed = false;
+  const deadline = window.setTimeout(() => {
+    if (!committed && mine === attempt && ws === socket) socket.close(); // its close handler retries
+  }, SNAPSHOT_DEADLINE_MS);
   const opened = await new Promise<boolean>((resolve) => {
     socket.onopen = () => resolve(true);
     socket.onerror = () => resolve(false);
   });
   if (!opened) {
-    if (webApp) void accessExpired();
+    if (webApp && mine === attempt) void accessExpired();
     return;
   }
+  // Still here, and still the socket in use: anything else means a newer attempt took over or it closed.
+  const current = () => mine === attempt && ws === socket && socket.readyState === WebSocket.OPEN;
 
   try {
     // Keep only the thread on screen; everything else reloads when it is opened again.
-    const current = state.view.name === 'thread' ? state.view.threadId : undefined;
+    const currentThread = state.view.name === 'thread' ? state.view.threadId : undefined;
     const currentDm = state.view.name === 'dm' ? state.view.dmId : undefined;
     // DM messages reload when opened again: what came while offline is not lost.
     // Drafts too: a turn may have ended while offline. One still being written comes back with its next piece.
-    set((s) => ({ details: current && s.details[current] ? { [current]: s.details[current]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
+    set((s) => ({ details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
     await refreshState();
+    // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
+    // (Also from an attempt that was replaced: its snapshot is in the store already.)
+    if (knownMe && state.me && knownMe !== state.me.toLowerCase()) return void location.reload();
+    if (!current()) return;
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
-    if (current) await loadThread(current);
+    if (currentThread) await loadThread(currentThread);
     if (currentDm) await loadDm(currentDm);
   } catch {
-    pending = null;
-    socket.close();
+    if (mine === attempt && ws === socket) {
+      pending = null;
+      socket.close();
+    }
     return;
   }
+  if (!current() || !pending) return;
+  committed = true;
+  knownMe = state.me?.toLowerCase() ?? null;
   const buffered = pending;
   pending = null;
   for (const msg of buffered) onMessage(msg);
   window.clearTimeout(startTimeout);
+  window.clearTimeout(offlineTimer);
+  attempts = 0;
+  wasOnline = true;
   set({ connection: 'online', conductorStarting: false, conductorStartError: null });
   // The app was opened with an old link to a doc: open it now that docs can be loaded.
   if (linkedDocHash) {

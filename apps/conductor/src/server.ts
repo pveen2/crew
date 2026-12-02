@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMessage, CreateThreadRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import type { Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
-import { accessEmail, accessEnabled } from './access.ts';
+import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
 import { PUBLIC_WEB_FILES, serveWeb } from './web.ts';
 
@@ -502,6 +502,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       const gone = () => {
         if (!clients.has(ws)) return;
         clients.delete(ws);
+        alive.delete(ws);
+        expires.delete(ws);
         if (who && ![...clients.values()].includes(who)) broadcast({ kind: 'online', people: online() });
         const was = presence.get(ws)?.threadId;
         presence.delete(ws);
@@ -509,8 +511,39 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       };
       ws.on('close', gone);
       ws.on('error', gone);
+      ws.on('pong', () => alive.add(ws));
+      alive.add(ws);
+      // The keepalive must not outlast the sign-in: the ping round closes a connection
+      // whose Access login ran out, so the app reconnects and signs in again.
+      const exp = who ? accessExpiry(req) : null;
+      if (exp) expires.set(ws, exp);
     });
   });
+
+  // Keepalive: a proxy in between (Cloudflare closes a quiet WebSocket after about
+  // 100 seconds) would otherwise cut an idle app off. A connection that did not
+  // answer the last ping is gone (a laptop that slept, a dropped network): close it.
+  const alive = new Set<WebSocket>();
+  /** When each connection's Access login runs out (team server). */
+  const expires = new Map<WebSocket, number>();
+  const pingTimer = setInterval(() => {
+    for (const ws of clients.keys()) {
+      if ((expires.get(ws) ?? Infinity) <= Date.now()) {
+        ws.close(4001, 'Access login expired');
+        continue;
+      }
+      if (!alive.delete(ws)) {
+        ws.terminate();
+        continue;
+      }
+      try {
+        ws.ping();
+      } catch {
+        /* closing anyway */
+      }
+    }
+  }, 30_000);
+  pingTimer.unref();
 
   /** Who has Crew open: everyone with a connection (team server). */
   const online = () => [...new Set([...clients.values()].filter((w): w is string => Boolean(w)))];
