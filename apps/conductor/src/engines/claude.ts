@@ -9,7 +9,7 @@
 // (loaded with --plugin-dir .agents); no CLAUDE.md or .claude/ folder.
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate, type StdinHandle } from './process.ts';
@@ -145,11 +145,25 @@ export const claudeCode: EngineAdapter = {
 
     const web = opts.webAccess ? WEB_TOOLS : [];
     const tools = [...READ_TOOLS, ...web, ...(opts.permissions === 'draft' || code ? DRAFT_TOOLS : []), ...(code ? ['Bash'] : [])];
+    // Absolute (//abs, as in deny above): Claude Code reads ./drafts/** from where its shell last
+    // stood, so after a `cd repo` every edit in repo/ was refused (checked with Claude Code 2.1.332).
+    // By the path as given and by its real one: where the data folder sits behind a symlink,
+    // Claude Code wants an allow rule to match both.
+    const own = (tool: string, folder: string) => {
+      const given = join(opts.workdir, folder);
+      let real = given;
+      try {
+        real = join(realpathSync(opts.workdir), folder);
+      } catch {
+        // No such folder yet: the path as given is all there is.
+      }
+      return [...new Set([given, real])].map((p) => `${tool}(/${p}/**)`);
+    };
     const allowed = [
       ...READ_TOOLS,
       ...web,
-      ...(opts.permissions === 'draft' ? ['Write(./drafts/**)', 'Edit(./drafts/**)'] : []),
-      ...(code ? ['Write(./repo/**)', 'Edit(./repo/**)', 'Bash'] : []),
+      ...(opts.permissions === 'draft' ? [...own('Write', 'drafts'), ...own('Edit', 'drafts')] : []),
+      ...(code ? [...own('Write', 'repo'), ...own('Edit', 'repo'), 'Bash'] : []),
       ...Object.entries(opts.mcpServers).flatMap(([n, s]) => (s.allowTools ? s.allowTools.map((t) => `mcp__${n}__${t}`) : [`mcp__${n}`])),
     ];
 

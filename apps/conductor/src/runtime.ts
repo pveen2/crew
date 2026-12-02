@@ -4,7 +4,7 @@
 // Specialists do not delegate further (one level, like eve).
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import type {
@@ -49,7 +49,7 @@ import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } f
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
-import { REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, stagedTree, themePreview } from './code.ts';
+import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, stagedTree, themePreview } from './code.ts';
 
 type AbortReason = 'stop' | 'timeout' | 'shutdown';
 
@@ -1675,6 +1675,85 @@ export class Runtime {
     }
   }
 
+  private async codeReview(
+    session: SessionRow,
+    settings: CodeSettings,
+    turnId: string | null,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    log: (outcome: string) => void,
+  ): Promise<string> {
+    // One tree for the diff, the snapshot and the record below: an edit meanwhile is not reviewed and does not count.
+    const tree = await stagedTree(session.workdir, session.id, signal);
+    const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal, tree);
+    if (!stat) return `There are no changes against ${settings.base} to review.`;
+    const max = 150_000;
+    // The reviewer works in a snapshot of the branch: no symlinks, hooks or tool settings the agent could have planted.
+    const dir = await snapshot(session.workdir, session.id, undefined, signal, { tree, root: paths.reviews });
+    // A long diff is cut in the prompt; the whole of it waits beside the snapshot, where the reviewer can read it.
+    const realDir = realpathSync(dir);
+    const diffFile = `${dir}.diff`;
+    if (diff.length > max) writeFileSync(diffFile, diff, { mode: 0o600 });
+    const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; the whole diff is in ${diffFile})` : diff;
+    // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
+    const runDir = join(paths.run, session.id, `review-${Date.now()}`);
+    // The reviewer's shell writes here and nowhere else (HOME and TMPDIR): without it the repo's
+    // own checks cannot start, as their tools keep config and caches in HOME.
+    const scratchDir = `${dir}.home`;
+    try {
+      const rules = ['AGENTS.md', settings.themePath ? join(settings.themePath, 'AGENTS.md') : '']
+        .filter(Boolean)
+        .map((f) => join(dir, f))
+        .filter((f) => existsSync(f))
+        .map((f) => readFileSync(f, 'utf8'))
+        .join('\n\n---\n\n');
+      const { engine, model, reasoning } = parseModel(settings.reviewer);
+      this.emit(session, turnId, { type: 'status', text: `Code review by ${model}…` });
+      mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
+      const result = await engines[engine].run({
+        workdir: dir,
+        runDir,
+        model,
+        reasoning,
+        permissions: 'read-only',
+        prompt: REVIEW_PROMPT(shown, stat, typeof args.focus === 'string' ? args.focus : undefined, rules.slice(0, 40_000)),
+        resumeId: null,
+        newSessionId: engine === 'claude-code' ? randomUUID() : undefined,
+        mcpServers: {},
+        denyPaths: denyPaths(),
+        scratchDir,
+        webAccess: false,
+        signal,
+        onEvent: () => {},
+      });
+      if (!result.ok || !result.finalText.trim()) {
+        log(signal.aborted ? 'stopped' : `failed (${(result.error ?? 'no answer').replace(/\s+/g, ' ').slice(0, 500)})`);
+        throw new Error(
+          `The review failed: ${result.error ?? 'no answer'}. Without a review you cannot open a pull request. ` +
+            'Try once more; if it fails again, stop and tell the owner this error word for word.',
+        );
+      }
+      this.reviewed.set(session.id, tree);
+      log('done');
+      // The reviewer names files in its snapshot, which is gone by now: point them at the developer's checkout.
+      // (It may name them by their real path, where the data folder sits behind a symlink.)
+      const repo = `${join(session.workdir, 'repo')}/`;
+      const text = result.finalText.trim().replaceAll(`${realDir}/`, repo).replaceAll(`${dir}/`, repo);
+      return `Review by ${model}:\n\n${text}`;
+    } finally {
+      // Each on its own: what a check left in the scratch folder (a folder without permissions)
+      // must not fail a finished review or keep the rest from being removed.
+      for (const p of [scratchDir, dir, runDir, diffFile]) {
+        try {
+          rmSync(p, { recursive: true, force: true });
+        } catch (err) {
+          console.warn(`[code_review] could not remove ${p}: ${(err as Error).message}`);
+        }
+      }
+    }
+  }
+
   private async codeTool(crew: LoadedCrew, session: SessionRow, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
     const settings = codeSettings(crew.config.code);
     const turnId = this.running.get(session.id)?.turnId ?? null;
@@ -1691,56 +1770,18 @@ export class Runtime {
       ].filter(Boolean).join('\n');
     }
     if (tool === 'code_review') {
-      // One tree for the diff, the snapshot and the record below: an edit meanwhile is not reviewed and does not count.
-      const tree = await stagedTree(session.workdir, session.id, signal);
-      const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal, tree);
-      if (!stat) return `There are no changes against ${settings.base} to review.`;
-      const max = 150_000;
-      // The reviewer works in a snapshot of the branch: no symlinks, hooks or tool settings the agent could have planted.
-      const dir = await snapshot(session.workdir, session.id, undefined, signal, { tree, root: paths.reviews });
-      // A long diff is cut in the prompt; the whole of it waits beside the snapshot, where the reviewer can read it.
-      const diffFile = `${dir}.diff`;
-      if (diff.length > max) writeFileSync(diffFile, diff, { mode: 0o600 });
-      const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; the whole diff is in ${diffFile})` : diff;
-      // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
-      const runDir = join(paths.run, session.id, `review-${Date.now()}`);
+      // One line per review in the conductor's log: a failing reviewer is otherwise only seen in the thread.
+      const started = Date.now();
+      let logged = false;
+      const log = (outcome: string) => {
+        logged = true;
+        console.log(`[code_review] ${session.id} ${settings.reviewer}: ${outcome} after ${Math.round((Date.now() - started) / 1000)}s`);
+      };
       try {
-        const rules = ['AGENTS.md', settings.themePath ? join(settings.themePath, 'AGENTS.md') : '']
-          .filter(Boolean)
-          .map((f) => join(dir, f))
-          .filter((f) => existsSync(f))
-          .map((f) => readFileSync(f, 'utf8'))
-          .join('\n\n---\n\n');
-        const { engine, model, reasoning } = parseModel(settings.reviewer);
-        this.emit(session, turnId, { type: 'status', text: `Code review by ${model}…` });
-        mkdirSync(runDir, { recursive: true, mode: 0o700 });
-        const result = await engines[engine].run({
-          workdir: dir,
-          runDir,
-          model,
-          reasoning,
-          permissions: 'read-only',
-          prompt: REVIEW_PROMPT(shown, stat, typeof args.focus === 'string' ? args.focus : undefined, rules.slice(0, 40_000)),
-          resumeId: null,
-          newSessionId: engine === 'claude-code' ? randomUUID() : undefined,
-          mcpServers: {},
-          denyPaths: denyPaths(),
-          webAccess: false,
-          signal,
-          onEvent: () => {},
-        });
-        if (!result.ok || !result.finalText.trim()) {
-          throw new Error(
-            `The review failed: ${result.error ?? 'no answer'}. Without a review you cannot open a pull request. ` +
-              'Try once more; if it fails again, stop and tell the owner this error word for word.',
-          );
-        }
-        this.reviewed.set(session.id, tree);
-        return `Review by ${model}:\n\n${result.finalText.trim()}`;
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-        rmSync(runDir, { recursive: true, force: true });
-        rmSync(diffFile, { force: true });
+        return await this.codeReview(session, settings, turnId, args, signal, log);
+      } catch (err) {
+        if (!logged) log(signal.aborted ? 'stopped' : `failed (${String((err as Error).message).replace(/\s+/g, ' ').slice(0, 500)})`);
+        throw err;
       }
     }
     // open_pull_request

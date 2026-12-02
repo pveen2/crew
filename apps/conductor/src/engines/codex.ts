@@ -48,7 +48,7 @@ function inputOf(text: string, images: string[] = []): UserInput[] {
  * of the agent's own inside a denied one (the code reviewer's snapshot under run/) stays
  * readable: the more specific entry wins.
  */
-function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir'>): Record<string, unknown> {
+function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir' | 'scratchDir'>): Record<string, unknown> {
   // Real paths: on Linux, bubblewrap mounts over each denied path and cannot follow a symlink in it
   // (a server's team folder under team-snapshots/current: "bwrap: Can't mkdir parents … Read-only file system").
   // And no denied path inside another: bubblewrap masks the outer one first and then cannot create
@@ -59,6 +59,7 @@ function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'wor
   const filesystem: Record<string, string> = Object.fromEntries(deny.map((p) => [p, 'deny']));
   if (deny.some((p) => workdir === p || workdir.startsWith(`${p}/`))) filesystem[workdir] = 'read';
   if (opts.permissions === 'draft') filesystem[join(workdir, 'drafts')] = 'write';
+  if (opts.scratchDir) filesystem[real(opts.scratchDir)] = 'write';
   return { extends: ':read-only', filesystem, network: { enabled: false } };
 }
 
@@ -152,6 +153,12 @@ export const codex: EngineAdapter = {
       // Shell commands get only the core variables (PATH, HOME, …), never anything else.
       ['shell_environment_policy.inherit', 'core'],
     );
+    if (opts.scratchDir) {
+      // Codex's own HOME sits in a denied folder, so a tool that keeps config there cannot start
+      // (shopify theme check: "Failed to access local storage"). The shell gets this folder instead.
+      const scratch = real(opts.scratchDir);
+      cfg.push(['shell_environment_policy.set', { HOME: scratch, TMPDIR: scratch }]);
+    }
     if (!opts.webAccess) cfg.push(['web_search', 'disabled']);
     if (opts.reasoning) cfg.push(['model_reasoning_effort', opts.reasoning]);
     for (const [name, s] of Object.entries(opts.mcpServers)) {
