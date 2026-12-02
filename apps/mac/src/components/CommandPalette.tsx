@@ -4,7 +4,8 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/reac
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
-import { dmName, getSelectedListRow, isMine, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
+import { askNotificationPermission, notificationPermission } from '../notify';
+import { dmName, getSelectedListRow, isMine, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
@@ -146,6 +147,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
+  const showSpend = useApp((s) => s.showSpend);
+  const theme = useApp((s) => s.theme);
+  const notify = useApp((s) => s.notify);
   const labels = useRoleLabels();
   const hits = useMessageHits(query, open);
 
@@ -317,6 +321,40 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
       { value: 'go:keys', label: 'Keyboard shortcuts', keywords: ['keys', 'hotkeys', 'help'], icon: icon('command'), stay: true, run: () => setPage('keys') },
     ];
+    // The switches from Settings, flipped from here: each row says what it does now.
+    const themes: { value: Theme; label: string }[] = [
+      { value: 'light', label: 'Light appearance' },
+      { value: 'dark', label: 'Dark appearance' },
+      { value: 'system', label: 'Appearance like your Mac' },
+    ];
+    const settingEntries: Entry[] = [
+      {
+        value: 'set:spend',
+        label: showSpend ? 'Hide spend' : 'Show spend',
+        keywords: ['spend', 'cost', 'usage', 'price', 'money', 'toggle', 'setting'],
+        icon: icon('settings'),
+        run: () => setShowSpend(!showSpend),
+      },
+      {
+        value: 'set:notify',
+        label: notify ? 'Turn off notifications' : 'Turn on notifications',
+        keywords: ['notifications', 'alerts', 'badge', 'toggle', 'setting'],
+        icon: icon('settings'),
+        run: () => {
+          setNotify(!notify);
+          if (!notify && notificationPermission() === 'default') void askNotificationPermission();
+        },
+      },
+      ...themes
+        .filter((t) => t.value !== theme)
+        .map((t) => ({
+          value: `set:theme:${t.value}`,
+          label: t.label,
+          keywords: ['appearance', 'theme', 'mode', t.value, 'setting'],
+          icon: icon('settings'),
+          run: () => setTheme(t.value),
+        })),
+    ];
     // What was said: the newest match in each thread or DM, under its title.
     const messageEntries: Entry[] = hits.flatMap((h): Entry[] => {
       // A person by email (you, or a teammate), "you" on a Mac, else an agent's role.
@@ -334,7 +372,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     // Typing the name of a screen ("all", "settings") puts Go to first, above the message matches.
     const goNamed = typed && goEntries.some((e) => wordsFilter(e, query) >= 2);
     const go = { label: 'Go to', entries: goEntries };
+    // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
+    const settings = { label: 'Settings', entries: settingEntries };
+    const settingNamed = typed && settingEntries.some((e) => fold(e.label).includes(fold(query.trim())));
     return [
+      ...(settingNamed ? [settings] : []),
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
       // thread its own actions stay first: "done" then Enter marks it done, as before.
       ...(goNamed && view.name !== 'thread' ? [go] : []),
@@ -346,6 +388,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'Agents', entries: agentEntries },
       { label: 'People', entries: peopleEntries },
       ...(goNamed ? [] : [go]),
+      // Only once something is typed ("spend", "dark"): with nothing typed the list stays short.
+      ...(typed && !settingNamed ? [settings] : []),
       // What was said, from the server a moment after typing: last, so arriving late it adds rows at
       // the end instead of pushing the highlighted one (and what Enter opens) down.
       { label: 'Messages', entries: messageEntries },
@@ -355,7 +399,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       .map((g) => (typed ? { ...g, entries: rankWithin(g.entries, query) } : g))
       .filter((g) => g.entries.length);
     // `open`: the row selected in a list is read when search opens.
-  }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing]);
+  }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);
