@@ -33,8 +33,8 @@ a live system, like your Shopify store or your Meta ads, wait for your approval
 1. Download `Crew-<version>-arm64.dmg` (Apple silicon) or `Crew-<version>.dmg`
    (Intel) from [Releases](https://github.com/pveen2/crew/releases), open it
    and drag Crew to Applications.
-2. Open Crew. Until releases are signed by Apple, macOS asks once: System
-   Settings → Privacy & Security → **Open Anyway**.
+2. Open Crew. Releases are signed and notarized by Apple, so it opens like any
+   other app and installs its own updates on restart.
 3. In **Settings → Connections**, install and sign in to the engines your
    agents use (Claude Code at least). Each opens Terminal with the right
    command.
