@@ -1109,8 +1109,13 @@ function ThreadComposer({
     try {
       await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent });
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
+      // A closed composer gets no setText: what was sent goes from its kept draft here.
       const kept = composerDrafts.get(session.id);
-      if (kept?.text === sentText && kept.files.every((f) => sentFiles.includes(f))) composerDrafts.delete(session.id);
+      if (kept) {
+        const left = { text: afterSend(kept.text, sentText), files: kept.files.filter((f) => !sentFiles.includes(f)) };
+        if (left.text || left.files.length) composerDrafts.set(session.id, left);
+        else composerDrafts.delete(session.id);
+      }
       // Only what was sent goes: anything typed or attached while it was sending stays.
       setText((t) => afterSend(t, sentText));
       images.clearSent(sentFiles);

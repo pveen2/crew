@@ -305,5 +305,9 @@ export function LocalMessageImages({ files }: { files: File[] }) {
 
 /** What stays in a composer once its message is sent: what was typed after the sent text, else all of it. */
 export function afterSend(now: string, sent: string): string {
-  return now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
+  if (!now.startsWith(sent)) return now;
+  const rest = now.slice(sent.length);
+  // Only what was typed after it, on a new line or after a space: "cat" sent while "catalog" is typed is not "alog".
+  if (rest && !/^\s/.test(rest)) return now;
+  return rest.replace(/^[ \t]*\n|^[ \t]+/, '');
 }
