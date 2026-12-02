@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
-import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, NavItem, Spinner, Text, cx } from '@crew/ui';
+import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { OnlineFace, PersonFace, RoleFace, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
@@ -83,14 +83,27 @@ function useNarrow(): boolean {
 /** Which card of the folded rail is open: one at a time. */
 type Peek = 'threads' | 'people' | null;
 
-/** Threads in the folded rail's peek; the rest are a click away in the full sidebar. */
+/** What the panel beside the rail lists, kept on this device. */
+const TAB_KEY = 'crew.sidebar.tab';
+type Tab = 'threads' | 'people';
+function loadTab(): Tab {
+  try {
+    return localStorage.getItem(TAB_KEY) === 'people' ? 'people' : 'threads';
+  } catch {
+    return 'threads';
+  }
+}
+
+/** Threads in the folded rail's peek; the rest are a click away in the panel. */
 const PEEK_ROWS = 8;
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
 
 /**
- * The whole app in one list: what waits on you first, then the other threads, then people.
+ * The nav, as in VS Code or Slack: an icon rail that always stays, and beside it a panel with the
+ * list its selected icon stands for (your threads, or your conversations). ⌘B folds only the panel,
+ * so the icons never move; folded, hovering an icon shows its list in a card.
  * Everything else (docs, closed threads, the agents) is found with search, ⌘K.
  */
 export function Sidebar({ onSearch }: { onSearch: () => void }) {
@@ -112,15 +125,27 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const canStart = connection === 'offline' && Boolean(window.crewHost?.startConductor);
   const narrow = useNarrow();
   const navOpen = useApp((s) => s.navOpen);
-  // In a narrow window the sidebar is a drawer, always the full one (whatever was chosen on a
-  // wide window), and only reachable while it is open.
+  // In a narrow window the sidebar is a drawer, always with its panel open (whatever was chosen on
+  // a wide window), and only reachable while it is open.
   const collapsed = useApp((s) => s.sidebarCollapsed) && !narrow;
-  const fullInert = narrow ? !navOpen : collapsed;
+  const drawerShut = narrow && !navOpen;
+  const panelInert = drawerShut || collapsed;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const now = useNow(1000);
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
   const [folded, toggleFolded] = useFolded();
+  const [chosenTab, setChosenTab] = useState<Tab>(loadTab);
+  // Without a team server there are no people: the panel lists threads.
+  const tab: Tab = me ? chosenTab : 'threads';
+  const setTab = (next: Tab) => {
+    setChosenTab(next);
+    try {
+      localStorage.setItem(TAB_KEY, next);
+    } catch {
+      /* storage unavailable: the choice lasts for this session */
+    }
+  };
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
@@ -157,7 +182,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   };
   const selected = (threadId: string) => view.name === 'thread' && view.threadId === threadId;
   const [openPeek, setOpenPeek] = useState<Peek>(null);
-  // A card only while the rail shows: unfolding the sidebar (⌘B) closes it.
+  // A card only while the panel is folded: unfolding it (⌘B) closes the card.
   const peekOf = (which: Exclude<Peek, null>) => ({
     open: collapsed && openPeek === which,
     onOpenChange: (next: boolean) =>
@@ -175,19 +200,34 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const threadsPeek = peekOf('threads');
   const setPeek = threadsPeek.onOpenChange;
   const peek = threadsPeek.open;
-  /** "N more": the full sidebar, with that group unfolded. */
+  /**
+   * A list icon on the rail: folded, it opens the panel on that list; open, it switches the list,
+   * and pressing the list already shown folds the panel again (as in VS Code). In the drawer it
+   * only switches.
+   */
+  const pickTab = (next: Tab) => {
+    setOpenPeek(null);
+    if (narrow) return setTab(next);
+    if (collapsed) {
+      setTab(next);
+      toggleSidebar(false);
+    } else if (tab === next) toggleSidebar(true);
+    else setTab(next);
+  };
+  /** "N more": the panel, on that list, with that group unfolded. */
   const showAll = (section: SectionId) => {
     setOpenPeek(null);
+    setTab(section === 'people' ? 'people' : 'threads');
     if (folded[section]) toggleFolded(section);
     toggleSidebar(false);
-    // Bring the group into view, its first row focused, once the sidebar has rendered it.
+    // Bring the group into view, its first row focused, once the panel has rendered it.
     requestAnimationFrame(() => {
-      const group = document.querySelector<HTMLElement>(`.sidebar-full [data-section="${section}"]`);
+      const group = document.querySelector<HTMLElement>(`.sidebar-panel [data-section="${section}"]`);
       group?.scrollIntoView({ block: 'start' });
       group?.querySelector<HTMLElement>('.cr-list-item')?.focus({ preventScroll: true });
     });
   };
-  // A row in the full sidebar (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
+  // A row in the panel (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
   const waitingRow = ({ threadId, items }: (typeof waiting)[number], surface: 'light' | 'dark') => {
     const first = items[0]!;
     const thread = threads[threadId] ?? details[threadId]?.thread;
@@ -233,15 +273,23 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       }}
     />
   );
-  const settingsLabel = me ? personName(me, people) : 'Settings';
+  const settingsLabel = me ? `Settings (${personName(me, people)})` : 'Settings';
+  /** The rail icon of the list the open panel shows. */
+  const shown = (t: Tab) => !collapsed && tab === t;
 
   return (
     <nav className={cx('sidebar', collapsed && 'sidebar--collapsed')} aria-label="Main">
-      {/* Folded: an icon rail with the same few actions. */}
-      <div className="sidebar-rail" inert={!collapsed}>
+      {/* The rail: always there, the same icons in the same place whether the panel is open or not. */}
+      <div className="sidebar-rail" inert={drawerShut}>
+        <button type="button" className="sidebar-rail-brand cr-focusable" aria-label={`${teamName}: your agents, and where they come from`} title={teamName} onClick={() => navigate({ name: 'team' })}>
+          <span className="brand-tile" aria-hidden>
+            {teamName.slice(0, 1).toUpperCase()}
+          </span>
+        </button>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
-        {/* The threads, on hover: the same rows as the full sidebar, in a card beside the rail. */}
+        <span className="sidebar-rail-sep" aria-hidden />
+        {/* Threads: picks the panel's list; folded, hover shows the same rows in a card beside the rail. */}
         <HoverPeek
           open={peek}
           onOpenChange={setPeek}
@@ -250,10 +298,15 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             <button
               type="button"
               aria-label={waiting.length ? `Threads, ${waiting.length} waiting on you` : 'Threads'}
-              className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-threads', peek && 'cr-icon-button--pressed')}
+              aria-pressed={shown('threads')}
+              className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab', shown('threads') && 'sidebar-rail-tab--shown', peek && 'cr-icon-button--pressed')}
+              onClick={(e) => {
+                e.preventDefault();
+                pickTab('threads');
+              }}
             >
               <Icon name="threads" size={15} />
-              {waiting.length ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}
+              {waiting.length ? <span className="sidebar-rail-count numeric" aria-hidden>{waiting.length > 9 ? '9+' : waiting.length}</span> : null}
             </button>
           }
         >
@@ -265,9 +318,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
               {waiting.map((w) => waitingRow(w, 'light'))}
             </section>
           )}
-          <section aria-label="Threads">
+          <section aria-label="Open threads">
             <div className={cx('sidebar-peek__heading', waiting.length > 0 && 'sidebar-peek__heading--divided')}>
-              Threads <span className="numeric">{rest.length || ''}</span>
+              Open <span className="numeric">{rest.length || ''}</span>
             </div>
             {rest.length === 0 && (
               <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
@@ -291,10 +344,10 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </div>
           ) : null}
         </HoverPeek>
-        {me ? <RailPeople unread={unreadDms} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
+        {me ? <RailPeople unread={unreadDms} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
+        <IconButton tone="dark" size="md" icon="check" label={doneCount ? `Done · ${doneCount}` : 'Done'} pressed={view.name === 'done'} onClick={() => navigate({ name: 'done' })} />
         <span className="cr-spacer" />
-        {update ? <UpdateButton info={update} rail /> : null}
-        <IconButton tone="dark" size="md" icon="settings" label="Settings" pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
+        {update ? <UpdateButton info={update} /> : null}
         {canStart ? (
           <IconButton tone="dark" size="md" icon={starting ? 'clock' : 'play'} label={starting ? 'Starting conductor…' : 'Start conductor'} disabled={starting} onClick={() => void startConductor()} />
         ) : connection !== 'online' && (
@@ -303,67 +356,63 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
           </span>
         )}
+        <button
+          type="button"
+          className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-me', view.name === 'settings' && 'cr-icon-button--pressed')}
+          aria-label={settingsLabel}
+          aria-current={view.name === 'settings' ? 'page' : undefined}
+          title={settingsLabel}
+          onClick={() => navigate({ name: 'settings' })}
+        >
+          {me ? <PersonFace email={me} size={20} /> : <Icon name="settings" size={15} />}
+        </button>
       </div>
 
-      <div className="sidebar-full" inert={fullInert}>
-        <div className="sidebar-top">
-          <button type="button" className="sidebar-brand" title="Team: your agents, and where they come from" onClick={() => navigate({ name: 'team' })}>
-            <span className="brand-tile" aria-hidden>
-              {teamName.slice(0, 1).toUpperCase()}
-            </span>
-            <Text as="span" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
-              {teamName}
-            </Text>
-          </button>
-          <span className="cr-spacer" />
-          <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
-          <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
+      {/* The panel: the list the rail's selected icon stands for. ⌘B folds it. */}
+      <div className="sidebar-panel" inert={panelInert}>
+        <div className="sidebar-panel__head">
+          <Text as="h2" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
+            {tab === 'people' ? 'People' : 'Threads'}
+          </Text>
         </div>
 
         <div className="sidebar-threads">
-          {waiting.length > 0 && (
-            <section className="sidebar-group" aria-label="Needs you">
-              <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
-              {!folded.waiting && waiting.map((w) => waitingRow(w, 'dark'))}
-            </section>
+          {tab === 'people' ? (
+            <People />
+          ) : (
+            <>
+              {waiting.length > 0 && (
+                <section className="sidebar-group" aria-label="Needs you">
+                  <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
+                  {!folded.waiting && waiting.map((w) => waitingRow(w, 'dark'))}
+                </section>
+              )}
+
+              <section className="sidebar-group" aria-label="Open threads" data-section="threads">
+                <SectionHeader label="Open" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
+                {!folded.threads && rest.length === 0 && (
+                  <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
+                    {waiting.length
+                      ? 'Nothing else is open.'
+                      : me && Object.keys(threads).length
+                        ? 'None of yours. Search (⌘K) finds the team’s.'
+                        : 'No threads yet. Start one with +.'}
+                  </Text>
+                )}
+                {!folded.threads && rest.map((t) => threadRow(t, 'dark'))}
+                {!folded.threads && doneCount > 0 && (
+                  <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
+                    Show done · {doneCount}
+                  </button>
+                )}
+              </section>
+            </>
           )}
-
-          <section className="sidebar-group" aria-label="Threads" data-section="threads">
-            <SectionHeader label="Threads" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
-            {!folded.threads && rest.length === 0 && (
-              <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-                {waiting.length
-                  ? 'Nothing else is open.'
-                  : me && Object.keys(threads).length
-                    ? 'None of yours. Search (⌘K) finds the team’s.'
-                    : 'No threads yet. Start one with +.'}
-              </Text>
-            )}
-            {!folded.threads && rest.map((t) => threadRow(t, 'dark'))}
-            {!folded.threads && doneCount > 0 && (
-              <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
-                Show done · {doneCount}
-              </button>
-            )}
-          </section>
-
-          {me ? <People folded={Boolean(folded.people)} onToggle={() => toggleFolded('people')} /> : null}
         </div>
 
-        <div className="sidebar-footer">
-          {update ? <UpdateButton info={update} /> : null}
-          <button
-            type="button"
-            className="sidebar-account cr-focusable"
-            aria-current={view.name === 'settings' ? 'page' : undefined}
-            title="Settings"
-            onClick={() => navigate({ name: 'settings' })}
-          >
-            {me ? <PersonFace email={me} size={18} /> : <Icon name="settings" size={16} />}
-            <span className="sidebar-account__name">{settingsLabel}</span>
-          </button>
-          {/* Only shown when something is off; being connected is the normal state. */}
-          {connection !== 'online' && (
+        {/* Only shown when something is off; being connected is the normal state. */}
+        {connection !== 'online' && (
+          <div className="sidebar-footer">
             <div className={`sidebar-conn sidebar-conn--${connection}`}>
               <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
               <span role="status">{connection === 'connecting' ? 'Connecting…' : 'Conductor offline'}</span>
@@ -373,14 +422,14 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                 </Button>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </nav>
   );
 }
 
-/** One install at a time, shared by the full sidebar and the rail. */
+/** One install at a time. */
 let installing = false;
 const installListeners = new Set<() => void>();
 const setInstalling = (on: boolean) => {
@@ -394,14 +443,14 @@ const useInstalling = () =>
   );
 
 /**
- * Shows while a new Crew is waiting (new commits on main, or a new release of the installed app).
- * Plain sidebar gray; the red dot says it is new, as on the rail's inbox. Clicking installs it
- * and Crew restarts. Settings → Updates does the same, with the version.
+ * Shows on the rail while a new Crew is waiting (new commits on main, or a new release of the
+ * installed app), with a red dot to say it is new. Clicking installs it and Crew restarts.
+ * Settings → Updates does the same, with the version.
  */
-function UpdateButton({ info, rail }: { info: UpdateInfo; rail?: boolean }) {
+function UpdateButton({ info }: { info: UpdateInfo }) {
   const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
   const busy = useInstalling();
-  const title = info.title;
+  const title = info.badge ? `${info.title} (${info.badge})` : info.title;
   const install = async () => {
     if (installing) return;
     if (info.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
@@ -417,25 +466,11 @@ function UpdateButton({ info, rail }: { info: UpdateInfo; rail?: boolean }) {
     setInstalling(false);
     window.alert(`Could not update:\n${error}`);
   };
-  if (rail) {
-    return (
-      <span className="sidebar-rail-item">
-        <IconButton tone="dark" size="md" icon={busy ? 'clock' : 'arrowUp'} label={busy ? 'Updating Crew…' : title} disabled={busy} onClick={() => void install()} />
-        {busy ? null : <span className="cr-dot cr-dot--notification" aria-hidden />}
-      </span>
-    );
-  }
   return (
-    <NavItem
-      icon="arrowUp"
-      dot={!busy}
-      label="Update Crew"
-      className="sidebar-update"
-      title={title}
-      disabled={busy}
-      onClick={() => void install()}
-      suffix={<span className="sidebar-update__badge">{busy ? <Spinner size={11} label="Updating" /> : info.badge}</span>}
-    />
+    <span className="sidebar-rail-item">
+      <IconButton tone="dark" size="md" icon={busy ? 'clock' : 'arrowUp'} label={busy ? 'Updating Crew…' : title} disabled={busy} onClick={() => void install()} />
+      {busy ? null : <span className="cr-dot cr-dot--notification" aria-hidden />}
+    </span>
   );
 }
 
@@ -521,27 +556,18 @@ function ThreadRow({
   );
 }
 
-/** Direct messages (team server): one row per conversation, laid out like a thread, bold while unread. */
-function People({ folded, onToggle }: { folded: boolean; onToggle: () => void }) {
+/** Direct messages (team server), the panel's People list: one row per conversation, laid out like a thread, bold while unread. */
+function People() {
   const view = useApp((s) => s.view);
-  const me = useApp((s) => s.me);
-  const seen = useApp((s) => s.dmSeen);
   const now = useNow(30_000);
   const list = useDmList();
-
-  // Folded, the heading still says when a message came in.
-  const unread = list.filter((d) => !(view.name === 'dm' && view.dmId === d.id) && dmUnread(d, seen, me)).length;
   return (
     <section className="sidebar-group" aria-label="People" data-section="people">
-      <SectionHeader
-        label="People"
-        unread={folded && unread > 0}
-        folded={folded}
-        onToggle={onToggle}
-      />
-      {!folded && list.map((d) => <DmRow key={d.id} dm={d} surface="dark" now={now} />)}
+      {list.map((d) => (
+        <DmRow key={d.id} dm={d} surface="dark" now={now} />
+      ))}
       {/* No button on the heading: New message is ⇧⌘N and ⌘K. With no conversations yet, a quiet row starts one. */}
-      {!folded && list.length === 0 && (
+      {list.length === 0 && (
         <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'message' ? 'page' : undefined} onClick={() => navigate({ name: 'message' })}>
           Message someone
         </button>
@@ -596,17 +622,23 @@ function DmRow({ dm, surface, now, onOpen }: { dm: Dm; surface: 'light' | 'dark'
   );
 }
 
-/** Conversations in the folded rail's peek; the rest are in the full sidebar. */
+/** Conversations in the folded rail's peek; the rest are in the panel. */
 const PEEK_DMS = 8;
 
-/** The chats icon of the folded rail: hover shows your conversations, like the threads icon does. */
+/** The rail's People icon: picks the panel's list; folded, hover shows your conversations, like the threads icon does. */
 function RailPeople({
   unread,
   open: peek,
   onOpenChange: setPeek,
   onMore,
+  shown,
+  onPick,
 }: {
   unread: number;
+  /** The panel is open on People. */
+  shown: boolean;
+  /** Pressed: the panel on People (see pickTab). */
+  onPick: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onMore: () => void;
@@ -624,10 +656,16 @@ function RailPeople({
         <button
           type="button"
           aria-label={unread ? `People, ${unread} unread` : 'People'}
+          aria-pressed={shown}
           className={cx(
-            'cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-threads',
-            (peek || view.name === 'message' || view.name === 'dm') && 'cr-icon-button--pressed',
+            'cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab',
+            shown && 'sidebar-rail-tab--shown',
+            (peek || (!shown && (view.name === 'message' || view.name === 'dm'))) && 'cr-icon-button--pressed',
           )}
+          onClick={(e) => {
+            e.preventDefault();
+            onPick();
+          }}
         >
           <Icon name="chats" size={15} />
           {unread ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}

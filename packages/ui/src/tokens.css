@@ -214,8 +214,9 @@
   --cr-focus-ring-offset: 1px;
 
   /* ---------------------------------------------------------------- layout */
-  --cr-width-sidebar: 268px;
-  --cr-width-sidebar-rail: 40px;
+  /* The nav: the rail always shows; the panel beside it folds (⌘B). */
+  --cr-width-sidebar: 256px;
+  --cr-width-sidebar-rail: 48px;
   --cr-width-inbox-list: 380px;
   --cr-width-inbox-list-min: 300px;
   --cr-width-pane-main: 460px;

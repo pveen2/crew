@@ -63,13 +63,15 @@ body,
 
 /* ------------------------------------------------------------------ sidebar */
 
-/* The nav folds between the full sidebar and an icon rail. Both live inside
-   it; the nav's width animates and clips whichever one is leaving. */
+/* The nav, as in VS Code or Slack: an icon rail that always stays, and beside it the panel with
+   the list its selected icon stands for. Folding (⌘B) animates the nav's width and clips the
+   panel; the rail never moves, so folded and open read as one layout. */
 .sidebar {
   position: relative;
-  flex: 0 0 var(--cr-width-sidebar);
-  width: var(--cr-width-sidebar);
+  flex: 0 0 calc(var(--cr-width-sidebar-rail) + var(--cr-width-sidebar));
+  width: calc(var(--cr-width-sidebar-rail) + var(--cr-width-sidebar));
   min-height: 0;
+  display: flex;
   overflow: hidden;
   transition:
     flex-basis var(--cr-duration-medium) var(--cr-easing),
@@ -79,36 +81,106 @@ body,
   flex-basis: var(--cr-width-sidebar-rail);
   width: var(--cr-width-sidebar-rail);
 }
-.sidebar-full,
 .sidebar-rail {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  transition: opacity var(--cr-duration-medium) var(--cr-easing);
-}
-.sidebar-full {
-  width: var(--cr-width-sidebar);
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: var(--cr-space-025);
-  padding: var(--cr-space-150) var(--cr-space-150) var(--cr-space-100) var(--cr-space-100);
-  color: var(--cr-color-text-sidebar);
-}
-.sidebar--collapsed .sidebar-full,
-.sidebar:not(.sidebar--collapsed) .sidebar-rail {
-  opacity: 0;
-  pointer-events: none;
-}
-.sidebar-rail {
+  flex: 0 0 var(--cr-width-sidebar-rail);
   width: var(--cr-width-sidebar-rail);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--cr-space-050);
   padding: var(--cr-space-150) 0 var(--cr-space-100);
   color: var(--cr-color-text-sidebar);
+}
+.sidebar-panel {
+  flex: 0 0 var(--cr-width-sidebar);
+  width: var(--cr-width-sidebar);
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-025);
+  padding: var(--cr-space-150) var(--cr-space-150) var(--cr-space-100) var(--cr-space-150);
+  border-left: 1px solid var(--cr-color-border-sidebar-divider);
+  color: var(--cr-color-text-sidebar);
+  transition: opacity var(--cr-duration-medium) var(--cr-easing);
+}
+.sidebar--collapsed .sidebar-panel {
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar-panel__head {
+  display: flex;
+  align-items: center;
+  min-height: var(--cr-height-control-lg);
+  padding: 0 var(--cr-space-200) var(--cr-space-150);
+  box-sizing: content-box;
+}
+.sidebar-panel__head h2 {
+  margin: 0;
+}
+/* The team tile on top of the rail: opens the Team screen. */
+.sidebar-rail-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--cr-height-control-md);
+  height: var(--cr-height-control-lg);
+  margin-bottom: var(--cr-space-100);
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-250);
+  background: none;
+  cursor: pointer;
+}
+.sidebar-rail-brand:hover {
+  background: var(--cr-color-bg-sidebar-hover);
+}
+.sidebar-rail-sep {
+  flex: 0 0 auto;
+  width: var(--cr-space-400);
+  height: 1px;
+  margin: var(--cr-space-100) 0;
+  background: var(--cr-color-border-sidebar-divider);
+}
+/* Threads and People: pick the panel's list. The one it shows is raised. */
+.sidebar-rail-tab {
+  position: relative;
+}
+.sidebar-rail-tab--shown,
+.sidebar-rail-tab--shown:hover {
+  background: var(--cr-color-bg-sidebar-raised);
+  color: var(--cr-color-text-sidebar-strong);
+  box-shadow: var(--cr-shadow-sidebar-raised);
+}
+.sidebar-rail-tab .cr-dot--notification {
+  top: var(--cr-space-100);
+  right: var(--cr-space-100);
+  pointer-events: none;
+}
+/* What waits on you, as a number: the same count as the panel's Needs you. */
+.sidebar-rail-count {
+  position: absolute;
+  top: calc(-1 * var(--cr-space-075));
+  right: calc(-1 * var(--cr-space-100));
+  min-width: var(--cr-space-350);
+  height: var(--cr-space-350);
+  padding: 0 var(--cr-space-075);
+  box-sizing: border-box;
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-dot-notification);
+  box-shadow: 0 0 0 2px var(--cr-color-bg-sidebar);
+  color: var(--cr-color-text-on-fill);
+  font-size: var(--cr-font-size-275);
+  font-weight: var(--cr-font-weight-semibold);
+  line-height: var(--cr-space-350);
+  text-align: center;
+  pointer-events: none;
+}
+/* You, at the bottom of the rail: opens Settings. */
+.sidebar-rail-me {
+  margin-top: var(--cr-space-100);
 }
 .sidebar-rail-item {
   position: relative;
@@ -119,14 +191,6 @@ body,
   right: var(--cr-space-100);
   /* A click on the dot goes to the button under it. */
   pointer-events: none;
-}
-/* The threads and chats icons: hover shows them in a card beside the rail (HoverPeek). */
-.sidebar-rail-threads {
-  position: relative;
-}
-.sidebar-rail-threads .cr-dot--notification {
-  top: var(--cr-space-100);
-  right: var(--cr-space-100);
 }
 .sidebar-peek__heading {
   display: flex;
@@ -179,35 +243,9 @@ body,
 }
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
-  .sidebar-full,
-  .sidebar-rail {
+  .sidebar-panel {
     transition: none;
   }
-}
-.sidebar-top {
-  display: flex;
-  align-items: center;
-  gap: var(--cr-space-050);
-  min-height: var(--cr-height-control-lg);
-  padding-bottom: var(--cr-space-250);
-  box-sizing: content-box;
-}
-.sidebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--cr-space-225);
-  height: var(--cr-height-control-lg);
-  padding: 0 var(--cr-space-200);
-  /* A button (opens the Team screen) that looks like the brand mark. */
-  border: 0;
-  border-radius: var(--cr-radius-250);
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.sidebar-brand:hover {
-  background: var(--cr-color-bg-sidebar-hover);
 }
 .team-form {
   padding: var(--cr-space-400);
@@ -342,49 +380,6 @@ body,
 .sidebar-footer {
   padding-top: var(--cr-space-150);
   margin-top: var(--cr-space-150);
-}
-/* Update Crew: only while a new version waits. Clicking installs it. */
-.sidebar-update__badge {
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--cr-font-size-288);
-  color: var(--cr-color-text-sidebar-secondary);
-}
-.sidebar-update:not(:disabled):hover .sidebar-update__badge {
-  color: var(--cr-color-text-sidebar-strong);
-}
-/* Your name (or Settings on a Mac with nobody signed in): opens Settings. */
-.sidebar-account {
-  display: flex;
-  align-items: center;
-  gap: var(--cr-space-250);
-  width: 100%;
-  height: var(--cr-height-nav);
-  padding: 0 var(--cr-space-250);
-  border: 0;
-  border-radius: var(--cr-radius-250);
-  background: none;
-  color: var(--cr-color-text-sidebar);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.sidebar-account:hover {
-  background: var(--cr-color-bg-sidebar-hover);
-}
-.sidebar-account[aria-current='page'] {
-  background: var(--cr-color-bg-sidebar-selected);
-  color: var(--cr-color-text-sidebar-strong);
-}
-.sidebar-account__name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sidebar-account .cr-dot {
-  position: static;
 }
 .sidebar-conn {
   display: flex;
@@ -1729,7 +1724,7 @@ body,
     display: none !important;
   }
 
-  /* The sidebar is a drawer over the page; the icon rail is not used. */
+  /* The sidebar is a drawer over the page: the rail, and the panel always open beside it. */
   .sidebar,
   .sidebar--collapsed {
     position: fixed;
@@ -1748,13 +1743,13 @@ body,
   .nav-open .sidebar {
     transform: none;
   }
-  .sidebar-rail,
   .sidebar .cr-nav-item__shortcut {
     display: none;
   }
-  .sidebar .sidebar-full {
-    position: static;
-    width: 100%;
+  .sidebar .sidebar-panel {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
     height: 100%;
     /* A short screen (landscape): the whole menu scrolls, so the footer stays reachable. */
     overflow-y: auto;
@@ -1860,7 +1855,7 @@ body,
   }
 
   /* The menu: taller rows, room around the list, the active row clearly marked. */
-  .sidebar-full {
+  .sidebar-panel {
     padding: var(--cr-space-200) var(--cr-space-200) var(--cr-space-200);
   }
   .sidebar .cr-nav-item {
@@ -1877,7 +1872,7 @@ body,
   }
   @media (min-height: 640px) {
     /* Room enough: only the thread list scrolls, the footer stays put. */
-    .sidebar .sidebar-full {
+    .sidebar .sidebar-panel {
       overflow-y: hidden;
     }
     .sidebar-threads {
