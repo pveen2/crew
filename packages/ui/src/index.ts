@@ -14,4 +14,4 @@ export { TextField, Composer, ChipSelect, type TextFieldProps, type ComposerProp
 export { ListItem, NavItem, type ListItemProps, type NavItemProps } from './ListItem';
 export { Banner, Disclosure } from './misc';
 export { Switch } from './Switch';
-export { Tip, ActionMenu, HoverPeek, Modal, Toasts, toast, type ActionMenuItem } from './overlays';
+export { Tip, ActionMenu, ContextMenu, HoverPeek, Modal, Toasts, toast, type ActionMenuItem } from './overlays';

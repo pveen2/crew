@@ -91,7 +91,7 @@ const askedForThread = new Set<string>();
 
 /**
  * The whole app in one list: what waits on you first, then the other threads, then people.
- * Everything else (docs, closed threads, the agents) is found with search, ⌘K.
+ * Docs have their own page (the button by Search); closed threads and the agents are found with search, ⌘K.
  */
 export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
@@ -117,6 +117,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const collapsed = useApp((s) => s.sidebarCollapsed) && !narrow;
   const fullInert = narrow ? !navOpen : collapsed;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
+  // Docs are something you look at when you want to: the button has no unread dot (the cards do).
+  const docsButton = <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />;
   const labels = useRoleLabels();
   const now = useNow(1000);
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
@@ -242,6 +244,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="sidebar-rail" inert={!collapsed}>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
+        {docsButton}
         {/* The threads, on hover: the same rows as the full sidebar, in a card beside the rail. */}
         <HoverPeek
           open={peek}
@@ -319,6 +322,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </Text>
           </button>
           <span className="cr-spacer" />
+          {docsButton}
           <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
           <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         </div>

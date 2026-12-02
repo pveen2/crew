@@ -16,6 +16,14 @@ const paths = {
     </>
   ),
   threads: <path d="M4 6h16M4 12h10M4 18h7" />,
+  gallery: (
+    <>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.75" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.75" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.75" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.75" />
+    </>
+  ),
   inbox: (
     <>
       <path d="M22 12h-6l-2 3h-4l-2-3H2" />

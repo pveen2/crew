@@ -3394,3 +3394,175 @@ body,
     max-width: calc(100% - 380px - var(--cr-gap-window));
   }
 }
+
+/* ------------------------------------------------------------------ docs */
+
+/* Docs: a shelf of previews. Cards have no frame of their own: the preview, and two lines under it. */
+.docs-count {
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+}
+.docs-page {
+  padding: 0 var(--cr-space-500) var(--cr-space-800);
+}
+.docs-group__label {
+  margin: var(--cr-space-400) 0 var(--cr-space-250);
+  font-size: var(--cr-font-size-300);
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text-secondary);
+}
+.docs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  gap: var(--cr-space-500) var(--cr-space-400);
+}
+.docs-card {
+  position: relative;
+  min-width: 0;
+}
+.docs-card__open {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.docs-thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  display: flex;
+  align-items: flex-end;
+  padding: var(--cr-space-300) var(--cr-space-400) 0;
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface-tertiary);
+  box-shadow: inset 0 0 0 1px var(--cr-color-border-faint);
+  overflow: hidden;
+  transition: box-shadow var(--cr-duration-fast) var(--cr-easing);
+}
+.docs-card__open:hover .docs-thumb,
+.docs-card__open:focus-visible .docs-thumb {
+  box-shadow:
+    inset 0 0 0 1px var(--cr-color-border-faint),
+    0 0 0 3px var(--cr-color-border-subtle);
+}
+/* The doc's page: a sheet rising from the bottom of the card. */
+.docs-thumb__sheet {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--cr-radius-200) var(--cr-radius-200) 0 0;
+  background: var(--cr-color-bg-surface);
+  box-shadow:
+    0 0 0 1px var(--cr-color-border-subtle),
+    0 2px 8px var(--cr-black-alpha-05);
+  overflow: hidden;
+}
+.docs-thumb__scaled {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--cr-duration-medium) var(--cr-easing);
+}
+.docs-thumb__scaled--shown {
+  opacity: 1;
+}
+/* An agent's HTML page stays light (as in the doc page), so its sheet is white in dark mode too. */
+.docs-thumb__scaled iframe {
+  display: block;
+  width: 100%;
+  height: 900px;
+  border: 0;
+  background: #fff;
+}
+.docs-thumb__md {
+  max-width: none;
+  margin: 0;
+  padding: var(--cr-space-800) var(--cr-space-800) 0;
+}
+.docs-thumb__icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--cr-color-text-tertiary);
+}
+.docs-card__meta {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-250) var(--cr-space-050) 0;
+  min-width: 0;
+}
+.docs-card__meta > .cr-face,
+.docs-card__meta > svg {
+  margin-top: 1px;
+  flex: 0 0 auto;
+}
+.docs-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-050);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.docs-card__title {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  min-width: 0;
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text);
+}
+.docs-card__title-text,
+.docs-card__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.docs-card__sub {
+  font-size: var(--cr-font-size-300);
+  color: var(--cr-color-text-secondary);
+}
+/* Share on the card's corner, while it is hovered or focused (or its link is live: "Shared"). */
+.docs-card__share {
+  position: absolute;
+  top: var(--cr-space-200);
+  right: var(--cr-space-200);
+  opacity: 0;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.docs-card:hover .docs-card__share,
+.docs-card:focus-within .docs-card__share,
+.docs-card__share:has([aria-pressed='true']) {
+  opacity: 1;
+}
+.docs-card__share .cr-button {
+  box-shadow: var(--cr-shadow-card-elevated);
+}
+.docs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-800) var(--cr-space-400);
+  color: var(--cr-color-text-tertiary);
+  text-align: center;
+}
+@media (max-width: 760px) {
+  .docs-page {
+    padding: 0 var(--cr-space-300) var(--cr-space-600);
+  }
+  .docs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--cr-space-400) var(--cr-space-300);
+  }
+}

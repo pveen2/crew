@@ -171,6 +171,8 @@ export interface ThreadData {
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
+  /** Docs: every doc agents made, newest first, one per thread. */
+  | { name: 'docs' }
   | { name: 'team' }
   | { name: 'settings' }
   | { name: 'thread'; threadId: string; sessionId?: string }
@@ -274,6 +276,10 @@ export interface AppState {
   previewWidth: number | null;
   /** Docs the owner was shown, by id. Null until loaded. */
   docs: Record<string, DocSummary> | null;
+  /** Which docs this Mac has opened (see isNewDoc). Kept on this Mac only. */
+  docsSeen: DocsSeen;
+  /** Docs page: only docs from your threads, or the whole team's (team server). Kept on this Mac. */
+  docsScope: DocsScope;
   /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
@@ -299,7 +305,8 @@ function viewFromHash(): View {
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
   if (name === 'done' || name === 'team' || name === 'settings') return { name };
-  // Screens that are gone (Threads, Inbox, Docs, Agents) land on New thread; an old link to a doc
+  if (name === 'docs' && !a) return { name };
+  // Screens that are gone (Threads, Inbox, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
 }
@@ -321,6 +328,77 @@ function hashOf(view: View): string {
 let linkedDocHash = location.hash.startsWith('#docs/') ? location.hash : '';
 /** Where the app started (set once the state exists), to tell whether the owner moved before the link opened. */
 let linkedDocSince = '';
+
+/**
+ * Docs this Mac has opened. A doc is new (a dot on it and on the Docs button) when it was shown
+ * after `since` (the first time this Mac kept track, so older docs don't all start out new) and
+ * has not been opened here since.
+ */
+export interface DocsSeen {
+  since: number;
+  ids: Record<string, true>;
+}
+const DOCS_SEEN_KEY = 'crew.docs.seen';
+function loadDocsSeen(): DocsSeen {
+  try {
+    const v = JSON.parse(localStorage.getItem(DOCS_SEEN_KEY) ?? 'null') as DocsSeen | null;
+    if (v && typeof v.since === 'number' && v.ids && typeof v.ids === 'object') return v;
+  } catch {
+    /* unreadable: start over */
+  }
+  const fresh: DocsSeen = { since: Date.now(), ids: {} };
+  try {
+    localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(fresh));
+  } catch {
+    /* storage unavailable: kept for this session */
+  }
+  return fresh;
+}
+
+export function isNewDoc(doc: Pick<DocSummary, 'id' | 'shownAt'>, seen: DocsSeen): boolean {
+  return doc.shownAt > seen.since && !seen.ids[doc.id];
+}
+
+/** A doc was opened: it is no longer new. */
+export function markDocSeen(id: string): void {
+  if (state.docsSeen.ids[id]) return;
+  const docsSeen = { ...state.docsSeen, ids: { ...state.docsSeen.ids, [id]: true as const } };
+  // Docs shown before `since` never count as new, so they need no entry: the list stays small.
+  if (state.docs) for (const k of Object.keys(docsSeen.ids)) if (state.docs[k] && state.docs[k].shownAt <= docsSeen.since) delete docsSeen.ids[k];
+  set({ docsSeen });
+  try {
+    localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(docsSeen));
+  } catch {
+    /* not kept: the dot comes back after a restart */
+  }
+}
+
+export type DocsScope = 'mine' | 'team';
+const DOCS_SCOPE_KEY = 'crew.docs.scope';
+function loadDocsScope(): DocsScope {
+  try {
+    return localStorage.getItem(DOCS_SCOPE_KEY) === 'team' ? 'team' : 'mine';
+  } catch {
+    return 'mine';
+  }
+}
+export function setDocsScope(docsScope: DocsScope): void {
+  set({ docsScope });
+  try {
+    localStorage.setItem(DOCS_SCOPE_KEY, docsScope);
+  } catch {
+    /* kept for this session */
+  }
+}
+
+/**
+ * Is a doc from one of your threads? Like isMine: everything is yours without a team server, and
+ * so is a doc whose thread an older conductor did not describe.
+ */
+export function isMyDoc(doc: DocSummary, me: string | null): boolean {
+  if (!me || doc.threadCreatedBy === undefined) return true;
+  return doc.threadCreatedBy === me || Boolean(doc.threadPeople?.includes(me));
+}
 
 const READ_KEY = 'crew.inbox.read';
 function loadRead(): Record<string, true> {
@@ -519,6 +597,8 @@ let state: AppState = {
   previewDevice: 'desktop',
   previewWidth: loadWidth(PREVIEW_WIDTH_KEY),
   docs: null,
+  docsSeen: loadDocsSeen(),
+  docsScope: loadDocsScope(),
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
@@ -1743,8 +1823,34 @@ export function selectPreview(threadId: string, previewId: string): void {
   });
 }
 
+/**
+ * Takes a thread's docs off the Docs page (archives every version; the conductor picks them), or
+ * brings `doc` back. Only the page changes: the docs stay in their thread, in search, and readable
+ * by agents. Shown at once; put back if the server says no.
+ */
+export async function setDocThreadArchived(doc: DocSummary, archived: boolean): Promise<void> {
+  const before = state.docs;
+  const at = archived ? Date.now() : null;
+  set((s) => {
+    if (!s.docs) return {};
+    const docs = { ...s.docs };
+    for (const d of Object.values(docs)) {
+      if (archived ? d.threadId === doc.threadId && !d.archivedAt : d.id === doc.id) docs[d.id] = { ...d, archivedAt: at };
+    }
+    return { docs };
+  });
+  try {
+    const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(doc.id)}/archive`, { archived, thread: archived });
+    set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+  } catch (err) {
+    if (before) set({ docs: { ...(state.docs ?? before), ...Object.fromEntries(Object.values(before).filter((d) => d.threadId === doc.threadId).map((d) => [d.id, d])) } });
+    throw err;
+  }
+}
+
 /** Opens a doc as a page in the thread it came from (from search, or the Team page). */
 export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise<void> {
+  markDocSeen(doc.id);
   navigate({ name: 'thread', threadId: doc.threadId });
   // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
   set({ previewOpen: false, chatBeside: false });

@@ -9,6 +9,7 @@ import { LinkPrompt } from './components/LinkPrompt';
 import { ThreadView } from './components/ThreadView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
+import { DocsView } from './components/DocsView';
 import { SettingsView } from './components/SettingsView';
 import { DoneView, NewThreadView, StartingThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
@@ -160,6 +161,7 @@ export function App() {
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
           {view.name === 'starting' && <StartingThreadView />}
           {view.name === 'done' && <DoneView />}
+          {view.name === 'docs' && <DocsView />}
           {view.name === 'team' && <TeamView />}
           {view.name === 'settings' && <SettingsView />}
           {view.name === 'thread' && <ThreadView key={view.threadId} threadId={view.threadId} sessionId={view.sessionId} />}
