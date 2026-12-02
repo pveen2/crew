@@ -348,7 +348,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </div>
           ) : null}
         </HoverPeek>
-        {/* Boards: moodboards of pinned images. */}
+        {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
+        {/* Boards: moodboards of pinned images. A place, like Docs: after the conversations, before Docs. */}
         <Tip content="Boards">
           <button
             type="button"
@@ -360,7 +361,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             <Icon name="pin" size={15} />
           </button>
         </Tip>
-        {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         {/* A place, like Threads and Chats, so below the line; last, as you look at it when you want to. The button has no unread dot (the cards do). */}
         <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
         <span className="cr-spacer" />
