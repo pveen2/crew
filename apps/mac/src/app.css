@@ -962,6 +962,12 @@ body,
   opacity: 1;
   pointer-events: auto;
 }
+/* The row the keys are on, as Linear's cursor: lit even when it got focus from a click or on open.
+   While the pointer is over the list, only the row under it is lit. */
+.threads-list:not(:hover) .thread-row > .cr-list-item:focus {
+  background: var(--cr-color-bg-fill-hover);
+  --cr-face-ring: var(--cr-color-bg-fill-hover);
+}
 .thread-row:hover .cr-list-item__meta,
 .thread-row:focus-within .cr-list-item__meta {
   visibility: hidden;
@@ -3684,4 +3690,20 @@ body,
 /* The heading takes the focus when the last card goes; no ring, it is not a control. */
 .docs-heading:focus {
   outline: none;
+}
+
+/* An agent's card on the Team page: what it does, in up to two lines rather than cut after a few words. */
+.role-card__about {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* Pointer on another row: the keyboard's row keeps its date and hides its action, so one row offers it. */
+.threads-list:hover .thread-row:not(:hover):focus-within .thread-row__action {
+  opacity: 0;
+  pointer-events: none;
+}
+.threads-list:hover .thread-row:not(:hover):focus-within .cr-list-item__meta {
+  visibility: visible;
 }

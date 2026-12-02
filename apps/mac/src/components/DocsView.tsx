@@ -8,7 +8,7 @@ import { DocShareButton } from './ShareDialog';
 
 /**
  * Docs: everything agents made, as a shelf of previews. One card per thread (its newest version),
- * newest first, under Today / This week / This month / Earlier. Opening a card reads the doc in its
+ * newest first, under Today / Last 7 days / Last 30 days / Older. Opening a card reads the doc in its
  * thread. Share is on the card; a right-click (or ⌘⌫) removes it from the page, with Undo. Mine /
  * Team shows on a team server only.
  */
@@ -118,9 +118,9 @@ function groupLabel(ts: number, now: number): string {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   if (ts >= today.getTime()) return 'Today';
-  if (ts >= today.getTime() - 6 * DAY) return 'This week';
-  if (ts >= today.getTime() - 29 * DAY) return 'This month';
-  return 'Earlier';
+  if (ts >= today.getTime() - 6 * DAY) return 'Last 7 days';
+  if (ts >= today.getTime() - 29 * DAY) return 'Last 30 days';
+  return 'Older';
 }
 
 /** Arrow keys move between cards, row by row as the grid lays them out. */
