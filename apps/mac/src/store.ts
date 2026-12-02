@@ -1686,8 +1686,12 @@ export async function openLinkedDoc(hash = location.hash, since = place()): Prom
 export function openAsPreview(threadId: string, doc: PreviewDoc): void {
   set((s) => {
     const list = (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== doc.id);
+    // Opened again after its tab was closed: it is back.
+    const closed = { ...(s.closedPreviews[threadId] ?? {}) };
+    delete closed[doc.id];
     return {
       extraPreviews: { ...s.extraPreviews, [threadId]: [...list, doc] },
+      closedPreviews: { ...s.closedPreviews, [threadId]: closed },
       preview: { ...s.preview, [threadId]: doc.id },
       previewOpen: true,
     };
@@ -1736,6 +1740,9 @@ export function newTabHere(): void {
  * with no tab left the chat comes back.
  */
 export function closePreview(threadId: string, id: string, shown: boolean, next?: string): void {
+  // The lead's chat may have been left on this tab (closed now from a specialist's): it reopens on the neighbour.
+  const kept = docPlaces[threadId];
+  if (kept?.doc === id) saveDocPlace(threadId, next ? { ...kept, doc: next } : undefined);
   set((s) => {
     const web = (s.extraPreviews[threadId] ?? []).some((d) => d.id === id && d.format === 'web');
     return {

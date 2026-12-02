@@ -36,7 +36,7 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:page-notes-event', listener);
     return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
   },
-  /** ⌘T pressed while a browser tab's page has focus; returns an unsubscribe. */
+  /** ⌘T, wherever focus is (main.cjs); returns an unsubscribe. */
   onNewTab: (cb) => {
     const listener = () => cb();
     ipcRenderer.on('crew:new-tab', listener);

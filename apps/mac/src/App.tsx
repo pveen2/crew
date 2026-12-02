@@ -27,7 +27,8 @@ export function App() {
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
-  // ⌘T: a new browser tab in the open thread; from inside a web page it comes through main.cjs.
+  // ⌘T: a new browser tab in the open thread. main.cjs catches the key wherever focus is (and then
+  // the page never sees it); the listener here is for a key that reaches the app all the same.
   useEffect(() => {
     if (!window.crewHost) return;
     const onKey = (e: KeyboardEvent) => {

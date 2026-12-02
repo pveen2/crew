@@ -501,14 +501,18 @@ function createWindow(openHash) {
       webviewTag: false,
     });
   });
-  win.webContents.on('did-attach-webview', (_e, guest) => {
-    pageNotes.watchKeys(guest, win.webContents);
-    // ⌘T in a page is Crew's: a new browser tab, as when the app itself has focus.
-    guest.on('before-input-event', (e, input) => {
+  // ⌘T is Crew's: a new browser tab in the open thread. Watched here, not in the page's JavaScript,
+  // so it also works with focus in a doc's frame or in a browser tab's page.
+  const newTabKey = (contents) =>
+    contents.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control || input.key.toLowerCase() !== 't') return;
       e.preventDefault();
-      if (!win.isDestroyed()) win.webContents.send('crew:new-tab');
+      if (!input.isAutoRepeat && !win.isDestroyed()) win.webContents.send('crew:new-tab');
     });
+  newTabKey(win.webContents);
+  win.webContents.on('did-attach-webview', (_e, guest) => {
+    pageNotes.watchKeys(guest, win.webContents);
+    newTabKey(guest);
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.
     guest.setWindowOpenHandler(({ url, disposition }) => {

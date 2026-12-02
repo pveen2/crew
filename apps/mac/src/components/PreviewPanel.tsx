@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
 import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
@@ -81,8 +81,16 @@ interface WebviewElement extends HTMLWebViewElement {
 /** "ads.meta.com", "https://…" or "glossier ads" → a URL to load. */
 function toUrl(input: string): string {
   const text = input.trim();
-  if (/^https?:\/\//i.test(text)) return text;
-  if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(text)) return `https://${text}`;
+  const valid = (url: string) => {
+    try {
+      return Boolean(new URL(url).hostname);
+    } catch {
+      return false;
+    }
+  };
+  if (/^https?:\/\//i.test(text) && valid(text)) return text;
+  if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(text) && valid(`https://${text}`)) return `https://${text}`;
+  // Anything else (also a half-typed "https://") is a search.
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 }
 
@@ -119,6 +127,11 @@ function WebDoc({
       setNav((n) => ({ ...n, back: view.canGoBack(), forward: view.canGoForward() }));
       if (/^https?:/.test(url)) updateWebPreview(threadId, doc.id, { content: url });
     };
+    // A new page: the old page's favicon goes until this one reports its own.
+    const navigated = (e: Event) => {
+      sync();
+      if ((e as Event & { isMainFrame?: boolean }).isMainFrame !== false) updateWebPreview(threadId, doc.id, { icon: undefined });
+    };
     const title = (e: Event) => updateWebPreview(threadId, doc.id, { title: (e as Event & { title: string }).title });
     const icon = (e: Event) => {
       const url = (e as Event & { favicons: string[] }).favicons.find((f) => /^https:/i.test(f));
@@ -126,14 +139,14 @@ function WebDoc({
     };
     const start = () => setNav((n) => ({ ...n, loading: true }));
     const stop = () => setNav((n) => ({ ...n, loading: false }));
-    view.addEventListener('did-navigate', sync);
+    view.addEventListener('did-navigate', navigated);
     view.addEventListener('did-navigate-in-page', sync);
     view.addEventListener('page-title-updated', title);
     view.addEventListener('page-favicon-updated', icon);
     view.addEventListener('did-start-loading', start);
     view.addEventListener('did-stop-loading', stop);
     return () => {
-      view.removeEventListener('did-navigate', sync);
+      view.removeEventListener('did-navigate', navigated);
       view.removeEventListener('did-navigate-in-page', sync);
       view.removeEventListener('page-title-updated', title);
       view.removeEventListener('page-favicon-updated', icon);
@@ -159,7 +172,7 @@ function WebDoc({
         >
           <input
             aria-label="Address"
-            value={address} 
+            value={address}
             spellCheck={false}
             onChange={(e) => setAddress(e.target.value)}
             onFocus={(e) => e.target.select()}
@@ -487,8 +500,9 @@ export function DocPage({
 
 /** A tab's icon: the page's favicon, a link for a browser tab without one, else a document. */
 function TabIcon({ doc }: { doc: PreviewDoc }) {
-  const [broken, setBroken] = useState(false);
-  if (doc.icon && !broken) return <img className="doc-tab__favicon" src={doc.icon} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />;
+  // The icon that failed to load, not the tab: the next page's icon still shows.
+  const [broken, setBroken] = useState<string | null>(null);
+  if (doc.icon && doc.icon !== broken) return <img className="doc-tab__favicon" src={doc.icon} alt="" referrerPolicy="no-referrer" onError={() => setBroken(doc.icon ?? null)} />;
   return <Icon name={doc.format === 'web' ? 'link' : 'document'} size={13} />;
 }
 
@@ -502,14 +516,27 @@ function DocTabs({ threadId, docs, shownId }: { threadId: string; docs: PreviewD
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>('.doc-tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [shownId, docs.length]);
-  const close = (id: string) => {
+  const tabButtons = () => [...(strip.current?.querySelectorAll<HTMLButtonElement>('.doc-tab__main') ?? [])];
+  const close = (id: string, byKeyboard = false) => {
     const at = docs.findIndex((d) => d.id === id);
     const next = docs[at + 1] ?? docs[at - 1];
     closePreview(threadId, id, id === shownId, next?.id);
+    // Closed from the keyboard: focus goes to the tab that took its place, not to the page.
+    if (byKeyboard && next) requestAnimationFrame(() => tabButtons()[docs.indexOf(next) - (docs.indexOf(next) > at ? 1 : 0)]?.focus());
+  };
+  // ← and → move between tabs, Home and End to the ends.
+  const onKeyDown = (e: KeyboardEvent) => {
+    const list = tabButtons();
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : null;
+    if (to == null || !list[to]) return;
+    e.preventDefault();
+    list[to].focus();
   };
   return (
     <div className="doc-tabs">
-      <div ref={strip} className="doc-tabs__strip" role="tablist" aria-label="Open tabs">
+      <div ref={strip} className="doc-tabs__strip" role="tablist" aria-label="Open tabs" onKeyDown={onKeyDown}>
         {docs.map((d) => {
           const active = d.id === shownId;
           return (
@@ -527,7 +554,7 @@ function DocTabs({ threadId, docs, shownId }: { threadId: string; docs: PreviewD
                 <TabIcon doc={d} />
                 <span className="doc-tab__title">{d.title}</span>
               </button>
-              <button type="button" className="doc-tab__close cr-focusable" aria-label={`Close ${d.title}`} onClick={() => close(d.id)}>
+              <button type="button" className="doc-tab__close cr-focusable" aria-label={`Close ${d.title}`} onClick={(e) => close(d.id, e.detail === 0)}>
                 <Icon name="close" size={11} />
               </button>
             </div>
