@@ -3,7 +3,7 @@ import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
-import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting } from './common';
+import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -267,7 +267,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       surface={surface}
       title={t.title}
       thread={t}
-      status={t.statusText}
+      status={threadStatus(t, labels)}
       since={runningSince.get(t.id)}
       ts={t.updatedAt}
       now={now}
