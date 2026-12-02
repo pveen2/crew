@@ -1663,9 +1663,12 @@ export class Runtime {
       const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal, tree);
       if (!stat) return `There are no changes against ${settings.base} to review.`;
       const max = 150_000;
-      const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; read the rest of the files yourself)` : diff;
       // The reviewer works in a snapshot of the branch: no symlinks, hooks or tool settings the agent could have planted.
       const dir = await snapshot(session.workdir, session.id, undefined, signal, { tree, root: paths.reviews });
+      // A long diff is cut in the prompt; the whole of it waits beside the snapshot, where the reviewer can read it.
+      const diffFile = `${dir}.diff`;
+      if (diff.length > max) writeFileSync(diffFile, diff, { mode: 0o600 });
+      const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; the whole diff is in ${diffFile})` : diff;
       // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
       const runDir = join(paths.run, session.id, `review-${Date.now()}`);
       try {
@@ -1704,6 +1707,7 @@ export class Runtime {
       } finally {
         rmSync(dir, { recursive: true, force: true });
         rmSync(runDir, { recursive: true, force: true });
+        rmSync(diffFile, { force: true });
       }
     }
     // open_pull_request

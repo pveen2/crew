@@ -334,8 +334,26 @@ export async function snapshot(
   const c = checkoutOf(workdir, sessionId);
   const dir = join(opts.root ?? paths.run, sessionId, `snapshot-${Date.now()}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    await fillSnapshot(c, dir, workdir, sessionId, only, signal, opts.tree);
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+  return dir;
+}
+
+async function fillSnapshot(
+  c: ReturnType<typeof checkoutOf>,
+  dir: string,
+  workdir: string,
+  sessionId: string,
+  only: string | undefined,
+  signal: AbortSignal | undefined,
+  given: string | undefined,
+): Promise<void> {
   // A tree read from the index into a temporary index, checked out with the snapshot as the work tree.
-  const tree = opts.tree ?? (await stagedTree(workdir, sessionId, signal));
+  const tree = given ?? (await stagedTree(workdir, sessionId, signal));
   const index = join(dir, '..', `snapshot-index-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: index };
@@ -352,7 +370,6 @@ export async function snapshot(
     rmSync(index, { force: true });
   }
   scrub(dir);
-  return dir;
 }
 
 // ---------------------------------------------------------------------------
@@ -479,12 +496,21 @@ export async function openPullRequest(
   const c = checkoutOf(workdir, sessionId);
   const { stat } = await branchDiff(s, workdir, sessionId, signal);
   if (!stat) throw new Error(`There are no changes against ${s.base}: nothing to open a pull request for.`);
-  // Checked on the index that is committed next: nothing the review did not see gets in.
-  if (reviewedTree !== undefined && (await cg(c, ['write-tree'], { signal })).trim() !== reviewedTree) {
-    throw new Error('The changes differ from what the last code_review saw: run code_review again on exactly these changes, then open the pull request.');
+  const message = input.commitMessage?.trim() || input.title;
+  if (reviewedTree !== undefined) {
+    if ((await cg(c, ['write-tree'], { signal })).trim() !== reviewedTree) {
+      throw new Error('The changes differ from what the last code_review saw: run code_review again on exactly these changes, then open the pull request.');
+    }
+    // The reviewed tree itself is committed, not the index: an edit staged meanwhile stays out.
+    const head = (await cg(c, ['rev-parse', 'HEAD'], { signal })).trim();
+    if ((await cg(c, ['rev-parse', 'HEAD^{tree}'], { signal })).trim() !== reviewedTree) {
+      const commit = (await cg(c, ['commit-tree', reviewedTree, '-p', head, '-m', message], { signal })).trim();
+      await cg(c, ['update-ref', 'HEAD', commit, head], { signal });
+    }
+  } else {
+    const pending = (await cg(c, ['diff', '--cached', '--name-only'], { signal })).trim();
+    if (pending) await cg(c, ['commit', '-q', '--no-verify', '-m', message], { signal });
   }
-  const pending = (await cg(c, ['diff', '--cached', '--name-only'], { signal })).trim();
-  if (pending) await cg(c, ['commit', '-q', '--no-verify', '-m', input.commitMessage?.trim() || input.title], { signal });
   const branch = await branchOf(c, s);
   const token = await githubToken(s);
   if (signal?.aborted) throw new Error('Stopped.');
