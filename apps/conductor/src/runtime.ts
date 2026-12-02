@@ -25,6 +25,10 @@ import type {
   InboxItem,
   InboxKind,
   Person,
+  Pin,
+  PinRequest,
+  PinResponse,
+  PinSource,
   QuestionOption,
   RoleSummary,
   ServerMessage,
@@ -106,6 +110,37 @@ const UPLOAD_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg':
 const ATTACHMENT_TYPES: Record<string, string> = { ...UPLOAD_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
 const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** What can be pinned to a board: images, and short videos. */
+const PIN_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm' };
+const MAX_PIN_BYTES = 25 * 1024 * 1024;
+/** How many pins a board's cover shows (the newest). */
+const COVER_PINS = 4;
+
+/** A new file name in a thread's attachments folder: a random prefix, then the name, made safe. */
+function attachmentName(name: string, ext: string, fallback: string): string {
+  const base = name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || fallback;
+  return `${randomBytes(3).toString('hex')}-${base}.${ext}`;
+}
+
+/** A pin's source as the app sent it, kept only where it makes sense: short text, web links. */
+function cleanSource(src: PinSource | undefined): PinSource | undefined {
+  if (!src || typeof src !== 'object') return undefined;
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 200) : undefined);
+  const url = typeof src.url === 'string' && /^https?:\/\//i.test(src.url.trim()) ? src.url.trim().slice(0, 2000) : undefined;
+  const out: PinSource = {
+    ...(text(src.threadId) && /^[\w-]+$/.test(src.threadId!) ? { threadId: src.threadId } : {}),
+    ...(text(src.threadTitle) ? { threadTitle: text(src.threadTitle) } : {}),
+    ...(text(src.docTitle) ? { docTitle: text(src.docTitle) } : {}),
+    ...(url ? { url } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** One line per pin for the agent: its file, and where the owner found it. */
+function pinLine(p: Pin): string {
+  const from = [p.source?.docTitle && `doc "${p.source.docTitle}"`, p.source?.threadTitle && `thread "${p.source.threadTitle}"`, p.source?.url].filter(Boolean).join(', ');
+  return `attachments/${p.file}${p.mime.startsWith('video/') ? ' (video)' : ''}${from ? ` (from ${from})` : ''}`;
+}
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
@@ -144,8 +179,7 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
     const data = Buffer.from(u.data, 'base64');
     if (!data.length) throw new Error(`${u.name} is empty.`);
     if (data.length > MAX_IMAGE_BYTES) throw new Error(`${u.name} is larger than 10 MB.`);
-    const base = u.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || (ext === 'pdf' ? 'document' : 'image');
-    const file = `${randomBytes(3).toString('hex')}-${base}.${ext}`;
+    const file = attachmentName(u.name, ext, ext === 'pdf' ? 'document' : 'image');
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     return { file, name: u.name || file, mime: u.mime, size: data.length };
   });
@@ -525,7 +559,16 @@ export class Runtime {
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
         : 'Done';
     }
-    return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id), left: this.store.leftOfThread(t.id) };
+    const pins = t.board ? this.store.pinsOf(t.id) : undefined;
+    return {
+      ...t,
+      roles,
+      statusText,
+      usage: this.store.usageOfThread(t.id),
+      people: this.store.peopleOfThread(t.id),
+      left: this.store.leftOfThread(t.id),
+      ...(pins ? { pins: { count: pins.length, cover: pins.slice(-COVER_PINS).reverse().map(({ file, name, mime, size }) => ({ file, name, mime, size })) } } : {}),
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -1074,11 +1117,15 @@ export class Runtime {
     replyTo?: string,
     uploads?: AttachmentUpload[],
     by: string | null = null,
-    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
+    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
   ): { sessionId: string } {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
+    // Pins picked on a board go along as the message's images: they are already in its folder.
+    const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins) : [];
+    if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
+    const pinAtts = pinned.map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
     const session = this.store.session(sessionId ?? thread.rootSessionId);
     if (!session || session.threadId !== threadId) throw new Error('That session is not part of this thread');
 
@@ -1098,7 +1145,7 @@ export class Runtime {
     // A message to people only (@Juliette, is this OK?): the agent holds off until
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
-      const attachmentsHeld = saveAttachments(threadId, uploads);
+      const attachmentsHeld = [...saveAttachments(threadId, uploads), ...pinAtts];
       takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       this.emit(session, null, {
@@ -1127,7 +1174,7 @@ export class Runtime {
       if (open.length === 1 && !(session.depth === 0 && mentionsSpecialist(text))) question = open[0];
     }
     // Saved first: a refused upload must leave the question open for a retry.
-    const attachments = saveAttachments(threadId, uploads);
+    const attachments = [...saveAttachments(threadId, uploads), ...pinAtts];
     takePart();
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
@@ -1149,7 +1196,9 @@ export class Runtime {
         ? `${heldNote}${heldNote ? sender.charAt(0).toLowerCase() + sender.slice(1) : sender} answered your question "${snippet(question.body, 300)}":\n\n${t}`
         : session.depth === 0
           ? heldNote + wrote + t + quietNote
-          : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) + attachmentNote(attachments);
+          : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
+      attachmentNote(attachments) +
+      (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const prompt = promptOf(text);
     // Images from the messages it held off on come along.
@@ -1204,6 +1253,108 @@ export class Runtime {
     if (queuedMessage) this.queuedMessages.set(event.id, queuedMessage);
     void this.enqueueTurn(session.id, prompt, { turnId, notifyParent: answered && session.depth > 0, images, queuedMessage });
     return { sessionId: session.id };
+  }
+
+  // -------------------------------------------------------------------------
+  // Boards: a moodboard of pinned images, with a chat about them
+
+  /** A new, empty board: a thread with the lead in it, and nothing to do yet. */
+  async createBoard(title: string, by: string | null = null): Promise<Thread> {
+    const name = String(title ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!name) throw new Error('A board needs a name.');
+    const crew = await loadCrew();
+    const now = Date.now();
+    const threadId = newId('t');
+    const createdBy = by?.toLowerCase() ?? null;
+    this.store.insertThread({ id: threadId, title: name, status: 'idle', rootSessionId: 'pending', createdAt: now, updatedAt: now, archived: false, benched: [], createdBy, board: true });
+    const root = this.createSession(crew, threadId, crew.lead, null);
+    this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, threadId);
+    const saved = this.withMeta(this.store.thread(threadId)!);
+    this.broadcast({ kind: 'thread', thread: saved });
+    return saved;
+  }
+
+  /**
+   * Pins an image to a board, or to a new board by name. The image is a file in a thread (the
+   * caller checked that the person can see it) or bytes the app fetched from a web page. It is
+   * checked before a new board is made, so a refused image leaves no empty board behind.
+   */
+  async pin(req: PinRequest, by: string | null = null): Promise<PinResponse> {
+    let data: Buffer;
+    let mime: string;
+    let name: string;
+    if (req.from) {
+      const found = this.attachmentFile(String(req.from.threadId), String(req.from.file));
+      if (!found) throw new Error('That image is no longer there.');
+      ({ data, mime } = found);
+      name = String(req.from.file).replace(/^[0-9a-f]{6}-/, '');
+    } else if (req.upload && typeof req.upload.data === 'string') {
+      mime = String(req.upload.mime);
+      data = Buffer.from(req.upload.data, 'base64');
+      name = String(req.upload.name || 'image');
+    } else {
+      throw new Error('Nothing to pin.');
+    }
+    const ext = PIN_TYPES[mime];
+    if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
+    if (!data.length) throw new Error('That image is empty.');
+    if (data.length > MAX_PIN_BYTES) throw new Error('That file is larger than 25 MB.');
+
+    let board = req.board ? this.store.thread(req.board) : undefined;
+    if (req.board && !board?.board) throw new Error('No such board.');
+    if (board?.archived) throw new Error('This board is closed.');
+    if (!board) {
+      if (!req.newBoard?.trim()) throw new Error('Pick a board, or name a new one.');
+      board = this.store.thread((await this.createBoard(req.newBoard, by)).id)!;
+    }
+    const dir = join(paths.attachments, board.id);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = attachmentName(name, ext, mime.startsWith('video/') ? 'video' : 'image');
+    writeFileSync(join(dir, file), data, { mode: 0o600 });
+    const source = cleanSource(req.source);
+    const pin: Pin = { file, name, mime, size: data.length, ...(source ? { source } : {}), ...(by ? { by: by.toLowerCase() } : {}) };
+    this.emit(this.store.session(board.rootSessionId)!, null, { type: 'pin', pin });
+    this.store.touchThread(board.id);
+    if (by) this.joinThread(board.id, [by]);
+    const saved = this.withMeta(this.store.thread(board.id)!);
+    this.broadcast({ kind: 'thread', thread: saved });
+    return { board: saved, pin };
+  }
+
+  /** Takes a pin off its board. The file stays: messages that sent it still show it. */
+  unpin(boardId: string, file: string): Thread {
+    const board = this.store.thread(boardId);
+    if (!board?.board) throw new Error('No such board.');
+    if (!this.store.pinsOf(boardId).some((p) => p.file === file)) throw new Error('That pin is not on this board.');
+    this.emit(this.store.session(board.rootSessionId)!, null, { type: 'unpin', file });
+    const saved = this.withMeta(this.store.thread(boardId)!);
+    this.broadcast({ kind: 'thread', thread: saved });
+    return saved;
+  }
+
+  /** These pins of a board (each must be on it), in the order asked. */
+  private boardPins(boardId: string, files: string[]): Pin[] {
+    const board = this.store.thread(boardId);
+    if (!board?.board) throw new Error('No such board.');
+    const pins = new Map(this.store.pinsOf(boardId).map((p) => [p.file, p]));
+    return [...new Set(files.map(String))].map((f) => {
+      const p = pins.get(f);
+      if (!p) throw new Error('One of those pins is no longer on the board.');
+      return p;
+    });
+  }
+
+  /** What the lead reads about the board with every message in it: the pins, and where each came from. */
+  private boardNote(boardId: string): string {
+    const pins = this.store.pinsOf(boardId);
+    if (!pins.length) return '\n\n[This thread is a board: a moodboard the owner pins images to. Nothing is pinned yet.]';
+    const shown = pins.slice(-60);
+    return (
+      `\n\n[This thread is a board: a moodboard the owner pins images to. Its ${pins.length} pin${pins.length === 1 ? ' is' : 's are'} in your attachments/ folder` +
+      `${shown.length < pins.length ? ` (the newest ${shown.length} here)` : ''}, oldest first:\n` +
+      shown.map((p) => `- ${pinLine(p)}`).join('\n') +
+      '\nLook at the pins when the owner asks about the board. Pins they picked for this message are attached to it.]'
+    );
   }
 
   /** Change a queued owner message before the agent has it. */

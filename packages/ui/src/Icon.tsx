@@ -36,6 +36,14 @@ const paths = {
       <rect x="14" y="3" width="7" height="11" rx="1.5" />
     </>
   ),
+  /** A push pin: pin an image to a board, and the Boards list. */
+  pin: (
+    <>
+      <path d="M12 17v5" />
+      <path d="M9 10.76V5h6v5.76l2.6 3.2a1 1 0 0 1 .4.8V16H6v-1.24a1 1 0 0 1 .4-.8z" />
+      <path d="M8 3h8" />
+    </>
+  ),
   chats: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
   agents: (
     <>

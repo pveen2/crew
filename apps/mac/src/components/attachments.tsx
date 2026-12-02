@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
 import { IconButton, toast } from '@crew/ui';
 import { attachmentUrl } from '../store';
+import { PinnableImage } from './Boards';
 
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 const isPdf = (mime: string) => mime === 'application/pdf';
@@ -232,19 +233,32 @@ export function useAttachments(initial?: File[]) {
 
 /** Thumbnails of the files about to be sent, each with a remove button. */
 export function AttachmentTray({ files, onRemove }: { files: File[]; onRemove: (i: number) => void }) {
-  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  const urls = useObjectUrls(files);
   if (!files.length) return null;
   return (
     <div className="attach-tray">
       {files.map((f, i) => (
-        <span key={urls[i]} className="attach-thumb" title={f.name}>
-          {isPdf(f.type) ? <span className="attach-pdf">PDF</span> : <img src={urls[i]} alt={f.name} />}
+        <span key={urls[i] ?? `${i}:${f.name}`} className="attach-thumb" title={f.name}>
+          {isPdf(f.type) ? <span className="attach-pdf">PDF</span> : urls[i] ? <img src={urls[i]} alt={f.name} /> : null}
           <IconButton icon="close" label={`Remove ${f.name}`} className="attach-remove" onClick={() => onRemove(i)} />
         </span>
       ))}
     </div>
   );
+}
+
+/**
+ * blob: URLs for files, made and revoked by the same effect: one made in render and revoked in a
+ * cleanup breaks when React runs the effects twice (Strict Mode), as for files already there on mount.
+ */
+function useObjectUrls(files: File[]): string[] {
+  const [urls, setUrls] = useState<string[]>([]);
+  useEffect(() => {
+    const made = files.map((f) => URL.createObjectURL(f));
+    setUrls(made);
+    return () => made.forEach((u) => URL.revokeObjectURL(u));
+  }, [files]);
+  return urls.length === files.length ? urls : [];
 }
 
 /** Images and PDFs attached to a message in a thread. Click an image to open it full size, a PDF to save it. */
@@ -328,20 +342,30 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   else if (!url) body = <span className="message-image-loading" />;
   else body = <img src={url} alt={attachment.name} />;
 
+  const image = (
+    <button
+      ref={trigger}
+      type="button"
+      className="message-image cr-focusable"
+      aria-label={failed ? `Retry loading ${attachment.name}` : `View ${attachment.name}`}
+      onClick={() => {
+        if (failed) setAttempt((n) => n + 1);
+        else if (url) setOpen(true);
+      }}
+    >
+      {body}
+    </button>
+  );
   return (
     <>
-      <button
-        ref={trigger}
-        type="button"
-        className="message-image cr-focusable"
-        aria-label={failed ? `Retry loading ${attachment.name}` : `View ${attachment.name}`}
-        onClick={() => {
-          if (failed) setAttempt((n) => n + 1);
-          else if (url) setOpen(true);
-        }}
-      >
-        {body}
-      </button>
+      {/* Loaded: Pin on hover, to put it on a board. */}
+      {url && !failed ? (
+        <PinnableImage threadId={threadId} file={attachment.file}>
+          {image}
+        </PinnableImage>
+      ) : (
+        image
+      )}
       {open && url
         ? createPortal(
             <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={attachment.name} onClick={dismiss}>
@@ -366,20 +390,19 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
 
 /** Picked files shown as in a sent message, before the conductor has them (a thread being started). */
 export function LocalMessageImages({ files }: { files: File[] }) {
-  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  const urls = useObjectUrls(files);
   if (!files.length) return null;
   return (
     <div className="message-images">
       {files.map((f, i) =>
         isPdf(f.type) ? (
-          <span key={urls[i]} className="message-file">
+          <span key={urls[i] ?? `${i}:${f.name}`} className="message-file">
             <span className="message-file-kind">PDF</span>
             <span className="message-file-name">{f.name}</span>
           </span>
         ) : (
-          <span key={urls[i]} className="message-image">
-            <img src={urls[i]} alt={f.name} />
+          <span key={urls[i] ?? `${i}:${f.name}`} className="message-image">
+            {urls[i] ? <img src={urls[i]} alt={f.name} /> : null}
           </span>
         ),
       )}
@@ -398,6 +421,12 @@ export function afterSend(now: string, sent: string): string {
 
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
+
+/** Puts files in a composer's kept draft (`key` as useDraft's; New thread's is 'new:'), before it opens. */
+export function seedDraft(key: string, files: File[]): void {
+  const kept = drafts.get(key);
+  drafts.set(key, { text: kept?.text ?? '', files: [...(kept?.files ?? []), ...files].slice(0, MAX_FILES) });
+}
 
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
 export function useDraft(key: string | null) {

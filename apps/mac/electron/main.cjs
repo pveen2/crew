@@ -416,6 +416,44 @@ ipcMain.handle('crew:open-external', (event, url) => {
   if (typeof url === 'string' && isWebUrl(url)) return shell.openExternal(url);
 });
 
+/** What Pin may fetch from the web for a board: images, and short videos. */
+const PIN_MEDIA = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm']);
+const MAX_PIN_MEDIA = 25 * 1024 * 1024;
+/** A host on this Mac or its network: Pin never fetches those (a doc must not reach into the LAN). */
+function isLocalHost(host) {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80') ||
+    /^(127|10|0)\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  );
+}
+/**
+ * An image or video on the web, for Pin: a doc's images come from other sites, which seldom let a
+ * page read them. Fetched without cookies (Node's fetch, not the browser session), up to 25 MB.
+ */
+ipcMain.handle('crew:fetch-media', async (event, url) => {
+  const frame = event.senderFrame;
+  if (!frame || frame.parent || !isAppUrl(frame.url)) throw new Error('Not allowed');
+  if (typeof url !== 'string' || !isWebUrl(url)) throw new Error('Only web images can be pinned.');
+  const target = new URL(url);
+  if (isLocalHost(target.hostname)) throw new Error('Images on this Mac or its network cannot be pinned.');
+  const res = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(20_000), headers: { accept: 'image/*,video/mp4,video/webm;q=0.8' } });
+  if (!res.ok) throw new Error(`The site answered ${res.status}.`);
+  if (isLocalHost(new URL(res.url).hostname)) throw new Error('Images on this Mac or its network cannot be pinned.');
+  const mime = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!PIN_MEDIA.has(mime)) throw new Error(mime ? `That is ${mime}; only PNG, JPEG, GIF, WebP, MP4 and WebM can be pinned.` : 'That is not an image.');
+  if (Number(res.headers.get('content-length') ?? 0) > MAX_PIN_MEDIA) throw new Error('That file is larger than 25 MB.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > MAX_PIN_MEDIA) throw new Error('That file is larger than 25 MB.');
+    chunks.push(chunk);
+  }
+  const name = decodeURIComponent(target.pathname.split('/').pop() || 'image').slice(0, 120);
+  return { mime, name, data: Buffer.concat(chunks).toString('base64') };
+});
+
 /**
  * The menu bar: Electron's own, plus ⌘T (File → New Tab: a browser tab in the open thread) and ⌘W. That is File → Close Tab, which closes the doc or
  * browser tab open in the window (the app decides); with none open, the window closes.

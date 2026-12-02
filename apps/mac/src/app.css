@@ -3900,3 +3900,302 @@ body,
 .threads-list:hover .thread-row:not(:hover):focus-within .cr-list-item__meta {
   visibility: visible;
 }
+
+/* ---------------------------------------------------------------- Boards (Boards.tsx) */
+
+/* Pin on an image, as on Pinterest: one click to the board used last, ▾ for another. */
+.pin-button {
+  display: inline-flex;
+  align-items: stretch;
+  height: 28px;
+  border-radius: var(--cr-radius-full);
+  background: rgb(18 18 20 / 0.82);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  box-shadow: var(--cr-shadow-overlay);
+  font-size: var(--cr-font-size-313);
+  font-weight: 600;
+  overflow: hidden;
+}
+.pin-button button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.pin-button__main {
+  padding: 0 var(--cr-space-250) 0 var(--cr-space-200);
+}
+.pin-button__more {
+  padding: 0 var(--cr-space-175);
+  border-left: 1px solid rgb(255 255 255 / 0.18) !important;
+}
+.pin-button button:hover {
+  background: rgb(255 255 255 / 0.12);
+}
+.pin-button.is-busy {
+  opacity: 0.85;
+}
+
+/* Over a doc's image: sits at the image's top-right corner (PinLayer places it). */
+.doc-frame {
+  position: relative;
+}
+.pin-hover {
+  position: absolute;
+  z-index: 5;
+  transform: translateX(-100%);
+}
+
+/* A message's image: Pin shows while hovered (or while it has focus). */
+.pinnable {
+  position: relative;
+  display: inline-flex;
+}
+.pinnable__pin {
+  position: absolute;
+  top: var(--cr-space-150);
+  right: var(--cr-space-150);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pinnable:hover .pinnable__pin,
+.pinnable__pin:focus-within,
+.pinnable__pin.is-busy {
+  opacity: 1;
+}
+
+.pin-menu {
+  min-width: 240px;
+}
+.pin-menu__heading {
+  padding: var(--cr-space-150) var(--cr-space-250) var(--cr-space-075);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-288);
+}
+.pin-menu__item {
+  gap: var(--cr-space-200);
+}
+.pin-menu__hint {
+  margin-left: auto;
+  padding-left: var(--cr-space-300);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-288);
+}
+
+/* A board's newest pins as a collage. */
+.board-cover {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 1px;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  background: var(--cr-color-bg-sidebar-raised);
+  color: var(--cr-color-text-sidebar-secondary);
+}
+.board-cover--md {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--cr-radius-300);
+}
+.board-cover--sm {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--cr-radius-150);
+}
+.board-cover > .cr-icon {
+  grid-area: 1 / 1 / 3 / 3;
+}
+.board-cover--one > .pin-media {
+  grid-area: 1 / 1 / 3 / 3;
+}
+.board-cover .pin-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* The Boards tab's rows. */
+.board-row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  width: 100%;
+  min-height: 52px;
+  padding: var(--cr-space-100) var(--cr-space-200);
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: none;
+  color: var(--cr-color-text-sidebar);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.board-row:hover {
+  background: var(--cr-color-bg-sidebar-hover);
+}
+.board-row.is-selected {
+  background: var(--cr-color-bg-sidebar-selected);
+  color: var(--cr-color-text-sidebar-strong);
+}
+.board-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.board-row__title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.board-row__sub {
+  color: var(--cr-color-text-sidebar-secondary);
+  font-size: var(--cr-font-size-288);
+}
+
+/* A board: its pins in columns, as on Pinterest. */
+.board-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--cr-space-200);
+  min-width: 0;
+}
+.board-head__count,
+.board-head__picked {
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+  white-space: nowrap;
+}
+.board-scroll {
+  padding: var(--cr-space-400);
+}
+.board-grid {
+  columns: 170px;
+  column-gap: var(--cr-space-300);
+}
+.board-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-400);
+  color: var(--cr-color-text-secondary);
+}
+.pin-card {
+  position: relative;
+  break-inside: avoid;
+  margin-bottom: var(--cr-space-300);
+  border-radius: var(--cr-radius-500);
+  overflow: hidden;
+  background: var(--cr-color-bg-surface-secondary);
+}
+.pin-card__pick {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.pin-card .pin-media {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.pin-media--loading {
+  display: block;
+  aspect-ratio: 4 / 5;
+  background: var(--cr-color-bg-skeleton);
+}
+.pin-card.is-picked {
+  box-shadow: 0 0 0 3px var(--cr-color-text);
+}
+.pin-card__check {
+  position: absolute;
+  top: var(--cr-space-200);
+  left: var(--cr-space-200);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--cr-radius-full);
+  border: 2px solid rgb(255 255 255 / 0.95);
+  background: rgb(0 0 0 / 0.25);
+  color: #000;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pin-card.is-picked .pin-card__check {
+  background: #fff;
+  border-color: #fff;
+}
+.pin-card__source {
+  position: absolute;
+  left: var(--cr-space-200);
+  bottom: var(--cr-space-200);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  max-width: calc(100% - 2 * var(--cr-space-200));
+  padding: 2px var(--cr-space-150);
+  border: 0;
+  border-radius: var(--cr-radius-200);
+  background: rgb(18 18 20 / 0.78);
+  color: #fff;
+  font: inherit;
+  font-size: var(--cr-font-size-288);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pin-card__source span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pin-card__remove {
+  position: absolute !important;
+  top: var(--cr-space-200);
+  right: var(--cr-space-200);
+  background: rgb(18 18 20 / 0.78) !important;
+  color: #fff !important;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pin-card:hover .pin-card__check,
+.pin-card:hover .pin-card__source,
+.pin-card:hover .pin-card__remove,
+.pin-card:focus-within .pin-card__check,
+.pin-card:focus-within .pin-card__source,
+.pin-card:focus-within .pin-card__remove,
+.pin-card.is-picked .pin-card__check {
+  opacity: 1;
+}
+
+/* Pins going along with the next message, above a board's composer. */
+.picked-pins .pin-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.board-dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-300);
+}
+.board-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--cr-space-200);
+}
+.pane-board {
+  min-width: 0;
+}

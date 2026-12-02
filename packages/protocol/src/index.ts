@@ -36,6 +36,13 @@ export interface Thread {
   people?: string[];
   /** Team server: who left the thread. Not in their threads, even if they started it. */
   left?: string[];
+  /**
+   * A board: a moodboard of pinned images, with a chat about them. It lists under Boards,
+   * not with the threads. Missing (false) on ordinary threads and from older conductors.
+   */
+  board?: boolean;
+  /** A board's pins: how many, and the newest few (files in its attachments) for its cover. */
+  pins?: { count: number; cover: Attachment[] };
 }
 
 /**
@@ -158,6 +165,24 @@ export interface AttachmentUpload {
   data: string;
 }
 
+/** Where a pinned image was found, so the board can link back to it. */
+export interface PinSource {
+  /** The thread it was pinned from. */
+  threadId?: string;
+  threadTitle?: string;
+  /** The doc (title) it was in. */
+  docTitle?: string;
+  /** The web address of the image, or of the page it was on. */
+  url?: string;
+}
+
+/** An image or video on a board: a file in the board's attachments, and where it came from. */
+export interface Pin extends Attachment {
+  source?: PinSource;
+  /** Team server: who pinned it (email). */
+  by?: string;
+}
+
 export type CrewEventBody =
   | {
       type: 'message';
@@ -220,7 +245,11 @@ export type CrewEventBody =
       callerRole?: string;
     }
   | { type: 'turn_done'; status: TurnStatus; durationMs: number; error?: string; usage?: Usage }
-  | { type: 'status'; text: string };
+  | { type: 'status'; text: string }
+  /** An image pinned to this board. */
+  | { type: 'pin'; pin: Pin }
+  /** A pin taken off this board (its file stays, for messages that showed it). */
+  | { type: 'unpin'; file: string };
 
 export type CrewEvent = EventBase & CrewEventBody;
 export type CrewEventType = CrewEventBody['type'];
@@ -442,6 +471,30 @@ export interface SendMessageRequest {
   toAgent?: boolean;
   /** Not an answer to an open question (feedback on a passage in a doc): an open question stays open. */
   notAnAnswer?: boolean;
+  /** A board: pins (their files) that go along with the message, as references. */
+  pins?: string[];
+}
+
+/** POST /api/boards: a new, empty board. */
+export interface CreateBoardRequest {
+  title: string;
+}
+
+/**
+ * POST /api/pins: pin an image to a board (an existing one, or a new one by title). The image is
+ * a file in a thread the person can see (`from`), or bytes the app fetched (`upload`: from a web page).
+ */
+export interface PinRequest {
+  board?: string;
+  newBoard?: string;
+  from?: { threadId: string; file: string };
+  upload?: AttachmentUpload;
+  source?: PinSource;
+}
+
+export interface PinResponse {
+  board: Thread;
+  pin: Pin;
 }
 
 // ---------------------------------------------------------------------------

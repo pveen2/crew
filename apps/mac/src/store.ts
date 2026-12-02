@@ -26,6 +26,9 @@ import type {
   DocShare,
   ClientMessage,
   Person,
+  Pin,
+  PinRequest,
+  PinResponse,
   Turn,
   ServerLogin,
 } from '@crew/protocol';
@@ -126,6 +129,11 @@ declare global {
       /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
       defaultModel?: () => Promise<string>;
       setDefaultModel?: (ref: string) => Promise<void>;
+      /**
+       * An image (or short video) from the web, fetched by the Mac app itself: a doc's images come from
+       * sites that do not let a page read them. Resolves with its bytes (base64) and type, or throws.
+       */
+      fetchMedia?: (url: string) => Promise<{ mime: string; data: string; name: string }>;
       /** A macOS notification; clicking it brings the window forward and calls onNotificationClick with `tag`. */
       notify?: (n: { title: string; body: string; tag: string }) => Promise<void>;
       onNotificationClick?: (cb: (tag: string) => void) => () => void;
@@ -292,6 +300,8 @@ export interface AppState {
   starting: NewThreadDraft | null;
   /** New threads that could not be sent, with their errors, oldest first, for New thread to put back. */
   startFailed: NewThreadDraft[];
+  /** Pins picked on each board (files), to go along with the next message or a new thread. */
+  pinPicks: Record<string, string[]>;
 }
 
 function viewFromHash(): View {
@@ -651,6 +661,7 @@ let state: AppState = {
   closing: {},
   starting: null,
   startFailed: [],
+  pinPicks: {},
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -1455,16 +1466,117 @@ export function clearFailedStart(draft: NewThreadDraft): void {
   set((s) => ({ startFailed: s.startFailed.filter((d) => d !== draft) }));
 }
 
-/** `replyTo`: the question this answers; only that question is resolved. */
+/** `replyTo`: the question this answers; only that question is resolved. `pins`: a board's picked pins. */
 export async function sendMessage(
   threadId: string,
   text: string,
   sessionId?: string,
   replyTo?: string,
   files?: File[],
-  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
+  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
 ): Promise<void> {
   await api('POST', `/api/threads/${threadId}/messages`, { text, sessionId, replyTo, attachments: await toUploads(files), ...people });
+}
+
+// ---------------------------------------------------------------------------
+// Boards: moodboards of pinned images, each a thread with a chat about its pins.
+
+/** The board pinned to last, kept on this device: Pin goes there in one click. */
+const LAST_BOARD_KEY = 'crew.boards.last';
+export function lastBoardId(): string | null {
+  try {
+    return localStorage.getItem(LAST_BOARD_KEY);
+  } catch {
+    return null;
+  }
+}
+function rememberBoard(id: string): void {
+  try {
+    localStorage.setItem(LAST_BOARD_KEY, id);
+  } catch {
+    /* storage unavailable: Pin asks which board each time */
+  }
+}
+
+/** Open boards, the one used last first, then the most recently changed. */
+export function boardList(threads: Record<string, Thread>): Thread[] {
+  const last = lastBoardId();
+  return Object.values(threads)
+    .filter((t) => t.board)
+    .sort((a, b) => Number(b.id === last) - Number(a.id === last) || b.updatedAt - a.updatedAt);
+}
+
+/** A board's pins as they stand (pinned, minus taken off), newest first, from its events. */
+export function pinsOf(events: CrewEvent[] | undefined): Pin[] {
+  const pins = new Map<string, Pin>();
+  for (const e of events ?? []) {
+    if (e.type === 'pin') pins.set(e.pin.file, e.pin);
+    else if (e.type === 'unpin') pins.delete(e.file);
+  }
+  return [...pins.values()].reverse();
+}
+
+const keepThread = (t: Thread) => set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
+
+export async function createBoard(title: string): Promise<Thread> {
+  const t = await api<Thread>('POST', '/api/boards', { title });
+  keepThread(t);
+  rememberBoard(t.id);
+  return t;
+}
+
+/** Pins an image to a board (or to a new one: `newBoard`), and remembers that board for next time. */
+export async function pinImage(req: PinRequest): Promise<PinResponse> {
+  const r = await api<PinResponse>('POST', '/api/pins', req);
+  keepThread(r.board);
+  rememberBoard(r.board.id);
+  return r;
+}
+
+export async function unpin(boardId: string, file: string): Promise<void> {
+  const r = await api<{ thread: Thread }>('POST', `/api/threads/${encodeURIComponent(boardId)}/unpin`, { file });
+  keepThread(r.thread);
+  set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) } }));
+}
+
+/** Picks or unpicks a pin on a board (at most 8: what one message can carry). */
+export function togglePinPick(boardId: string, file: string): void {
+  set((s) => {
+    const now = s.pinPicks[boardId] ?? [];
+    const next = now.includes(file) ? now.filter((f) => f !== file) : now.length >= 8 ? now : [...now, file];
+    return { pinPicks: { ...s.pinPicks, [boardId]: next } };
+  });
+}
+
+export function clearPinPicks(boardId: string, files?: string[]): void {
+  set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: files ? (s.pinPicks[boardId] ?? []).filter((f) => !files.includes(f)) : [] } }));
+}
+
+/** A pin's bytes as a File, to attach it to a new thread. */
+export async function pinFile(boardId: string, pin: Pin): Promise<File> {
+  const blob = await attachmentBlob(boardId, pin.file);
+  return new File([blob], pin.name || pin.file, { type: pin.mime });
+}
+
+/**
+ * An image from the web as an upload: through the Mac app (sites rarely let a page read their
+ * images), else a plain fetch, which works for sites that allow it.
+ */
+export async function fetchWebMedia(url: string): Promise<AttachmentUpload> {
+  if (window.crewHost?.fetchMedia) return window.crewHost.fetchMedia(url);
+  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
+  return { name, mime: blob.type.split(';')[0]!, data: await blobBase64(blob) };
+}
+
+/** A blob's bytes as base64 (no data: prefix). */
+export async function blobBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 // ---------------------------------------------------------------------------

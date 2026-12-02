@@ -8,6 +8,7 @@ import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
 import { DocNotes } from './DocNotes';
+import { FILE_ATTR, PinLayer } from './Boards';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -408,6 +409,8 @@ export async function prepareHtml(html: string, threadId: string | undefined, sh
       if (!threadId && !offline) return missing('image not available here');
       try {
         el.setAttribute(attr, offline ? await sharedDataUrl(shareToken, file) : await attachmentDataUrl(threadId!, file));
+        // Pin (Boards.tsx) pins the thread's own file, not a copy of its bytes.
+        if (!offline && attr !== 'poster') el.setAttribute(FILE_ATTR, file);
       } catch {
         missing(`image ${file} not found`);
       }
@@ -487,6 +490,11 @@ const docScrolls = new Map<string, number>();
 export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const frameBox = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const threadTitle = useApp((s) => (threadId ? (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title : undefined));
+  // In the app, a doc's images get Pin on hover; not on a public share page.
+  const pinnable = Boolean(threadId) && shareToken === undefined;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = docScrolls.get(doc.id) ?? 0;
@@ -503,11 +511,19 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
     // Markdown reads as a page: no frame around it, one column at a comfortable line length.
-    <div className={`doc-frame${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
+    <div ref={frameBox} className={`doc-frame${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
       {doc.format === 'html' ? (
         // Popups are allowed only so target="_blank" links reach the window-open handler, which opens them in the browser.
-        // Rendered once its images are in, so the frame loads one time.
-        html?.id === doc.id && html.source === doc.content ? <iframe title={doc.title} sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={html.ready} /> : null
+        // Rendered once its images are in, so the frame loads one time. In the app the frame is readable
+        // (same origin, still no scripts), so Pin can find the image under the pointer.
+        html?.id === doc.id && html.source === doc.content ? (
+          <iframe
+            ref={frame}
+            title={doc.title}
+            sandbox={pinnable ? 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' : 'allow-popups allow-popups-to-escape-sandbox'}
+            srcDoc={html.ready}
+          />
+        ) : null
       ) : (
         // A doc's web links open in the browser tab without the link prompt (as an HTML preview's do);
         // ⌘-click goes to the system browser.
@@ -526,6 +542,15 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
           <Markdown text={doc.content} className="md--doc doc-page" />
         </div>
       )}
+      {pinnable ? (
+        <PinLayer
+          key={`${doc.id}:${html?.id ?? ''}`}
+          frame={doc.format === 'html' ? frame : undefined}
+          root={doc.format === 'html' ? undefined : scroller}
+          layer={frameBox}
+          source={{ threadId, threadTitle, docTitle: doc.title }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -52,6 +52,7 @@ import {
   stopSession,
   openShareDialog,
   togglePreview,
+  clearPinPicks,
   useApp,
   type ThreadData,
 } from '../store';
@@ -87,6 +88,7 @@ import {
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
+import { BoardPage, PickedPins } from './Boards';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { modelLabel } from '../models';
 
@@ -145,6 +147,7 @@ function buildItems(events: CrewEvent[], session: Session, team: Record<string, 
     }
     if (e.type === 'tool_result' || e.type === 'subagent_done') continue; // shown inside their call / card
     if (e.type === 'message_delivery') continue; // shown as the owner message's label
+    if (e.type === 'pin' || e.type === 'unpin') continue; // shown in the board's grid
     if (e.type === 'tool_call' && (HIDDEN_TOOLS.test(e.name) || isAsk(e.name))) continue;
     if (e.type === 'turn_done' && e.status === 'done') continue;
     if (e.type === 'turn_started' && !e.callerRole && !e.resumed) continue;
@@ -1056,6 +1059,9 @@ function mentionsSpecialist(body: string, roles: Array<{ name: string; label: st
  */
 const composerDrafts = new Map<string, { text: string; files: File[] }>();
 
+/** No pins picked (a stable empty list, so the composer does not re-render for nothing). */
+const NO_PICKS: string[] = [];
+
 function ThreadComposer({
   threadId,
   session,
@@ -1077,6 +1083,9 @@ function ThreadComposer({
   }, [session.id, text, images.files]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // On a board, the pins picked in its grid go along with the message (to the lead).
+  const onBoard = useApp((s) => Boolean((s.threads[threadId] ?? s.details[threadId]?.thread)?.board)) && session.depth === 0;
+  const picks = useApp((s) => (onBoard ? s.pinPicks[threadId] : undefined)) ?? NO_PICKS;
   const labels = useRoleLabels();
   const label = roleLabel(labels, session.role);
   const online = useApp((s) => s.connection === 'online');
@@ -1148,7 +1157,7 @@ function ThreadComposer({
 
   const submit = async () => {
     let body = text.trim();
-    if ((!body && !images.files.length) || busy || images.processing) return;
+    if ((!body && !images.files.length && !picks.length) || busy || images.processing) return;
     let target = session;
     // People tagged (@Juliette): with no agent called on as well, the agent waits for them.
     const tagged = me ? mentionedPeople(body, people, me) : [];
@@ -1189,10 +1198,12 @@ function ThreadComposer({
     onSending?.();
     const sentText = text;
     const sentFiles = images.files;
+    const sentPins = target.depth === 0 ? picks : [];
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent });
+      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent, ...(sentPins.length ? { pins: sentPins } : {}) });
+      if (sentPins.length) clearPinPicks(threadId, sentPins);
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
       // A closed composer gets no setText: what was sent goes from its kept draft here.
       const kept = composerDrafts.get(session.id);
@@ -1219,6 +1230,7 @@ function ThreadComposer({
       <SessionStatus session={session} />
       {session.depth === 0 ? <HeldLine threadId={threadId} data={data} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
+      {onBoard ? <PickedPins board={threadId} /> : null}
       <AttachmentTray files={images.files} onRemove={images.remove} />
       {!joined && !joinedHere ? (
         <JoinThread threadId={threadId} onJoined={() => setJoinedHere(true)} />
@@ -1247,7 +1259,7 @@ function ThreadComposer({
         }
         trailing={
           <>
-            {working && !text.trim() && !images.files.length ? (
+            {working && !text.trim() && !images.files.length && !picks.length ? (
               <IconButton
                 tone="primary"
                 icon="stop"
@@ -1256,7 +1268,7 @@ function ThreadComposer({
                 onClick={() => void stopSession(session.id).catch((err: Error) => toast.error({ title: `Could not stop ${label}`, description: err.message }))}
               />
             ) : (
-              <IconButton tone="primary" icon="arrowUp" label="Send" disabled={(!text.trim() && !images.files.length) || busy || !online || images.processing} onClick={() => void submit()} />
+              <IconButton tone="primary" icon="arrowUp" label="Send" disabled={(!text.trim() && !images.files.length && !picks.length) || busy || !online || images.processing} onClick={() => void submit()} />
             )}
           </>
         }
@@ -1618,6 +1630,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
   const reading = previewOpen && docs.length > 0;
+  // A board (its lead's chat): the grid of pins, with the chat beside it unless hidden (⌘J).
+  const boardMode = Boolean(thread?.board) && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
+  const [boardChat, setBoardChat] = useState(true);
   const chatBeside = useApp((s) => s.chatBeside);
   const chatShown = !reading || chatBeside;
 
@@ -1650,7 +1665,17 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // ⌘J in the chat: the thread's doc (the one last open, else the newest).
   const hasDocs = docs.length > 0;
   useEffect(() => {
-    if (reading || !hasDocs) return;
+    if (!boardMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'j') return;
+      e.preventDefault();
+      if (!e.repeat) setBoardChat((c) => !c);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [boardMode]);
+  useEffect(() => {
+    if (reading || !hasDocs || boardMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
@@ -1659,7 +1684,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [reading, hasDocs]);
+  }, [reading, hasDocs, boardMode]);
   // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
     if (!reading) return;
@@ -1818,7 +1843,13 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       >
         <div className="chat">
           {items.length === 0 && !draft ? (
-            <Text tone="secondary">{session.depth > 0 ? `Nothing from ${label} yet.` : 'Nothing here yet.'}</Text>
+            <Text tone="secondary">
+              {session.depth > 0
+                ? `Nothing from ${label} yet.`
+                : thread.board
+                  ? `Ask ${label} about this board. Pins you select go along with your message.`
+                  : 'Nothing here yet.'}
+            </Text>
           ) : (
             [
               ...items.map((item, i) =>
@@ -1858,6 +1889,22 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       </div>
     </>
   );
+
+  if (boardMode) {
+    return (
+      <>
+        {boardChat ? (
+          <>
+            <ChatBeside title="Chat" onClose={() => setBoardChat(false)}>
+              {conversation}
+            </ChatBeside>
+            <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+          </>
+        ) : null}
+        <BoardPage board={thread} chatShown={boardChat} onToggleChat={() => setBoardChat(true)} />
+      </>
+    );
+  }
 
   if (reading) {
     return (

@@ -4,6 +4,7 @@ import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, Tip,
 import { dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
+import { BoardsPanel, NewBoardButton } from './Boards';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -75,10 +76,11 @@ type Peek = 'threads' | 'people' | null;
 
 /** What the panel beside the rail lists, kept on this device. */
 const TAB_KEY = 'crew.sidebar.tab';
-type Tab = 'threads' | 'people';
+type Tab = 'threads' | 'people' | 'boards';
 function loadTab(): Tab {
   try {
-    return localStorage.getItem(TAB_KEY) === 'people' ? 'people' : 'threads';
+    const kept = localStorage.getItem(TAB_KEY);
+    return kept === 'people' || kept === 'boards' ? kept : 'threads';
   } catch {
     return 'threads';
   }
@@ -127,8 +129,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
   const [folded, toggleFolded] = useFolded();
   const [chosenTab, setChosenTab] = useState<Tab>(loadTab);
-  // Without a team server there are no people: the panel lists threads.
-  const tab: Tab = me ? chosenTab : 'threads';
+  // Without a team server there are no people: the panel lists threads (or boards).
+  const tab: Tab = me || chosenTab !== 'people' ? chosenTab : 'threads';
   const setTab = (next: Tab) => {
     setChosenTab(next);
     try {
@@ -138,12 +140,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     }
   };
 
-  // Sync the sidebar panel with the active view: opening a DM shows People; opening a thread shows Threads.
+  // Sync the sidebar panel with the active view: opening a DM shows People; a board, Boards; a thread, Threads.
+  const openBoard = useApp((s) => (s.view.name === 'thread' ? Boolean((s.threads[s.view.threadId] ?? s.details[s.view.threadId]?.thread)?.board) : false));
   useEffect(() => {
-    if (!me) return;
-    if (view.name === 'dm' || view.name === 'message') setTab('people');
-    else if (view.name === 'thread') setTab('threads');
-  }, [view.name, me]);
+    if (me && (view.name === 'dm' || view.name === 'message')) setTab('people');
+    else if (view.name === 'thread') setTab(openBoard ? 'boards' : 'threads');
+  }, [view.name, me, openBoard]);
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
@@ -159,7 +161,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const sorted = useMemo(
     () =>
       Object.values(threads)
-        .filter((t) => isMine(t, me) && !waitingIds.has(t.id))
+        // Boards list under Boards, not with the threads.
+        .filter((t) => !t.board && isMine(t, me) && !waitingIds.has(t.id))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [threads, me, waitingIds],
   );
@@ -347,6 +350,18 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </div>
           ) : null}
         </HoverPeek>
+        {/* Boards: moodboards of pinned images. */}
+        <Tip content="Boards">
+          <button
+            type="button"
+            aria-label="Boards"
+            aria-expanded={collapsed ? undefined : shown('boards')}
+            className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab', shown('boards') && 'sidebar-rail-tab--shown')}
+            onClick={() => pickTab('boards')}
+          >
+            <Icon name="pin" size={15} />
+          </button>
+        </Tip>
         {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
@@ -377,13 +392,21 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="sidebar-panel" inert={panelInert}>
         <div className="sidebar-panel__head">
           <Text as="h2" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
-            {tab === 'people' ? 'People' : 'Threads'}
+            {tab === 'people' ? 'People' : tab === 'boards' ? 'Boards' : 'Threads'}
           </Text>
+          {tab === 'boards' ? (
+            <>
+              <span className="cr-spacer" />
+              <NewBoardButton />
+            </>
+          ) : null}
         </div>
 
         <div className="sidebar-threads" {...holdProps}>
           {tab === 'people' ? (
             <People />
+          ) : tab === 'boards' ? (
+            <BoardsPanel selectedId={view.name === 'thread' ? view.threadId : undefined} onOpen={(id) => navigate({ name: 'thread', threadId: id })} />
           ) : (
             <>
               {waiting.length > 0 && (
