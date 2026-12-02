@@ -229,16 +229,31 @@ function BlankTab({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId
 /** `attachments/<file>` (or `./attachments/<file>`): a thread image an agent put in a document. */
 const ATTACHMENT_SRC = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/;
 
+/** A shared doc's image or video as a data: URL, from the link's own files (no sign-in). */
+async function sharedDataUrl(token: string, file: string): Promise<string> {
+  const res = await fetch(`/s/${token}/files/${encodeURIComponent(file)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
  * Get an agent's HTML document ready for the sandboxed frame:
  * - Crew's tokens and document styles go first in <head>, so it looks like the app unless the
  *   agent styled it itself (the defaults have no specificity; see @crew/ui document.css).
  * - Thread images and videos (`attachments/<file>`: the owner's uploads, and screenshots and media
  *   files agents kept) become data: URLs. The frame has no origin and cannot fetch from the conductor itself.
+ *   A shared doc (shareToken) gets them from its link instead: its reader is not signed in.
  * - Web links open as new tabs (the browser tab in the panel), never inside the frame: most sites
  *   refuse to be framed and the preview would go blank. Links within the report (#section) stay.
  */
-async function prepareHtml(html: string, threadId: string | undefined, offline = false, followApp = false): Promise<string> {
+async function prepareHtml(html: string, threadId: string | undefined, shareToken?: string, followApp = false): Promise<string> {
+  const offline = shareToken !== undefined;
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   // An agent's page keeps the light look it was made with, also when Crew is dark. A visual in the
   // thread follows the app instead: its theme when one is picked, else the system's (tokens.css).
@@ -262,7 +277,8 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
   }
   if (offline) {
     // A shared doc on the public page: it loads nothing from the network (no tracking pixels, and
-    // no Crew URLs a signed-in reader's browser would fetch with their login). Inline images still show.
+    // no Crew URLs a signed-in reader's browser would fetch with their login). Its thread images are
+    // inlined below, and inline images still show.
     const csp = parsed.createElement('meta');
     csp.setAttribute('http-equiv', 'Content-Security-Policy');
     csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:");
@@ -311,9 +327,9 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
         if (el.tagName === 'IMG') el.setAttribute('alt', `${el.getAttribute('alt') ?? ''} (${why})`.trim());
         else el.setAttribute('title', why);
       };
-      if (!threadId) return missing('image not available here');
+      if (!threadId && !offline) return missing('image not available here');
       try {
-        el.setAttribute(attr, await attachmentDataUrl(threadId, file));
+        el.setAttribute(attr, offline ? await sharedDataUrl(shareToken, file) : await attachmentDataUrl(threadId!, file));
       } catch {
         missing(`image ${file} not found`);
       }
@@ -339,7 +355,7 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
   const theme = useApp((s) => s.theme);
   useEffect(() => {
     let live = true;
-    void prepareHtml(content, threadId, false, true).then((html) => live && setReady(html));
+    void prepareHtml(content, threadId, undefined, true).then((html) => live && setReady(html));
     return () => {
       live = false;
     };
@@ -387,16 +403,16 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
 }
 
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */
-export function DocView({ doc, device = 'desktop', threadId, offline = false }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string; offline?: boolean }) {
+export function DocView({ doc, device = 'desktop', threadId, shareToken }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
   useEffect(() => {
     if (doc.format !== 'html') return;
     let live = true;
-    void prepareHtml(doc.content, threadId, offline).then((ready) => live && setHtml({ id: doc.id, source: doc.content, ready }));
+    void prepareHtml(doc.content, threadId, shareToken).then((ready) => live && setHtml({ id: doc.id, source: doc.content, ready }));
     return () => {
       live = false;
     };
-  }, [doc.id, doc.format, doc.content, threadId, offline]);
+  }, [doc.id, doc.format, doc.content, threadId, shareToken]);
 
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (

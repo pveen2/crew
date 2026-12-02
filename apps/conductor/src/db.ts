@@ -636,9 +636,9 @@ export class Store {
     const r = this.get('SELECT token, doc_id, shared_at FROM doc_shares WHERE thread_id = ?', threadId);
     return r && { token: r.token as string, docId: r.doc_id as string, sharedAt: Number(r.shared_at) };
   }
-  docShareByToken(token: string): { snapshot: string } | undefined {
-    const r = this.get('SELECT snapshot FROM doc_shares WHERE token = ?', token);
-    return r && { snapshot: r.snapshot as string };
+  docShareByToken(token: string): { threadId: string; snapshot: string } | undefined {
+    const r = this.get('SELECT thread_id, snapshot FROM doc_shares WHERE token = ?', token);
+    return r && { threadId: r.thread_id as string, snapshot: r.snapshot as string };
   }
   /** Creates the doc's link, or points the link it has (same token) at this version. */
   saveDocShare(threadId: string, docId: string, newToken: string, snapshot: string, sharedAt: number, sharedBy: string | null): string {

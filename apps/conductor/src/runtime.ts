@@ -109,6 +109,29 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
+/**
+ * The thread files an HTML doc shows: `attachments/<file>` as the whole src, poster or srcset of an
+ * <img>, <video> or <source> (the places the app fills in; see prepareHtml in PreviewPanel.tsx).
+ * A share link serves these and no others, so it errs on the side of leaving one out: comments and
+ * raw-text elements are skipped, and so is anything that is not such an attribute (data-src, text).
+ */
+export function docAttachments(html: string): Set<string> {
+  const files = new Set<string>();
+  const shown = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(script|style|template|textarea|noscript|title|xmp|iframe|noembed|plaintext)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+  for (const tag of shown.matchAll(/<(img|video|source)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi)) {
+    const video = tag[1]!.toLowerCase() === 'video';
+    for (const attr of tag[2]!.matchAll(/(?:^|\s)(src|poster|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+      const name = attr[1]!.toLowerCase();
+      if (name === 'poster' ? !video : name === 'srcset' && video) continue;
+      const file = /^(?:\.\/)?attachments\/([\w][\w.-]*)$/.exec((attr[2] ?? attr[3] ?? attr[4] ?? '').trim())?.[1];
+      if (file) files.add(file);
+    }
+  }
+  return files;
+}
+
 /** Store uploaded images and PDFs in the thread's attachments folder. */
 function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefined): Attachment[] {
   if (!uploads?.length) return [];
@@ -738,13 +761,23 @@ export class Runtime {
     if (a) this.store.deleteDocShare(a.threadId);
   }
 
-  /** An image a shared message carries; nothing else in the thread's folder. */
+  /**
+   * An image a shared message carries, or an image or video a shared HTML doc shows
+   * (`attachments/<file>`); nothing else in the thread's folder.
+   */
   sharedFile(token: string, file: string): { mime: string; data: Buffer } | undefined {
     const share = this.store.shareByToken(token);
-    if (!share) return undefined;
-    const items = (JSON.parse(share.snapshot) as SharedThread).items;
-    const shared = items.some((i) => i.kind === 'message' && i.attachments?.some((a) => a.file === file));
-    return shared ? this.attachmentFile(share.threadId, file) : undefined;
+    if (share) {
+      const items = (JSON.parse(share.snapshot) as SharedThread).items;
+      const shared = items.some((i) => i.kind === 'message' && i.attachments?.some((a) => a.file === file));
+      return shared ? this.attachmentFile(share.threadId, file) : undefined;
+    }
+    const docShare = this.store.docShareByToken(token);
+    if (!docShare) return undefined;
+    const doc = JSON.parse(docShare.snapshot) as SharedDoc;
+    if (doc.format !== 'html' || !docAttachments(doc.content).has(file)) return undefined;
+    const found = this.attachmentFile(docShare.threadId, file);
+    return found && /^(image|video)\//.test(found.mime) ? found : undefined;
   }
 
   /**

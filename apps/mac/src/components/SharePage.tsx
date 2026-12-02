@@ -26,7 +26,7 @@ export function SharePage({ token }: { token: string }) {
       .catch((err: Error) => setError(err.message === 'Failed to fetch' ? 'Could not load this page.' : err.message));
   }, [token]);
 
-  if (doc) return <SharedDocPage doc={doc} />;
+  if (doc) return <SharedDocPage token={token} doc={doc} />;
   return (
     <div className="share-page cr-root">
       <header className="share-header">
@@ -64,7 +64,7 @@ export function SharePage({ token }: { token: string }) {
 const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
 /** A shared doc: the one version the link points at. */
-function SharedDocPage({ doc }: { doc: SharedDoc }) {
+function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
   return (
     <div className="share-page share-page--doc cr-root">
       <header className="share-header">
@@ -85,7 +85,7 @@ function SharedDocPage({ doc }: { doc: SharedDoc }) {
         </main>
       ) : (
         <main className="share-doc-frame">
-          <DocView doc={{ id: 'shared', title: doc.title, format: 'html', content: doc.content, from: doc.agent, ts: doc.sharedAt }} offline />
+          <DocView doc={{ id: 'shared', title: doc.title, format: 'html', content: doc.content, from: doc.agent, ts: doc.sharedAt }} shareToken={token} />
         </main>
       )}
     </div>
