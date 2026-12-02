@@ -64,9 +64,11 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // ⌘N: a new thread. ⇧⌘N: a new message, when there are people to message (a team server).
       if (e.metaKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        navigate({ name: 'new' });
+        if (!e.shiftKey) navigate({ name: 'new' });
+        else if (getState().me) navigate({ name: 'message' });
       }
       if (e.metaKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();

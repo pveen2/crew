@@ -134,11 +134,6 @@ body,
   font-weight: var(--cr-font-weight-medium);
   color: var(--cr-color-text-secondary);
 }
-.sidebar-peek__heading--action {
-  align-items: center;
-  justify-content: space-between;
-  padding-block: var(--cr-space-050);
-}
 .sidebar-peek__heading--divided {
   margin-top: var(--cr-space-100);
   padding-top: var(--cr-space-250);
@@ -234,7 +229,7 @@ body,
   gap: var(--cr-space-150);
   height: var(--cr-space-600);
   padding: 0 var(--cr-space-250);
-  margin-top: var(--cr-space-350);
+  margin-top: var(--cr-space-500);
   margin-bottom: var(--cr-space-050);
   font-size: var(--cr-font-size-288);
   font-weight: var(--cr-font-weight-medium);
@@ -247,14 +242,6 @@ body,
   background: var(--cr-color-bg-app);
   /* Rows fade out under it instead of being cut off at its edge. */
   box-shadow: 0 var(--cr-space-150) var(--cr-space-150) calc(-1 * var(--cr-space-050)) var(--cr-color-bg-app);
-}
-/* A hairline above every group but the first: where one list ends and the next begins. */
-.sidebar-section:not(.sidebar-section--first) {
-  box-shadow:
-    inset 0 1px 0 var(--cr-color-border-sidebar-divider),
-    0 var(--cr-space-150) var(--cr-space-150) calc(-1 * var(--cr-space-050)) var(--cr-color-bg-app);
-  padding-top: var(--cr-space-100);
-  height: calc(var(--cr-space-600) + var(--cr-space-100));
 }
 /* The name folds the group: the chevron shows on hover, and stays while folded. */
 .sidebar-section__toggle {
