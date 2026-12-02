@@ -273,7 +273,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const goEntries: Entry[] = [
       { value: 'go:new', label: 'New thread', icon: icon('plus'), keys: '⌘N', run: () => navigate({ name: 'new' }) },
       ...(me ? [{ value: 'go:message', label: 'New message', keywords: ['dm', 'direct message', 'chat', 'person'], icon: icon('edit'), keys: '⌘⇧N', run: () => navigate({ name: 'message' }) }] : []),
-      { value: 'go:all', label: 'All threads', keywords: ['every', 'team', 'everyone', 'list', 'open', 'closed'], icon: icon('threads'), run: () => navigate({ name: 'all' }) },
+      { value: 'go:all', label: 'All threads', keywords: ['every', 'everyone', 'list', 'open', 'closed'], icon: icon('threads'), run: () => navigate({ name: 'all' }) },
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
@@ -297,8 +297,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const goNamed = typed && goEntries.some((e) => wordsFilter(e, query) >= 2);
     const go = { label: 'Go to', entries: goEntries };
     return [
+      // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
+      // thread its own actions stay first: "done" then Enter marks it done, as before.
+      ...(goNamed && view.name !== 'thread' ? [go] : []),
       ...(hereEntries.length ? [{ label: view.name === 'thread' ? 'This thread' : 'Selected thread', entries: hereEntries }] : []),
-      ...(goNamed ? [go] : []),
+      ...(goNamed && view.name === 'thread' ? [go] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Messages', entries: messageEntries },
       { label: 'Docs', entries: docEntries },

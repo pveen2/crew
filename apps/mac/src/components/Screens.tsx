@@ -17,7 +17,7 @@ import {
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { clearFailedStart, createThread, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
+import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
 import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
@@ -244,8 +244,14 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   /** The row keys last went to: when it leaves the list (reopened from Done), the next one takes its place. */
   const lastRow = useRef(-1);
   const list = useMemo(() => {
-    const all = which === 'all' ? [...Object.values(open), ...Object.values(done)] : Object.values(done).filter((t) => isMine(t, me));
-    return all.sort((a, b) => b.updatedAt - a.updatedAt);
+    if (which === 'done') return Object.values(done).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt);
+    // A thread in both maps for a moment (a late load of it after it closed): once, the newer copy, else the done one.
+    const byId = new Map<string, Thread>();
+    for (const t of [...Object.values(done), ...Object.values(open)]) {
+      const seen = byId.get(t.id);
+      if (!seen || t.updatedAt > seen.updatedAt) byId.set(t.id, t);
+    }
+    return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }, [which, open, done, me]);
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('.thread-row > .cr-list-item') ?? [])];
   const focusRow = (i: number) => {
@@ -255,23 +261,34 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
     row?.scrollIntoView({ block: 'nearest' });
   };
   // Leaving the screen: no row is selected any more (⌘K then acts on nothing here).
-  useEffect(() => () => setSelectedListRow(null), []);
+  useEffect(() => {
+    const i = rows().indexOf(document.activeElement as HTMLButtonElement);
+    if (i >= 0 && list[i]) setSelectedListRow(list[i].id); // mounted again with a row focused (Strict Mode)
+    return () => setSelectedListRow(null);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Whether the first row got focus yet: once, when the list first has rows (they can arrive after it opens). */
   const focusedOnce = useRef(false);
   useEffect(() => {
-    const nothingFocused = !document.activeElement || document.activeElement === document.body;
-    // Keys work at once: the first row has focus when the list opens, unless something else (search) has it.
+    const active = document.activeElement as HTMLElement | null;
+    const nothingFocused = !active || active === document.body;
+    // The row that was selected left the list (reopened from Done): ⌘K must not act on it any more.
+    if (!list.some((t) => t.id === getSelectedListRow())) setSelectedListRow(null);
+    // Keys work at once: the first row has focus when the list opens (also when the button that opened
+    // it, like Show done, kept focus), unless you are typing somewhere or a dialog is open.
+    const typing = Boolean(active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)));
     if (!focusedOnce.current && list.length) {
       focusedOnce.current = true;
-      if (nothingFocused && !document.querySelector('[role="dialog"]')) focusRow(0);
+      if (!typing && !document.querySelector('[role="dialog"]')) focusRow(0);
     } else if (lastRow.current >= 0 && nothingFocused) {
       // A row that left (reopened from Done) took focus with it: the one now in its place gets it.
       focusRow(lastRow.current);
     }
   }, [list]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Being closed: its Undo is the way back, or the close is on its way (in Done, not archived yet). */
+  const settling = (t: Thread) => Boolean(closing[t.id]) || (Boolean(done[t.id]) && !t.archived);
   const toggleDone = (t: Thread) => {
-    if (closing[t.id]) return; // its Undo is the way back
+    if (settling(t)) return;
     if (t.archived) reopen(t.id);
     else closeWithUndo(t.id);
   };
@@ -347,14 +364,18 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
                   }
                 />
                 {/* On hover or focus, over the row's date: done, or back open. Out of the Tab order: ⌘⇧D does it from the keys. */}
-                {closing[t.id] ? null : (
+                {settling(t) ? null : (
                   <IconButton
                     className="thread-row__action"
                     icon={t.archived ? 'reload' : 'check'}
                     label={t.archived ? 'Reopen' : 'Mark done'}
                     shortcut="mod+shift+d"
                     tabIndex={-1}
-                    onClick={() => toggleDone(t)}
+                    onClick={() => {
+                      // Its row becomes the selected one (⌘K, the keys and focus follow it).
+                      rows()[i]?.focus();
+                      toggleDone(t);
+                    }}
                   />
                 )}
               </div>
