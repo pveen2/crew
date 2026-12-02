@@ -502,6 +502,8 @@ export function DocPage({
 function TabIcon({ doc }: { doc: PreviewDoc }) {
   // The icon that failed to load, not the tab: the next page's icon still shows.
   const [broken, setBroken] = useState<string | null>(null);
+  // A new page (the icon cleared first) tries again, also an icon that failed before.
+  if (!doc.icon && broken) setBroken(null);
   if (doc.icon && doc.icon !== broken) return <img className="doc-tab__favicon" src={doc.icon} alt="" referrerPolicy="no-referrer" onError={() => setBroken(doc.icon ?? null)} />;
   return <Icon name={doc.format === 'web' ? 'link' : 'document'} size={13} />;
 }

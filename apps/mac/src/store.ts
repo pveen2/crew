@@ -1701,6 +1701,12 @@ export function openAsPreview(threadId: string, doc: PreviewDoc): void {
   });
 }
 
+let tabCount = 0;
+/** A browser tab's id: unique also for two tabs opened in the same millisecond. */
+function newTabId(): string {
+  return `web-${Date.now()}-${++tabCount}`;
+}
+
 /** Opens a web link in a browser tab of the open thread's preview panel, or in the system browser. */
 export function openUrl(url: string): void {
   const view = state.view;
@@ -1713,7 +1719,7 @@ export function openUrl(url: string): void {
   try {
     title = new URL(url).hostname.replace(/^www\./, '');
   } catch {}
-  openAsPreview(view.threadId, { id: `web-${Date.now()}`, title, format: 'web', content: url, from: '', ts: Date.now() });
+  openAsPreview(view.threadId, { id: newTabId(), title, format: 'web', content: url, from: '', ts: Date.now() });
 }
 
 /** A browser tab moved to another page or got its title; keeps its place in the tab order. */
@@ -1728,7 +1734,7 @@ export function updateWebPreview(threadId: string, id: string, patch: { title?: 
 
 /** An empty browser tab, its address field waiting for a URL or a search. */
 export function openBlankTab(threadId: string): void {
-  openAsPreview(threadId, { id: `web-${Date.now()}`, title: 'New tab', format: 'web', content: '', from: '', ts: Date.now() });
+  openAsPreview(threadId, { id: newTabId(), title: 'New tab', format: 'web', content: '', from: '', ts: Date.now() });
 }
 
 /** ⌘T: a new browser tab in the thread on screen (the Mac app only: the web app has no browser tab). */

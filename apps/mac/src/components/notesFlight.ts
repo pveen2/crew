@@ -9,6 +9,8 @@ export interface Flight {
   message: string;
   /** True once sent, false when it failed. */
   done: Promise<boolean>;
+  /** The same send again (after it failed). */
+  retry: () => Flight;
 }
 
 const flights = new Map<string, Flight>();
@@ -30,6 +32,7 @@ export function startFlight(key: string, ids: Iterable<string>, message: string,
         return false;
       },
     ),
+    retry: () => startFlight(key, ids, message, run),
   };
   flights.set(key, flight);
   void flight.done.finally(() => {
