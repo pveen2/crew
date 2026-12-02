@@ -1,13 +1,14 @@
 #!/bin/zsh
-# Releases the Mac app from this Mac, signed and notarized, exactly as
+# Releases the Mac app from this Mac, signed and notarized, as
 # .github/workflows/release-mac.yml does: `pnpm release:mac:local`.
 # For when GitHub has no macOS runner free and the release job never starts.
 #
-# Releases what is merged: this checkout must be clean and at origin/main.
-# It picks the next patch version after the highest v* tag, tags it, builds,
-# uploads to a draft GitHub release and publishes it, so installed apps update.
-# A queued GitHub release run for the same commit is cancelled, so the merge
-# is not released twice.
+# Releases origin/main as it is, built in a fresh checkout (so nothing local,
+# ignored files included, ends up in the app). It picks the next patch version
+# after the highest v* tag, tags it, builds, uploads to a draft GitHub release,
+# checks both apps with Gatekeeper and publishes, so installed apps update.
+# Unfinished GitHub release runs for the same commit, including the one the
+# tag push starts, are cancelled, so the merge is released once, from here.
 #
 # Needs `gh` signed in, and in ~/.config/crew-signing (or $CREW_SIGNING_DIR):
 #   crew-devid.p12      the Developer ID Application certificate with its key
@@ -17,7 +18,6 @@
 set -euo pipefail
 
 REPO="${0:A:h:h:h:h}"
-MAC="$REPO/apps/mac"
 KEYS="${CREW_SIGNING_DIR:-$HOME/.config/crew-signing}"
 
 die() { echo "$*" >&2; exit 1; }
@@ -31,46 +31,69 @@ key_id="${${p8[1]:t:r}#AuthKey_}"
 
 cd "$REPO"
 git fetch --quiet --tags origin main
-[[ -z "$(git status --porcelain)" ]] || die "Commit or discard your changes first: this releases origin/main as it is."
-sha=$(git rev-parse HEAD)
-[[ "$sha" == "$(git rev-parse origin/main)" ]] || die "Check out origin/main first (git checkout --detach origin/main): this releases what is merged."
+sha=$(git rev-parse origin/main)
+versions() { git tag --list 'v[0-9]*.[0-9]*.[0-9]*' "$@" --sort=-v:refname; }
 
-# Same version rule as the workflow.
-if existing=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | head -n1) && [[ -n "$existing" ]] \
-   && gh release view "$existing" --json isDraft -q .isDraft 2>/dev/null | grep -qx false; then
-  die "origin/main is already released as $existing."
-fi
-latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
-latest="${latest:-v0.0.0}"
-IFS=. read -r major minor patch <<< "${latest#v}"
-if [[ -n "${existing:-}" ]]; then
-  tag="$existing"   # tagged by an earlier attempt that never published
-else
+# Reuse a tag an earlier attempt left on this commit, unless it was published.
+tag=""
+for t in $(versions --points-at "$sha"); do
+  if [[ "$(gh release view "$t" --json isDraft -q .isDraft 2>/dev/null)" == false ]]; then
+    die "origin/main (${sha:0:7}) is already released as $t."
+  fi
+  [[ -n "$tag" ]] || tag="$t"
+done
+if [[ -z "$tag" ]]; then
+  latest=$(versions | head -n1)
+  latest="${latest:-v0.0.0}"
+  IFS=. read -r major minor patch <<< "${latest#v}"
   tag="v$major.$minor.$((patch + 1))"
 fi
 version="${tag#v}"
 
-# A run still waiting for a runner would release this commit again.
-gh run list --workflow release-mac.yml --commit "$sha" --json databaseId,status \
-  -q '.[] | select(.status != "completed") | .databaseId' | while read -r id; do
-  echo "Cancelling GitHub release run $id for this commit…"
-  gh run cancel "$id" >/dev/null || true
-done
+# Cancels every unfinished release run for this commit and waits until they stop.
+# Fails if one can't be cancelled: that run would release this commit too.
+cancel_runs() {
+  local id ids tries
+  for tries in {1..30}; do
+    ids=$(gh run list --workflow release-mac.yml --commit "$sha" --json databaseId,status \
+      -q '.[] | select(.status != "completed") | .databaseId')
+    [[ -z "$ids" ]] && return 0
+    for id in ${(f)ids}; do
+      echo "Cancelling GitHub release run $id for this commit…"
+      gh run cancel "$id" >/dev/null 2>&1 || true
+    done
+    sleep 4
+  done
+  die "Could not stop GitHub release runs for ${sha:0:7}; cancel them on GitHub and run this again."
+}
 
 echo "Releasing Crew $version from ${sha:0:7}…"
+cancel_runs
+
+WORK=$(mktemp -d)
+cleanup() { git -C "$REPO" worktree remove --force "$WORK/src" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+git worktree add --quiet --detach "$WORK/src" "$sha"
+cd "$WORK/src"
 pnpm install --frozen-lockfile
 pnpm typecheck
 
-cd "$MAC"
-trap 'git -C "$MAC" checkout -- package.json' EXIT
+cd apps/mac
 npm pkg set version="$version"
-pnpm build && pnpm bundle:main && pnpm build:runtime
-rm -rf release
+pnpm build
+pnpm bundle:main
+pnpm build:runtime
 
-if [[ -z "${existing:-}" ]]; then
-  git tag "$tag" "$sha"
-  git push origin "$tag"
-fi
+# Pushed every time: a rerun after a failed push still gets it to GitHub.
+git tag -f "$tag" "$sha" >/dev/null
+git push origin "refs/tags/$tag"
+# The tag push starts the release workflow; stop it before it builds anything.
+for i in {1..20}; do
+  [[ -n "$(gh run list --workflow release-mac.yml --branch "$tag" --json databaseId -q '.[].databaseId')" ]] && break
+  sleep 3
+done
+cancel_runs
 gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --verify-tag --title "$version" --generate-notes
 
 GH_TOKEN="$(gh auth token)" \
@@ -81,7 +104,17 @@ APPLE_API_KEY_ID="$key_id" \
 APPLE_API_ISSUER="$(<"$KEYS/issuer.txt")" \
   pnpm exec electron-builder --mac --publish always -c.publish.releaseType=draft -c.mac.notarize=true -c.extraMetadata.crewSigned=true
 
-spctl -a -t exec release/mac-arm64/Crew.app || die "Gatekeeper rejects the build; the release stays a draft."
+# Nothing else may have touched the draft while this built.
+cancel_runs
+for app in release/mac-arm64/Crew.app release/mac/Crew.app; do
+  spctl -a -t exec "$app" || die "Gatekeeper rejects $app; $tag stays a draft."
+done
 
-gh release edit "$tag" --draft=false --latest
+# A newer merge may have been released meanwhile; then this one isn't the latest.
+git fetch --quiet --tags origin
+if [[ "$(versions | head -n1)" == "$tag" ]]; then
+  gh release edit "$tag" --draft=false --latest
+else
+  gh release edit "$tag" --draft=false --latest=false
+fi
 echo "Released Crew $version: $(gh release view "$tag" --json url -q .url)"
