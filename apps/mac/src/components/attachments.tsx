@@ -177,6 +177,12 @@ export function useAttachments(initial?: File[]) {
       current.current = list;
       setFiles(list);
     },
+    /** Take out the files a message just sent; files picked while it was sending stay. */
+    clearSent: (sent: File[]) => {
+      current.current = current.current.filter((f) => !sent.includes(f));
+      setFiles(current.current);
+      setError('');
+    },
     clear: () => {
       current.current = [];
       setFiles([]);
@@ -297,6 +303,15 @@ export function LocalMessageImages({ files }: { files: File[] }) {
   );
 }
 
+/** What stays in a composer once its message is sent: what was typed after the sent text, else all of it. */
+export function afterSend(now: string, sent: string): string {
+  if (!now.startsWith(sent)) return now;
+  const rest = now.slice(sent.length);
+  // Only what was typed after it, on a new line or after a space: "cat" sent while "catalog" is typed is not "alog".
+  if (rest && !/^\s/.test(rest)) return now;
+  return rest.replace(/^[ \t]*\n|^[ \t]+/, '');
+}
+
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
 
@@ -317,7 +332,7 @@ export function useDraft(key: string | null) {
   const sent = (sentText: string, sentFiles: File[]) => {
     const kept = key ? drafts.get(key) : undefined;
     if (!key || !kept) return;
-    const left = { text: kept.text === sentText ? '' : kept.text, files: kept.files.filter((f) => !sentFiles.includes(f)) };
+    const left = { text: afterSend(kept.text, sentText), files: kept.files.filter((f) => !sentFiles.includes(f)) };
     if (left.text || left.files.length) drafts.set(key, left);
     else drafts.delete(key);
   };

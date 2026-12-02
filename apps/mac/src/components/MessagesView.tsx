@@ -18,7 +18,7 @@ import {
   ComboboxList,
   ComboboxValue,
 } from '@ui-sdk/react/combobox';
-import { AttachmentTray, MessageImages, useDraft } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, useDraft } from './attachments';
 import { Markdown, OnlineFace, PersonFace, clock } from './common';
 import { TypingLine } from './ThreadView';
 
@@ -125,6 +125,20 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
   const [query, setQuery] = useState('');
   const [sent, setSent] = useState(0);
   const composer = useRef<HTMLTextAreaElement>(null);
+  // Someone picked (or opened with them): on to the message. Clicking To: adds more people.
+  const picked = useRef(0);
+  useEffect(() => {
+    if (to.length <= picked.current || isPhone()) {
+      picked.current = to.length;
+      return;
+    }
+    // After the list has closed, which puts focus back in To: first. Counted once it ran (a cancelled one runs again).
+    const t = setTimeout(() => {
+      picked.current = to.length;
+      composer.current?.focus();
+    });
+    return () => clearTimeout(t);
+  }, [to.length]);
 
   const online = useApp((s) => s.online);
   // Everyone but me, those online first. The list itself is UI SDK's Combobox: typing filters it,
@@ -192,7 +206,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
                 ))
               }
             </ComboboxValue>
-            <ComboboxInput className="dm-to__input" aria-label="To" autoFocus={!isPhone()} placeholder={to.length ? '' : 'Name or email of a colleague'} />
+            <ComboboxInput className="dm-to__input" aria-label="To" autoFocus={!isPhone() && !initialTo} placeholder={to.length ? '' : 'Name or email of a colleague'} />
           </ComboboxChips>
         </div>
         <ComboboxContent sideOffset={2} align="start" className="cr-pop cr-menu dm-to__list">
@@ -271,6 +285,7 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
   const stick = useRef(true);
   const hasMore = useApp((s) => s.dmHasMore[dmId]);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState('');
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -299,11 +314,14 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
     const el = scroller.current;
     const before = el?.scrollHeight ?? 0;
     setLoadingOlder(true);
+    setOlderError('');
     try {
       await loadOlderDm(dmId);
       requestAnimationFrame(() => {
         if (el) el.scrollTop += el.scrollHeight - before;
       });
+    } catch (err) {
+      setOlderError((err as Error).message || 'Could not load earlier messages.');
     } finally {
       setLoadingOlder(false);
     }
@@ -326,8 +344,13 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
         <div className="chat dm-chat">
           {hasMore ? (
             <Button variant="plain" size="slim" className="dm-older" disabled={loadingOlder} onClick={() => void older()}>
-              {loadingOlder ? 'Loading…' : 'Load earlier messages'}
+              {loadingOlder ? 'Loading…' : olderError ? 'Try again' : 'Load earlier messages'}
             </Button>
+          ) : null}
+          {olderError ? (
+            <Text as="p" variant="bodySm" tone="critical" role="alert" className="dm-older">
+              Earlier messages could not be loaded: {olderError}
+            </Text>
           ) : null}
           {messages.map((m, i) => {
             const prev = messages[i - 1];
@@ -400,8 +423,8 @@ const DmComposer = forwardRef<
       clientId.current = newClientId();
       sent(sentText, sentFiles);
       // Only what was sent goes: anything written while it was sending stays.
-      setText((t) => (t === sentText ? '' : t));
-      if (images.files === sentFiles) images.clear();
+      setText((t) => afterSend(t, sentText));
+      images.clearSent(sentFiles);
     } catch (err) {
       setError((err as Error).message);
     } finally {

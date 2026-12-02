@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from '
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, toast, type FaceSize, type IconName } from '@crew/ui';
-import type { Usage } from '@crew/protocol';
+import type { Thread, Usage } from '@crew/protocol';
 import { closeThread, CLOSE_UNDO_MS, getState, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
@@ -356,6 +356,18 @@ export function usageTitle(u: Usage | null | undefined): string {
   lines.push(`${tokenCount(u.inputTokens)} tokens in, ${tokenCount(u.outputTokens)} out`);
   lines.push('Runs on your subscriptions, so this is what it would cost per token, not what is billed.');
   return lines.join('\n');
+}
+
+/**
+ * A thread row's people: everyone else in the thread (started it, wrote in it, or was tagged),
+ * the one who started it first. Without a team server, or for threads from before people were
+ * recorded, only who started it. Never you.
+ */
+export function otherPeople(thread: Pick<Thread, 'createdBy' | 'people'>, me: string | null): string[] {
+  if (!me) return [];
+  const all = [thread.createdBy, ...(thread.people ?? [])].filter((e): e is string => Boolean(e));
+  const mine = me.toLowerCase();
+  return [...new Set(all.map((e) => e.toLowerCase()))].filter((e) => e !== mine);
 }
 
 const PERSON_COLORS = ['#3b6cf6', '#e0538f', '#16a37f', '#d97706', '#8b5cf6', '#0e9fb8', '#dc4c3f', '#5b7c99'];

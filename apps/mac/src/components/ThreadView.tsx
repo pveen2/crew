@@ -51,7 +51,7 @@ import {
   type ThreadData,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
-import { AttachmentTray, MessageImages, useAttachments } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
 import { PaneResizer } from './PaneResizer';
 import {
   closeWithUndo,
@@ -78,7 +78,7 @@ import {
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
-import { QuestionAnswer } from './QuestionAnswer';
+import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { modelLabel } from '../models';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
@@ -1062,6 +1062,14 @@ function ThreadComposer({
   useEffect(() => {
     if (!isPhone()) ref.current?.focus();
   }, [session.id]);
+  // A question answered in a card above: typing goes on here.
+  useEffect(() => {
+    const onFocus = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === threadId && !isPhone()) ref.current?.focus();
+    };
+    window.addEventListener(FOCUS_COMPOSER, onFocus);
+    return () => window.removeEventListener(FOCUS_COMPOSER, onFocus);
+  }, [threadId]);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 
@@ -1102,14 +1110,23 @@ function ThreadComposer({
       toAgent = true;
     }
     onSending?.();
+    const sentText = text;
+    const sentFiles = images.files;
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, images.files, { mentions: tagged, toAgent });
+      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent });
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
-      if (composerDrafts.get(session.id)?.text === text) composerDrafts.delete(session.id);
-      setText('');
-      images.clear();
+      // A closed composer gets no setText: what was sent goes from its kept draft here.
+      const kept = composerDrafts.get(session.id);
+      if (kept) {
+        const left = { text: afterSend(kept.text, sentText), files: kept.files.filter((f) => !sentFiles.includes(f)) };
+        if (left.text || left.files.length) composerDrafts.set(session.id, left);
+        else composerDrafts.delete(session.id);
+      }
+      // Only what was sent goes: anything typed or attached while it was sending stays.
+      setText((t) => afterSend(t, sentText));
+      images.clearSent(sentFiles);
       if (target.id !== session.id) go(target.id);
     } catch (err) {
       setError((err as Error).message);
@@ -1527,6 +1544,19 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const kid = p && !p.stick ? placeRow(el, p) : undefined;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
   }, [reading, placeKey]);
+  // The chat beside a doc starts fresh, scrolled to its top: open it where the chat was, else at the bottom.
+  const wasShown = useRef(false);
+  useLayoutEffect(() => {
+    const opened = !wasShown.current && chatShown;
+    wasShown.current = chatShown;
+    const el = scroller.current;
+    if (!opened || !reading || !el) return;
+    const p = chatPlaces.get(placeKey);
+    const kid = p && !p.stick ? placeRow(el, p) : undefined;
+    stick.current = !kid;
+    if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
+    else el.scrollTop = el.scrollHeight;
+  }, [chatShown, reading, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -1653,7 +1683,11 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           onToggleChat={() => setChatBeside(!chatBeside)}
           askLabel={label}
           askSessionId={session.depth > 0 ? session.id : undefined}
-          onAsked={() => setChatBeside(true)}
+          onAsked={() => {
+            // A note sent is a message sent: the chat opens at the bottom, on its answer.
+            toBottom();
+            setChatBeside(true);
+          }}
         />
       </>
     );
