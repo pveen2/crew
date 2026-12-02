@@ -1064,12 +1064,12 @@ function ThreadComposer({
   }, [session.id]);
   // A question answered in a card above: typing goes on here.
   useEffect(() => {
-    const onFocus = () => {
-      if (!isPhone()) ref.current?.focus();
+    const onFocus = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === threadId && !isPhone()) ref.current?.focus();
     };
     window.addEventListener(FOCUS_COMPOSER, onFocus);
     return () => window.removeEventListener(FOCUS_COMPOSER, onFocus);
-  }, []);
+  }, [threadId]);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 

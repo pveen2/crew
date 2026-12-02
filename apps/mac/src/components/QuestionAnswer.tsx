@@ -71,7 +71,8 @@ export function QuestionAnswer({
     }
     if (!focusLost()) return;
     // Answered: on to the chat's message box, for what comes next. Not sent: back to the answer.
-    if (sent) window.dispatchEvent(new Event(FOCUS_COMPOSER));
+    // Named by thread: an answer that lands after you moved on to another thread leaves its message box alone.
+    if (sent) window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER, { detail: threadId }));
     else setTimeout(() => stack.current?.querySelector<HTMLElement>('.answer-form input, .answer-form textarea')?.focus());
   };
   const hasOptions = Boolean(options?.length);
