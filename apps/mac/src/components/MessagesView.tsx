@@ -18,7 +18,7 @@ import {
   ComboboxList,
   ComboboxValue,
 } from '@ui-sdk/react/combobox';
-import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, useDraft } from './attachments';
 import { Markdown, OnlineFace, PersonFace, clock } from './common';
 import { TypingLine } from './ThreadView';
 
@@ -104,6 +104,7 @@ export function DmView({ dmId }: { dmId: string }) {
         <TypingLine threadId={dmId} />
         <DmComposer
           key={dmId}
+          draftKey={`dm:${dmId}`}
           placeholder={`Message ${name}`}
           onSend={(text, files, clientId) => {
             setSent((n) => n + 1);
@@ -235,6 +236,8 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
       <div className="composer-dock">
         <DmComposer
           ref={composer}
+          // Not kept: a draft for one person must not turn up addressed to another.
+          draftKey={null}
           placeholder={to.length ? `Message ${to.map((e) => personName(e, people)).join(', ')}` : 'Start a new message'}
           disabled={!to.length}
           autoFocus={false}
@@ -386,13 +389,19 @@ function Bubble({ message: m, grouped }: { message: DmMessage; grouped: boolean 
 /** Write a message: Enter sends (on a phone, the button), images by paste, drop or the clip. */
 const DmComposer = forwardRef<
   HTMLTextAreaElement,
-  { placeholder: string; disabled?: boolean; autoFocus?: boolean; onSend: (text: string, files: File[], clientId: string) => Promise<void> }
->(function DmComposer({ placeholder, disabled, autoFocus = true, onSend }, outer) {
+  {
+    /** Where the half-written message is kept while you are elsewhere (null: not kept). */
+    draftKey: string | null;
+    placeholder: string;
+    disabled?: boolean;
+    autoFocus?: boolean;
+    onSend: (text: string, files: File[], clientId: string) => Promise<void>;
+  }
+>(function DmComposer({ draftKey, placeholder, disabled, autoFocus = true, onSend }, outer) {
   const online = useApp((s) => s.connection === 'online');
-  const [text, setText] = useState('');
+  const { text, setText, images, sent } = useDraft(draftKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const images = useAttachments();
   const ref = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(outer, () => ref.current!, []);
   // Not on a phone: the keyboard would come up over the conversation you just opened.
@@ -412,6 +421,7 @@ const DmComposer = forwardRef<
     try {
       await onSend(sentText.trim(), sentFiles, clientId.current);
       clientId.current = newClientId();
+      sent(sentText, sentFiles);
       // Only what was sent goes: anything written while it was sending stays.
       setText((t) => afterSend(t, sentText));
       images.clearSent(sentFiles);
