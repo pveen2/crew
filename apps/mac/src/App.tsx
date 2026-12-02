@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { getState, isPhone, navigate, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { askOpenUrl, getState, isPhone, navigate, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo, reopen } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
+import { LinkPrompt } from './components/LinkPrompt';
 import { ThreadView } from './components/ThreadView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
@@ -27,6 +28,7 @@ export function App() {
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
+  useEffect(() => window.crewHost?.onAskUrl?.(askOpenUrl), []);
   // Search closes when the page changes under it (back/forward, a link, a notification).
   const viewKey = JSON.stringify(view);
   useEffect(() => setSearching(false), [viewKey]);
@@ -101,6 +103,7 @@ export function App() {
         <IconButton tone="dark" size="md" icon="plus" label="New thread" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
       </header>
       <ServerLoginDialog />
+      <LinkPrompt />
       <CommandPalette open={searching} onClose={() => setSearching(false)} />
       {shareDialog && <ShareDialog threadId={shareDialog} onClose={() => openShareDialog(null)} />}
       <Toasts />

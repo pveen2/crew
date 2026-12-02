@@ -213,7 +213,8 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
     parsed.head.prepend(csp);
   }
   for (const a of parsed.querySelectorAll('a[href], area[href]')) {
-    if (/^https?:\/\//i.test(a.getAttribute('href') ?? '')) a.setAttribute('target', '_blank');
+    // A named target (not _blank): main.cjs opens preview links in the browser tab without asking.
+    if (/^https?:\/\//i.test(a.getAttribute('href') ?? '')) a.setAttribute('target', 'crew-preview');
   }
   const style = parsed.createElement('style');
   style.setAttribute('data-crew', '');
