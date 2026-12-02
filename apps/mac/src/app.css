@@ -898,6 +898,32 @@ body,
   padding: var(--cr-space-200);
 }
 
+/* A row of All threads or Done: Mark done / Reopen shows over the date on hover or focus. */
+.thread-row {
+  position: relative;
+}
+.thread-row__action {
+  position: absolute;
+  top: var(--cr-space-150);
+  right: var(--cr-space-200);
+  opacity: 0;
+  pointer-events: none;
+}
+.thread-row:hover .thread-row__action,
+.thread-row:focus-within .thread-row__action {
+  opacity: 1;
+  pointer-events: auto;
+}
+.thread-row:hover .cr-list-item__meta,
+.thread-row:focus-within .cr-list-item__meta {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .thread-row__action {
+    display: none;
+  }
+}
+
 /* ------------------------------------------------------------------ markdown */
 
 .md {

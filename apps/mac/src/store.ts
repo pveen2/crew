@@ -171,6 +171,8 @@ export interface ThreadData {
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
+  /** Every thread on the server, the team's too, open and done. */
+  | { name: 'all' }
   | { name: 'team' }
   | { name: 'settings' }
   | { name: 'thread'; threadId: string; sessionId?: string }
@@ -298,7 +300,7 @@ function viewFromHash(): View {
   if (name === 'thread' && a) return { name: 'thread', threadId: a, sessionId: b || undefined };
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
-  if (name === 'done' || name === 'team' || name === 'settings') return { name };
+  if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
   // Screens that are gone (Threads, Inbox, Docs, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
@@ -341,6 +343,15 @@ function loadDmSeen(): Record<string, number> {
 }
 
 /** Mine: I started it, wrote in it or was tagged. Without people (a Mac) everything is mine. */
+/** The row selected (focused) in All threads or Done, for ⌘K to act on, like the open thread. Null when none. */
+let selectedListRow: string | null = null;
+export function setSelectedListRow(threadId: string | null): void {
+  selectedListRow = threadId;
+}
+export function getSelectedListRow(): string | null {
+  return selectedListRow;
+}
+
 export function isMine(thread: Thread | undefined, me: string | null): boolean {
   if (!me || !thread) return true;
   return thread.createdBy === me || Boolean(thread.people?.includes(me));
