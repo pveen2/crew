@@ -376,7 +376,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     // notifications", and two letters ("sh") stay with Share… rather than "Show spend".
     const words = fold(query).split(/\s+/).filter(Boolean);
     const wordsOf = (e: Entry) => [e.label, ...(e.keywords ?? [])].flatMap((t) => fold(t).split(/\s+/));
-    const named = settingEntries.filter((e) => words.every((w) => wordsOf(e).some((x) => x.startsWith(w))));
+    // Nothing typed: no switches (an empty word list would match every one and put them on top).
+    const named = !typed ? [] : settingEntries.filter((e) => words.every((w) => wordsOf(e).some((x) => x.startsWith(w))));
     const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
     const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
