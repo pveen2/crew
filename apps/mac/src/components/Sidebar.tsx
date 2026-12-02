@@ -235,7 +235,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   // A row in the panel (dark surface) or in the folded rail's peek (light); a click in the peek closes it.
   const waitingRow = ({ threadId, items }: (typeof waiting)[number], surface: 'light' | 'dark') => {
     const first = items[0]!;
-    const thread = threads[threadId] ?? details[threadId]?.thread;
+    const thread = threads[threadId] ?? done[threadId] ?? details[threadId]?.thread;
     const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
     return (
       <ThreadRow
