@@ -962,8 +962,9 @@ body,
   opacity: 1;
   pointer-events: auto;
 }
-/* The row the keys are on, as Linear's cursor: lit even when it got focus from a click or on open. */
-.thread-row > .cr-list-item:focus {
+/* The row the keys are on, as Linear's cursor: lit even when it got focus from a click or on open.
+   While the pointer is over the list, only the row under it is lit. */
+.threads-list:not(:hover) .thread-row > .cr-list-item:focus {
   background: var(--cr-color-bg-fill-hover);
   --cr-face-ring: var(--cr-color-bg-fill-hover);
 }

@@ -281,9 +281,10 @@ function Page({ children }: { children: React.ReactNode }) {
 function Agents() {
   const roles = useApp((s) => s.roles);
   const all = useApp((s) => s.activity);
-  const done = useApp((s) => s.done);
-  // A thread you marked done is finished business: an agent stopped in it is not "Interrupted" on its card.
-  const activity = useMemo(() => all.filter((a) => !done[a.threadId]), [all, done]);
+  const open = useApp((s) => s.threads);
+  // An agent at work shows as working, wherever. One stopped in a thread that is no longer open (marked
+  // done) is finished business: its card does not say "Interrupted" for it.
+  const activity = useMemo(() => all.filter((a) => a.status === 'running' || a.status === 'queued' || Boolean(open[a.threadId])), [all, open]);
   const byRole = useMemo(() => {
     const m = new Map<string, AgentActivity[]>();
     for (const a of activity) m.set(a.role, [...(m.get(a.role) ?? []), a]);
