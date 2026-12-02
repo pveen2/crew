@@ -112,6 +112,9 @@ declare global {
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
       onNewTab?: (cb: () => void) => () => void;
+      /** ⌘W (File → Close Tab); returns an unsubscribe. */
+      onCloseTab?: (cb: () => void) => () => void;
+      closeWindow?: () => Promise<void>;
       /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
       pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
       onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
@@ -1753,6 +1756,28 @@ export function closePreview(threadId: string, id: string, shown: boolean, next?
       ...(shown && !next ? { previewOpen: false, chatBeside: false } : {}),
     };
   });
+}
+
+/**
+ * ⌘W: closes the doc or browser tab open in the thread on screen, as a browser closes a tab. The
+ * next tab shows, or the chat when it was the last. False when none is open (the window closes).
+ */
+export function closeOpenTab(): boolean {
+  const view = state.view;
+  if (view.name !== 'thread' || !state.previewOpen) return false;
+  const threadId = view.threadId;
+  // The same tabs, in the same order, as usePreviewDocs(threadId, true).
+  const closed = state.closedPreviews[threadId] ?? {};
+  const fromEvents = (state.details[threadId]?.events ?? []).flatMap((e) => (e.type === 'preview' ? [{ id: e.previewId, ts: e.ts }] : []));
+  const open = [...fromEvents, ...(state.extraPreviews[threadId] ?? [])].filter((d) => !closed[d.id]).sort((a, b) => a.ts - b.ts).map((d) => d.id);
+  if (open.length === 0) return false;
+  const selected = state.preview[threadId];
+  const id = selected && open.includes(selected) ? selected : open[open.length - 1];
+  const at = open.indexOf(id);
+  const rest = open.filter((x) => x !== id);
+  const next = rest[Math.min(at, rest.length - 1)];
+  closePreview(threadId, id, true, next);
+  return true;
 }
 
 /** Opens the share dialog of a thread, or closes it (null). */

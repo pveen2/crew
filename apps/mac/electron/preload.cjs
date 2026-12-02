@@ -36,7 +36,7 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:page-notes-event', listener);
     return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
   },
-  /** ⌘T, wherever focus is (main.cjs); returns an unsubscribe. */
+  /** ⌘T (File → New Tab); returns an unsubscribe. */
   onNewTab: (cb) => {
     const listener = () => cb();
     ipcRenderer.on('crew:new-tab', listener);
@@ -48,4 +48,11 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:open-url', listener);
     return () => ipcRenderer.removeListener('crew:open-url', listener);
   },
+  /** ⌘W (File → Close Tab); returns an unsubscribe. */
+  onCloseTab: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:close-tab', listener);
+    return () => ipcRenderer.removeListener('crew:close-tab', listener);
+  },
+  closeWindow: () => ipcRenderer.invoke('crew:close-window'),
 });

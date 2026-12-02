@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo, reopen } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
@@ -27,22 +27,10 @@ export function App() {
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
-  // ⌘T: a new browser tab in the open thread. main.cjs catches the key wherever focus is (and then
-  // the page never sees it); the listener here is for a key that reaches the app all the same.
-  useEffect(() => {
-    if (!window.crewHost) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 't') return;
-      e.preventDefault();
-      if (!e.repeat) newTabHere();
-    };
-    window.addEventListener('keydown', onKey);
-    const off = window.crewHost.onNewTab?.(newTabHere);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      off?.();
-    };
-  }, []);
+  // ⌘T (File → New Tab) opens a browser tab in the open thread.
+  useEffect(() => window.crewHost?.onNewTab?.(newTabHere), []);
+  // ⌘W closes the open doc or browser tab; with none open, the window.
+  useEffect(() => window.crewHost?.onCloseTab?.(() => closeOpenTab() || void window.crewHost?.closeWindow?.()), []);
   // Search closes when the page changes under it (back/forward, a link, a notification).
   const viewKey = JSON.stringify(view);
   useEffect(() => setSearching(false), [viewKey]);
