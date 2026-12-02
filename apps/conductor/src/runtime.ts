@@ -414,6 +414,7 @@ export class Runtime {
   resolveInbox(id: string): InboxItem | undefined {
     // Dismissing an approval without deciding counts as a deny.
     this.approvals.get(id)?.settle(false);
+    this.prChecks.delete(id);
     const item = this.store.resolveInbox(id);
     if (item) {
       this.broadcast({ kind: 'inbox', item });
@@ -428,59 +429,74 @@ export class Runtime {
     if (!item) throw new Error('No such item');
     if (item.kind !== 'pull_request' || !item.url) throw new Error('This item is not a pull request.');
     if (item.status !== 'open') return item;
-    const crew = await loadCrew();
-    const result = await mergePullRequest(codeSettings(crew.config.code), item.url);
+    const settings = codeSettings((await loadCrew()).config.code);
+    let result: Awaited<ReturnType<typeof mergePullRequest>>;
+    try {
+      result = await mergePullRequest(settings, item.url);
+    } catch (err) {
+      // Merged or closed on GitHub between the read and the merge: that closes the card too.
+      const state = await pullRequestState(settings, item.url).catch(() => 'open' as const);
+      if (state === 'open') throw err;
+      result = { already: state };
+    }
     if ('already' in result) return this.closePullRequestItem(item, result.already);
-    const session = this.store.session(item.sessionId);
-    const what = item.title.replace(/^Pull request /, '').split(':')[0];
-    if (session) this.emit(session, null, { type: 'status', text: `The owner merged pull request ${what} (${result.method}): ${item.url}` });
-    return this.resolveInbox(id) ?? item;
+    return this.closePullRequestItem(item, 'merged', `The owner merged pull request ${this.prName(item)} (${result.method}): ${item.url}`);
   }
 
-  /** A pull request merged or closed on GitHub itself no longer waits on the owner in Crew. */
-  private closePullRequestItem(item: InboxItem, state: 'merged' | 'closed'): InboxItem {
+  private prName(item: InboxItem): string {
+    return item.title.replace(/^Pull request /, '').split(':')[0]!;
+  }
+
+  /** Closes a pull request item once, with one line in its thread; a second caller (sweep, merge) finds it closed and adds nothing. */
+  private closePullRequestItem(item: InboxItem, state: 'merged' | 'closed', text?: string): InboxItem {
+    const current = this.store.inboxItem(item.id);
+    if (current?.status !== 'open') return current ?? item;
     const session = this.store.session(item.sessionId);
-    const what = item.title.replace(/^Pull request /, '').split(':')[0];
-    if (session) this.emit(session, null, { type: 'status', text: `Pull request ${what} was ${state} on GitHub: ${item.url}` });
+    if (session) this.emit(session, null, { type: 'status', text: text ?? `Pull request ${this.prName(item)} was ${state} on GitHub: ${item.url}` });
     return this.resolveInbox(item.id) ?? item;
   }
 
-  /** Per pull request item: when it was last read from GitHub, and how long to wait after failed reads. */
-  private prChecks = new Map<string, { at: number; retryAt: number; backoff: number }>();
+  /** Per pull request item: when it was last read from GitHub (or is being read), and how long to wait after failed reads. */
+  private prChecks = new Map<string, { at: number; retryAt: number; backoff: number; reading?: boolean }>();
 
   /** Clears pull request items that were merged or closed on GitHub rather than from Crew.
    *  Runs at start, every few minutes, and (for one thread) when the owner opens it. */
   async syncPullRequests(threadId?: string): Promise<void> {
     const open = (threadId ? this.store.openInboxOfThread(threadId, ['pull_request']) : this.store.openInbox()).filter((i) => i.kind === 'pull_request' && i.url);
     const now = Date.now();
-    // Opening a thread again soon after asks GitHub nothing new; a failed read waits its backoff.
+    // Opening a thread again soon after asks GitHub nothing new; a failed read waits its backoff; one read at a time per item.
     const due = open.filter((i) => {
       const c = this.prChecks.get(i.id);
-      return !c || (now >= c.retryAt && (!threadId || now - c.at >= 30_000));
+      return !c || (!c.reading && now >= c.retryAt && (!threadId || now - c.at >= 30_000));
     });
     if (!due.length) return;
+    // Claimed before any await, so a second open or the sweep meanwhile skips these.
+    for (const item of due) {
+      const before = this.prChecks.get(item.id);
+      this.prChecks.set(item.id, { at: now, retryAt: before?.retryAt ?? 0, backoff: before?.backoff ?? 0, reading: true });
+    }
     let settings: CodeSettings;
     try {
       settings = codeSettings((await loadCrew()).config.code);
     } catch {
+      for (const item of due) this.prChecks.delete(item.id);
       return;
     }
     for (const item of due) {
+      const before = this.prChecks.get(item.id);
       try {
-        // Marked before the read, so a second open meanwhile does not read it again.
-        const before = this.prChecks.get(item.id);
-        this.prChecks.set(item.id, { at: now, retryAt: before?.retryAt ?? 0, backoff: before?.backoff ?? 0 });
         const state = await pullRequestState(settings, item.url!);
-        if (state !== 'open' && this.store.inboxItem(item.id)?.status === 'open') this.closePullRequestItem(item, state);
-        if (state !== 'open') this.prChecks.delete(item.id);
-        else this.prChecks.set(item.id, { at: now, retryAt: 0, backoff: 0 });
+        if (state !== 'open') this.closePullRequestItem(item, state);
+        else if (this.store.inboxItem(item.id)?.status === 'open') this.prChecks.set(item.id, { at: Date.now(), retryAt: 0, backoff: 0 });
       } catch (err) {
-        const backoff = Math.min((this.prChecks.get(item.id)?.backoff || 30_000) * 2, 30 * 60_000);
-        this.prChecks.set(item.id, { at: now, retryAt: now + backoff, backoff });
+        const backoff = Math.min((before?.backoff || 30_000) * 2, 30 * 60_000);
+        const at = Date.now();
+        if (this.store.inboxItem(item.id)?.status === 'open') this.prChecks.set(item.id, { at, retryAt: at + backoff, backoff });
         console.warn(`Could not check ${item.url}: ${(err as Error).message}`);
       }
     }
   }
+
 
 
   private resolveInboxOf(threadId: string, kinds: InboxKind[], sessionId?: string): void {
@@ -1851,7 +1867,8 @@ export class Runtime {
       signal,
       reviewedTree,
     );
-    if (pr.created) {
+    // A new pull request, or one that no longer has an open card (closed and reopened, or dismissed): it waits on the owner again.
+    if (pr.created || !this.store.openInbox().some((i) => i.kind === 'pull_request' && i.url === pr.url)) {
       // The owner merges: the pull request waits for them in the Inbox.
       this.addInbox(session, 'pull_request', `Pull request #${pr.number}: ${title}`, `${body.split('\n\n')[0]!.slice(0, 600)}\n\n\`${pr.branch}\` · ${pr.stat.split('\n').pop()?.trim() ?? ''}`, { url: pr.url });
     }
