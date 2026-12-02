@@ -66,11 +66,17 @@ function wordsFilter(item: { value: string; label: string; keywords?: string[] }
   const label = fold(item.label);
   const text = [label, ...(item.keywords ?? []).map(fold)].join(' ');
   if (!words.every((w) => text.includes(w))) return 0;
-  // A title that starts with what was typed first, then one that has it, then a keyword match.
-  return label.startsWith(words[0]!) ? 3 : words.every((w) => label.includes(w)) ? 2 : 1;
+  // A title with every word first (starting with the first word before one that only has them), then a
+  // title that starts with the first word, then a match through keywords (a doc's thread title).
+  const all = words.every((w) => label.includes(w));
+  const starts = label.startsWith(words[0]!);
+  return all ? (starts ? 4 : 3) : starts ? 2 : 1;
 }
 
-/** Whether an entry matches. How well is for rankWithin, inside its group: across groups the order is as listed. */
+/**
+ * Whether an entry matches, for Command (which keeps the rows in the order shown). How well it matches
+ * orders the rows inside their group (rankWithin).
+ */
 function matches(item: { value: string; label: string; keywords?: string[] }, query: string): number {
   return wordsFilter(item, query) > 0 ? 1 : 0;
 }
@@ -337,12 +343,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { label: 'Threads', entries: threadEntries },
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
-      // What was said, from the server a moment after typing: below the title matches, so arriving
-      // late it adds rows at the end instead of pushing the highlighted one down.
-      { label: 'Messages', entries: messageEntries },
       { label: 'Agents', entries: agentEntries },
       { label: 'People', entries: peopleEntries },
       ...(goNamed ? [] : [go]),
+      // What was said, from the server a moment after typing: last, so arriving late it adds rows at
+      // the end instead of pushing the highlighted one (and what Enter opens) down.
+      { label: 'Messages', entries: messageEntries },
     ]
       // Best match first within a group (a title that starts with what you typed). Across groups the
       // order is as listed: Enter and the arrow keys follow what you see, top row first.
@@ -350,13 +356,6 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       .filter((g) => g.entries.length);
     // `open`: the row selected in a list is read when search opens.
   }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing]);
-
-  // Command ranks its rows by the filter's number, highlights the best and moves the arrow keys in that
-  // order. Rank them as they are shown: the top row is the one Enter opens, also when matches from the
-  // server arrive a moment later above the docs.
-  const place = useMemo(() => new Map(groups.flatMap((g) => g.entries.map((e) => e.value)).map((v, i) => [v, i])), [groups]);
-  const inShownOrder = (item: { value: string; label: string; keywords?: string[] }, q: string) =>
-    matches(item, q) ? place.size + 1 - (place.get(item.value) ?? place.size) : 0;
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);
@@ -372,7 +371,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         {page === 'keys' ? (
           <ShortcutsPage onBack={() => setPage('search')} onClose={onClose} />
         ) : (
-          <Command query={query} onQueryChange={setQuery} onAction={run} filter={inShownOrder} loop>
+          <Command query={query} onQueryChange={setQuery} onAction={run} filter={matches} loop>
             {/* Escape closes at once, also with something typed (Command would clear the text first). */}
             <div
               className="palette__field"
