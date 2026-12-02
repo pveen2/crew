@@ -20,7 +20,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useDraft } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { Markdown, PersonFace, RoleFace, age, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels, threadStatus } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -241,6 +241,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   const closing = useApp((s) => s.closing);
   const me = useApp((s) => s.me);
   const showSpend = useApp((s) => s.showSpend);
+  const labels = useRoleLabels();
   const now = useNow(30_000);
   const listRef = useRef<HTMLDivElement>(null);
   /** The row keys last went to: when it leaves the list (reopened from Done), the next one takes its place. */
@@ -340,10 +341,9 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
           {list.map((t, i) => {
             const theirs = me && t.createdBy && t.createdBy !== me ? t.createdBy : null;
             const others = otherPeople(t, me);
-            const detail = t.statusText || (showSpend ? usageLabel(t.usage) : '');
-            // In All threads a closed one says so first, once ("Done", or "Done · $2.10").
-            const status =
-              which === 'all' && t.archived ? (detail && detail !== 'Done' ? `Done · ${detail}` : 'Done') : detail || (t.archived ? 'Closed' : 'Open');
+            const detail = threadStatus(t, labels) || (showSpend ? usageLabel(t.usage) : '');
+            // In All threads a closed one says so first, once ("Done", or "Done · $2.10"). In Done, every row is done: no word for it.
+            const status = which === 'all' && t.archived ? (detail ? `Done · ${detail}` : 'Done') : detail;
             return (
               <div key={t.id} className="thread-row">
                 <ListItem
@@ -398,5 +398,5 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
 /** A thread's status, and whose thread it is when it is someone else's. */
 function ThreadSubtitle({ text, createdBy }: { text: string; createdBy?: string | null }) {
   const name = usePersonName(createdBy);
-  return <>{name ? `${name} · ${text}` : text}</>;
+  return <>{[name, text].filter(Boolean).join(' · ')}</>;
 }

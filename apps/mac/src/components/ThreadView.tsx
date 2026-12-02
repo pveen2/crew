@@ -78,6 +78,7 @@ import {
   usePersonName,
   useRoleLabel,
   useRoleLabels,
+  roleLabel,
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
@@ -101,8 +102,13 @@ function isSubagentTool(name: string, agents: Record<string, string>): boolean {
   return Object.keys(agents).some((a) => a.replace(/-/g, '_') === tool);
 }
 
-function buildItems(events: CrewEvent[], session: Session, agents: Record<string, string>): Item[] {
+function buildItems(events: CrewEvent[], session: Session, team: Record<string, string>): Item[] {
   const items: Item[] = [];
+  // Who the lead asked in this thread counts too: an agent since taken off the team is still a
+  // colleague here, not a raw "crew.store_manager" tool call next to its own row. Only through
+  // Crew's own tools (mcp__crew__…), so an engine's built-in web_search is never taken for one.
+  const pastAgents = new Set(events.flatMap((e) => (e.type === 'subagent_started' && !Object.hasOwn(team, e.role) ? [e.role.replace(/-/g, '_')] : [])));
+  const isAsk = (name: string) => isSubagentTool(name, team) || (name.startsWith('mcp__crew__') && pastAgents.has(name.slice('mcp__crew__'.length)));
   const chat = chatEvents(events, session);
   // A reply to a question card shows inside that card. Not when it carries
   // images or was never delivered: then it stays a bubble of its own.
@@ -134,7 +140,7 @@ function buildItems(events: CrewEvent[], session: Session, agents: Record<string
     }
     if (e.type === 'tool_result' || e.type === 'subagent_done') continue; // shown inside their call / card
     if (e.type === 'message_delivery') continue; // shown as the owner message's label
-    if (e.type === 'tool_call' && (HIDDEN_TOOLS.test(e.name) || isSubagentTool(e.name, agents))) continue;
+    if (e.type === 'tool_call' && (HIDDEN_TOOLS.test(e.name) || isAsk(e.name))) continue;
     if (e.type === 'turn_done' && e.status === 'done') continue;
     if (e.type === 'turn_started' && !e.callerRole && !e.resumed) continue;
     const last = items.at(-1);
@@ -269,7 +275,7 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
   else if (status === 'running' || status === 'queued') {
     if (last?.type === 'tool_call') line = crewToolLine(last.name, labels) ?? `Using ${toolLabel(last.name, last.input)}`;
     else if (last?.type === 'message') line = oneLine(last.text, 120);
-    else if (last?.type === 'subagent_started') line = `Asked ${labels[last.role] ?? last.role}`;
+    else if (last?.type === 'subagent_started') line = `Asked ${roleLabel(labels, last.role)}`;
     else line = oneLine(start.brief, 120);
   } else if (done?.result) line = oneLine(done.result, 160);
   else line = oneLine(start.brief, 120);
@@ -342,7 +348,7 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
                 {nested.map((n) => (
                   <InlineStack key={n.id} gap="100">
                     <RoleFace role={n.role} size="xs" decorative />
-                    <Text variant="caption">{labels[n.role] ?? n.role}</Text>
+                    <Text variant="caption">{roleLabel(labels, n.role)}</Text>
                   </InlineStack>
                 ))}
               </InlineStack>
@@ -374,7 +380,7 @@ function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: E
   let summary: ReactNode = null;
   if (finished.length) {
     const roles = [...new Set(finished.map((s) => s.start.role))];
-    const names = roles.map((r) => labels[r] ?? r);
+    const names = roles.map((r) => roleLabel(labels, r));
     const who =
       names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
     const first = Math.min(...finished.map((s) => s.start.ts));
@@ -917,7 +923,7 @@ function sessionOptions(data: ThreadData, rootId: string, labels: Record<string,
   return list.map((s) => {
     const n = (seen.get(s.role) ?? 0) + 1;
     seen.set(s.role, n);
-    const base = labels[s.role] ?? s.role;
+    const base = roleLabel(labels, s.role);
     return { value: s.id, label: s.id === rootId ? base : `${n > 1 ? `${base} ${n}` : base}`, role: s.role };
   });
 }
@@ -1027,7 +1033,7 @@ function ThreadComposer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const labels = useRoleLabels();
-  const label = labels[session.role] ?? session.role;
+  const label = roleLabel(labels, session.role);
   const online = useApp((s) => s.connection === 'online');
   const working = session.status === 'running' || session.status === 'queued';
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -1106,7 +1112,11 @@ function ThreadComposer({
     // Called on an agent as well (@GM, @developer): it answers, even with people tagged.
     let toAgent =
       mentionsSpecialist(body, roles) ||
-      mentionsAny(body, [...roles.filter((r) => r.isLead).flatMap((r) => [r.name, r.label]), ...options.map((o) => o.label)]);
+      mentionsAny(body, [
+        ...roles.filter((r) => r.isLead).flatMap((r) => [r.name, r.label]),
+        // An agent in the thread, by its label; not one that reads like a colleague's name ("@Paul Veen" is Paul).
+        ...options.map((o) => o.label).filter((l) => !people.some((p) => personName(p.email, people).toLowerCase() === l.toLowerCase())),
+      ]);
     if (body.startsWith('@') && !toPerson && leadOwns) {
       // "@developer …" goes to the lead in the main thread, word for word; the lead calls the developer.
       const named = mentionedRole(body, allNames);
@@ -1696,7 +1706,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     );
   }
 
-  const label = labels[session.role] ?? session.role;
+  const label = roleLabel(labels, session.role);
   const lastIndex = items.length - 1;
   const sessionRunning = session.status === 'running';
 
@@ -1819,7 +1829,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           title={[
             starter ? `Started by ${starter}` : '',
             `Started ${ago(thread.createdAt, now)}`,
-            thread.benched?.length ? `Without ${thread.benched.map((r) => labels[r] ?? r).join(', ')}` : '',
+            thread.benched?.length ? `Without ${thread.benched.map((r) => roleLabel(labels, r)).join(', ')}` : '',
             showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
           ]
             .filter(Boolean)
