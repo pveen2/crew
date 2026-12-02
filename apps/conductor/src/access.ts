@@ -57,3 +57,18 @@ export async function accessEmail(req: IncomingMessage): Promise<string | null> 
     return null;
   }
 }
+
+/**
+ * When the request's Access login runs out (ms since the epoch), or null. Read
+ * only after accessEmail accepted the same request: it does not check the signature.
+ */
+export function accessExpiry(req: IncomingMessage): number | null {
+  const p = String(req.headers['cf-access-jwt-assertion'] ?? '').split('.')[1];
+  if (!p) return null;
+  try {
+    const exp = part(p).exp;
+    return typeof exp === 'number' ? exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}

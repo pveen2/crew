@@ -800,6 +800,8 @@ async function accessExpired(): Promise<void> {
   } catch {
     return; // offline: keep retrying quietly
   }
+  // Back online meanwhile (a later try got through): nothing to sign in to.
+  if (state.connection === 'online' && ws?.readyState === WebSocket.OPEN) return;
   const KEY = 'crew.access.reloadedAt';
   try {
     if (Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60_000) return;
@@ -814,7 +816,6 @@ let retryTimer: number | undefined;
 let offlineTimer: number | undefined;
 /** Online at least once: a drop after that is retried quietly before it counts as offline. */
 let wasOnline = false;
-let dialing = false;
 /** How long a dropped connection may take to come back before the app says it is offline. */
 const OFFLINE_AFTER_MS = 8000;
 
@@ -838,37 +839,39 @@ function retry(): void {
  * (the server dropped it meanwhile). Start over now instead of waiting for it to time out.
  */
 let hiddenAt = 0;
-function wake(force: boolean): void {
+function wake(): void {
   if (!wasOnline) return;
-  const open = ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING);
-  if (open && !force) return;
   attempts = 0;
-  if (open) ws!.close(); // its close handler retries
-  else {
-    window.clearTimeout(retryTimer);
-    void connect();
-  }
+  void connect();
 }
-window.addEventListener('online', () => wake(false));
+window.addEventListener('online', wake);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') hiddenAt = Date.now();
   // Away a minute or more (the Mac may have slept): check the connection is still there.
-  else if (hiddenAt && Date.now() - hiddenAt > 60_000) wake(true);
+  else if (hiddenAt && Date.now() - hiddenAt > 60_000) wake();
 });
+
+/** Numbers connect attempts: a newer one replaces an older one still in flight. */
+let attempt = 0;
+/** A socket that opened but whose snapshot does not come within this long is given up on. */
+const SNAPSHOT_DEADLINE_MS = 15_000;
 
 /**
  * Subscribe first, then fetch: anything that happens while the snapshot is in
  * flight is buffered and replayed on top of it, so nothing is lost.
  */
 export async function connect(): Promise<void> {
-  // One try at a time: a wake-up during a retry must not open a second socket.
-  if (dialing) return;
-  dialing = true;
-  try {
-    conn = await resolveConductor();
-  } finally {
-    dialing = false;
-  }
+  const mine = ++attempt;
+  window.clearTimeout(retryTimer);
+  // One socket at a time: the one this replaces must not retry or deliver messages.
+  const old = ws;
+  ws = null;
+  pending = null;
+  old?.close();
+
+  const found = await resolveConductor();
+  if (mine !== attempt) return;
+  conn = found;
   if (!conn) return retry();
 
   const socket = new WebSocket(conn.url.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(conn.token)}`);
@@ -885,27 +888,41 @@ export async function connect(): Promise<void> {
     socket.onerror = () => resolve(false);
   });
   if (!opened) {
-    if (webApp) void accessExpired();
+    if (webApp && mine === attempt) void accessExpired();
     return;
   }
+  // Still here, and still the socket in use: anything else means a newer attempt took over or it closed.
+  const current = () => mine === attempt && ws === socket && socket.readyState === WebSocket.OPEN;
+  const deadline = window.setTimeout(() => {
+    if (current()) socket.close(); // its close handler retries
+  }, SNAPSHOT_DEADLINE_MS);
 
+  const prevMe = state.me;
   try {
     // Keep only the thread on screen; everything else reloads when it is opened again.
-    const current = state.view.name === 'thread' ? state.view.threadId : undefined;
+    const currentThread = state.view.name === 'thread' ? state.view.threadId : undefined;
     const currentDm = state.view.name === 'dm' ? state.view.dmId : undefined;
     // DM messages reload when opened again: what came while offline is not lost.
     // Drafts too: a turn may have ended while offline. One still being written comes back with its next piece.
-    set((s) => ({ details: current && s.details[current] ? { [current]: s.details[current]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
+    set((s) => ({ details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
     await refreshState();
+    if (!current()) return;
+    // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
+    if (prevMe && state.me && prevMe.toLowerCase() !== state.me.toLowerCase()) return void location.reload();
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
-    if (current) await loadThread(current);
+    if (currentThread) await loadThread(currentThread);
     if (currentDm) await loadDm(currentDm);
   } catch {
-    pending = null;
-    socket.close();
+    if (mine === attempt && ws === socket) {
+      pending = null;
+      socket.close();
+    }
     return;
+  } finally {
+    window.clearTimeout(deadline);
   }
+  if (!current() || !pending) return;
   const buffered = pending;
   pending = null;
   for (const msg of buffered) onMessage(msg);

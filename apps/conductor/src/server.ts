@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { ClientMessage, CreateThreadRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import type { Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
-import { accessEmail, accessEnabled } from './access.ts';
+import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
 import { PUBLIC_WEB_FILES, serveWeb } from './web.ts';
 
@@ -512,6 +512,14 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       ws.on('error', gone);
       ws.on('pong', () => alive.add(ws));
       alive.add(ws);
+      // The keepalive must not outlast the sign-in: close when the Access login runs out,
+      // so the app reconnects and signs in again.
+      const exp = who ? accessExpiry(req) : null;
+      if (exp) {
+        const end = setTimeout(() => ws.close(4001, 'Access login expired'), Math.max(0, Math.min(exp - Date.now(), 2 ** 31 - 1)));
+        end.unref();
+        ws.on('close', () => clearTimeout(end));
+      }
     });
   });
 
