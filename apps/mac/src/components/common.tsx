@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Thread, Usage } from '@crew/protocol';
-import { closeThread, CLOSE_UNDO_MS, getState, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { closeThread, CLOSE_UNDO_MS, followThread, getState, leaveThread, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -363,11 +363,13 @@ export function usageTitle(u: Usage | null | undefined): string {
  * the one who started it first. Without a team server, or for threads from before people were
  * recorded, only who started it. Never you.
  */
-export function otherPeople(thread: Pick<Thread, 'createdBy' | 'people'>, me: string | null): string[] {
+export function otherPeople(thread: Pick<Thread, 'createdBy' | 'people' | 'left'>, me: string | null): string[] {
   if (!me) return [];
   const all = [thread.createdBy, ...(thread.people ?? [])].filter((e): e is string => Boolean(e));
   const mine = me.toLowerCase();
-  return [...new Set(all.map((e) => e.toLowerCase()))].filter((e) => e !== mine);
+  // Someone who left (the starter too) is no longer shown.
+  const left = new Set((thread.left ?? []).map((e) => e.toLowerCase()));
+  return [...new Set(all.map((e) => e.toLowerCase()))].filter((e) => e !== mine && !left.has(e));
 }
 
 const PERSON_COLORS = ['#3b6cf6', '#e0538f', '#16a37f', '#d97706', '#8b5cf6', '#0e9fb8', '#dc4c3f', '#5b7c99'];
@@ -455,6 +457,24 @@ export function MoreMenu({ label, items, icon = 'more', disabled }: { label: str
 /** Take a done thread back into the list. */
 export function reopen(threadId: string): void {
   void reopenThread(threadId).catch((err: Error) => toast.error({ title: 'Could not reopen the thread', description: err.message }));
+}
+
+/** Leave a thread, with "Left the thread · Undo" (Undo joins it again). */
+export function leave(threadId: string): void {
+  const s = getState();
+  const title = (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title;
+  void leaveThread(threadId).then(
+    () =>
+      toast({
+        title: 'Left the thread',
+        description: title,
+        action: {
+          label: 'Undo',
+          onAction: () => void followThread(threadId).catch((err: Error) => toast.error({ title: 'Could not join the thread again', description: err.message })),
+        },
+      }),
+    (err: Error) => toast.error({ title: 'Could not leave the thread', description: err.message }),
+  );
 }
 
 /** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */

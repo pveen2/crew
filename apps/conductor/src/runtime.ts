@@ -525,7 +525,7 @@ export class Runtime {
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
         : 'Done';
     }
-    return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id) };
+    return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id), left: this.store.leftOfThread(t.id) };
   }
 
   // -------------------------------------------------------------------------
@@ -1056,6 +1056,15 @@ export class Runtime {
     if (!this.store.thread(threadId)) throw new Error(`No thread ${threadId}`);
     this.joinThread(threadId, [by]);
     return this.withMeta(this.store.thread(threadId)!);
+  }
+
+  /** Leave a thread: it is no longer in your threads, even one you started. Writing or Join brings it back. */
+  leaveThread(threadId: string, by: string): Thread {
+    if (!this.store.thread(threadId)) throw new Error(`No thread ${threadId}`);
+    this.store.removeThreadPerson(threadId, by);
+    const thread = this.withMeta(this.store.thread(threadId)!);
+    this.broadcast({ kind: 'thread', thread });
+    return thread;
   }
 
   sendMessage(
@@ -2159,6 +2168,7 @@ export class Runtime {
       threadTitle: thread?.title ?? '',
       threadCreatedBy: thread?.createdBy ?? null,
       threadPeople: thread ? this.store.peopleOfThread(a.threadId) : [],
+      threadLeft: thread ? this.store.leftOfThread(a.threadId) : [],
       agent: a.agent,
       title: a.title,
       format: a.format,
