@@ -3623,3 +3623,7 @@ body,
     gap: var(--cr-space-400) var(--cr-space-300);
   }
 }
+/* The heading takes the focus when the last card goes; no ring, it is not a control. */
+.docs-heading:focus {
+  outline: none;
+}

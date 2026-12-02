@@ -175,9 +175,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         : []),
     ]);
     const docEntries: Entry[] = cut(
-      // Archived ones too (from the old Docs screen): they still open in their thread. A thread's
-      // versions under one title are one row, the newest, as on the Docs page.
-      newestPerTitle(Object.values(docs ?? {})),
+      // Archived ones too (removed from the Docs page): they still open in their thread. With nothing
+      // typed, a thread's versions under one title are one row, the newest, as on the Docs page.
+      // Typed: every version, so an older one with the same title can still be found.
+      typed ? Object.values(docs ?? {}).sort((a, b) => b.shownAt - a.shownAt) : newestPerTitle(Object.values(docs ?? {})),
       RECENT.docs,
     ).map((d) => ({
       value: `doc:${d.id}`,

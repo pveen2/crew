@@ -61,7 +61,7 @@ export function DocsView() {
   return (
     <Panel as="main" className="pane-main">
       <PanelHeader>
-        <Text as="h1" variant="headingSm" className="list-title">
+        <Text as="h1" variant="headingSm" className="docs-heading list-title" tabIndex={-1}>
           Docs
         </Text>
         {cards.length ? <span className="docs-count numeric">{cards.length}</span> : null}
@@ -156,14 +156,14 @@ function moveFocus(e: KeyboardEvent<HTMLDivElement>) {
 /** Off the Docs page, with a moment to take it back. The doc itself stays in its thread and in search. */
 function removeFromDocs(doc: DocSummary) {
   removeDocThread(doc).then(
-    (ids) =>
+    (removed) =>
       toast({
         title: 'Removed from Docs',
         description: `${doc.title}. It’s still in its thread and in search.`,
         action: {
           label: 'Undo',
           // Every version that went, so the card comes back as it was.
-          onAction: () => void restoreDocs(ids).catch((err: Error) => toast.error({ title: 'Couldn’t bring it back', description: err.message })),
+          onAction: () => void restoreDocs(removed).catch((err: Error) => toast.error({ title: 'Couldn’t bring it back', description: err.message })),
         },
       }),
     (err: Error) => toast.error({ title: 'Couldn’t remove the doc', description: err.message }),
@@ -210,7 +210,8 @@ function DocCard({ doc, versions, unread, shownAt, now }: { doc: DocSummary; ver
               // The card goes: focus moves to the next one (else the one before), so the keys keep working.
               const cards = [...document.querySelectorAll<HTMLElement>('.docs-card__open')];
               const at = cards.indexOf(e.currentTarget);
-              (cards[at + 1] ?? cards[at - 1])?.focus();
+              // The last card: the page's heading keeps the focus on the page.
+              (cards[at + 1] ?? cards[at - 1] ?? document.querySelector<HTMLElement>('.docs-heading'))?.focus();
               removeFromDocs(doc);
             }
           }}

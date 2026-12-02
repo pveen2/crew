@@ -1840,45 +1840,84 @@ export function selectPreview(threadId: string, previewId: string): void {
   });
 }
 
+/** Removes and Undos run one after another, so an Undo still sending can't override a newer Remove. */
+let archiveQueue: Promise<unknown> = Promise.resolve();
+function queued<T>(job: () => Promise<T>): Promise<T> {
+  const run = archiveQueue.then(job, job);
+  archiveQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** A doc's own archive state, as the server last told us (state.docs follows its updates). */
+const archivedNow = (id: string) => Boolean(state.docs?.[id]?.archivedAt);
+
 /**
- * Takes a thread's docs off the Docs page: archives every version still on it (the conductor picks
- * them) and returns their ids, for Undo. Only the page changes: the docs stay in their thread, in
- * search, and readable by agents. Shown at once; if the server can't be reached, the list is loaded
- * again (the archive may have landed all the same), and only if that fails too is it put back.
+ * Takes a thread's docs off the Docs page: the conductor archives every version still on it in one
+ * transaction. Returns what Undo needs. Only the page changes: the docs stay in their thread, in
+ * search, and readable by agents. Shown at once. If the reply is lost, the list is loaded again: when
+ * the archive landed all the same, that is a success; otherwise the card comes back.
  */
-export async function removeDocThread(doc: DocSummary): Promise<string[]> {
-  return changeArchived(doc.id, Object.values(state.docs ?? {}).filter((d) => d.threadId === doc.threadId && !d.archivedAt).map((d) => d.id), true);
-}
-
-/** Undo for removeDocThread: those versions are back on the page. */
-export async function restoreDocs(ids: string[]): Promise<void> {
-  if (!ids.length) return;
-  await changeArchived(ids[0]!, ids, false);
-}
-
-async function changeArchived(id: string, ids: string[], archived: boolean): Promise<string[]> {
-  const before = state.docs;
-  const at = archived ? Date.now() : null;
-  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => s.docs![k]).map((k) => [k, { ...s.docs![k]!, archivedAt: at }])) } } : {}));
-  try {
-    if (archived) {
-      // One call: the conductor archives the thread's versions in one transaction.
-      const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/archive`, { archived: true, thread: true });
+export function removeDocThread(doc: DocSummary): Promise<{ threadId: string; at: number; ids: string[] }> {
+  return queued(async () => {
+    const ids = Object.values(state.docs ?? {})
+      .filter((d) => d.threadId === doc.threadId && !d.archivedAt)
+      .map((d) => d.id);
+    const before = state.docs;
+    const at = Date.now();
+    patchArchived(ids, at);
+    try {
+      const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(doc.id)}/archive`, { archived: true, thread: true });
       set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
-    } else {
-      // Bringing back is one version at a time.
-      for (const k of ids) {
-        const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(k)}/archive`, { archived: false });
+      return { threadId: doc.threadId, at: saved.archivedAt ?? at, ids };
+    } catch (err) {
+      const reloaded = await loadDocs().then(
+        () => true,
+        () => false,
+      );
+      if (reloaded && archivedNow(doc.id)) return { threadId: doc.threadId, at: state.docs![doc.id]!.archivedAt!, ids };
+      if (!reloaded && before) patchFrom(before, ids);
+      throw err;
+    }
+  });
+}
+
+/**
+ * Undo for removeDocThread: the versions it took are back, including any the server archived that
+ * this Mac had not heard of yet (they carry the same archive time). Each version is its own call; one
+ * that fails doesn't stop the rest, and only the ones that failed go back to archived.
+ */
+export function restoreDocs(removed: { threadId: string; at: number; ids: string[] }): Promise<void> {
+  return queued(async () => {
+    const ids = new Set(removed.ids);
+    for (const d of Object.values(state.docs ?? {})) if (d.threadId === removed.threadId && d.archivedAt === removed.at) ids.add(d.id);
+    const before = state.docs;
+    patchArchived([...ids], null);
+    const failed: string[] = [];
+    let error: Error | null = null;
+    for (const id of ids) {
+      try {
+        const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/archive`, { archived: false });
         set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+      } catch (err) {
+        failed.push(id);
+        error = err as Error;
       }
     }
-    return ids;
-  } catch (err) {
-    await loadDocs().catch(() => {
-      if (before) set((s) => ({ docs: { ...(s.docs ?? before), ...Object.fromEntries(ids.filter((k) => before[k]).map((k) => [k, before[k]!])) } }));
-    });
-    throw err;
-  }
+    if (!error) return;
+    const reloaded = await loadDocs().then(
+      () => true,
+      () => false,
+    );
+    if (!reloaded && before) patchFrom(before, failed);
+    if (!reloaded || failed.some(archivedNow)) throw error;
+  });
+}
+
+function patchArchived(ids: string[], at: number | null): void {
+  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => s.docs![k]).map((k) => [k, { ...s.docs![k]!, archivedAt: at }])) } } : {}));
+}
+function patchFrom(before: Record<string, DocSummary>, ids: string[]): void {
+  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => before[k]).map((k) => [k, before[k]!])) } } : {}));
 }
 
 /** Opens a doc as a page in the thread it came from (from search, or the Team page). */
@@ -1887,8 +1926,9 @@ export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>, alsoSeen
   // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
   set({ previewOpen: false, chatBeside: false });
   if (!state.details[doc.threadId]) await loadThread(doc.threadId);
-  // Read once its thread is here; a thread that could not be loaded leaves the doc new.
-  if (state.details[doc.threadId]) markDocsSeen([doc.id, ...alsoSeen]);
+  // Read once its thread is here and still on screen; a thread that could not be loaded, or one left
+  // while it loaded, leaves the doc new.
+  if (state.details[doc.threadId] && state.view.name === 'thread' && state.view.threadId === doc.threadId) markDocsSeen([doc.id, ...alsoSeen]);
   const shown = state.details[doc.threadId]?.events.find((e) => e.type === 'preview' && e.artifactId === doc.id);
   // Still on that thread: someone who moved on meanwhile keeps what they opened.
   if (shown?.type === 'preview' && state.view.name === 'thread' && state.view.threadId === doc.threadId) selectPreview(doc.threadId, shown.previewId);
