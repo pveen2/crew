@@ -463,27 +463,25 @@ export class Runtime {
    *  Runs at start, every few minutes, and (for one thread) when the owner opens it. */
   async syncPullRequests(threadId?: string): Promise<void> {
     const open = (threadId ? this.store.openInboxOfThread(threadId, ['pull_request']) : this.store.openInbox()).filter((i) => i.kind === 'pull_request' && i.url);
-    const now = Date.now();
     // Opening a thread again soon after asks GitHub nothing new; a failed read waits its backoff; one read at a time per item.
-    const due = open.filter((i) => {
+    const isDue = (i: InboxItem, now: number) => {
       const c = this.prChecks.get(i.id);
       return !c || (!c.reading && now >= c.retryAt && (!threadId || now - c.at >= 30_000));
-    });
-    if (!due.length) return;
-    // Claimed before any await, so a second open or the sweep meanwhile skips these.
-    for (const item of due) {
-      const before = this.prChecks.get(item.id);
-      this.prChecks.set(item.id, { at: now, retryAt: before?.retryAt ?? 0, backoff: before?.backoff ?? 0, reading: true });
-    }
+    };
+    if (!open.some((i) => isDue(i, Date.now()))) return;
     let settings: CodeSettings;
     try {
       settings = codeSettings((await loadCrew()).config.code);
     } catch {
-      for (const item of due) this.prChecks.delete(item.id);
       return;
     }
-    for (const item of due) {
+    for (const item of open) {
+      // Each item is claimed just before its own read (no await in between), so a slow read
+      // holds only that item, and a second open or the sweep meanwhile skips it.
+      const now = Date.now();
+      if (this.store.inboxItem(item.id)?.status !== 'open' || !isDue(item, now)) continue;
       const before = this.prChecks.get(item.id);
+      this.prChecks.set(item.id, { at: now, retryAt: before?.retryAt ?? 0, backoff: before?.backoff ?? 0, reading: true });
       try {
         const state = await pullRequestState(settings, item.url!);
         if (state !== 'open') this.closePullRequestItem(item, state);
@@ -492,9 +490,11 @@ export class Runtime {
         const backoff = Math.min((before?.backoff || 30_000) * 2, 30 * 60_000);
         const at = Date.now();
         if (this.store.inboxItem(item.id)?.status === 'open') this.prChecks.set(item.id, { at, retryAt: at + backoff, backoff });
+        else this.prChecks.delete(item.id);
         console.warn(`Could not check ${item.url}: ${(err as Error).message}`);
       }
     }
+  }
   }
 
 
@@ -1867,8 +1867,9 @@ export class Runtime {
       signal,
       reviewedTree,
     );
-    // A new pull request, or one that no longer has an open card (closed and reopened, or dismissed): it waits on the owner again.
-    if (pr.created || !this.store.openInbox().some((i) => i.kind === 'pull_request' && i.url === pr.url)) {
+    // A new pull request, or one with no open card (closed and reopened, or dismissed), waits on the owner.
+    // One open card per pull request, also when two calls race on the same one.
+    if (!this.store.openInbox().some((i) => i.kind === 'pull_request' && i.url === pr.url)) {
       // The owner merges: the pull request waits for them in the Inbox.
       this.addInbox(session, 'pull_request', `Pull request #${pr.number}: ${title}`, `${body.split('\n\n')[0]!.slice(0, 600)}\n\n\`${pr.branch}\` · ${pr.stat.split('\n').pop()?.trim() ?? ''}`, { url: pr.url });
     }
