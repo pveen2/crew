@@ -244,6 +244,63 @@ export function useRoleLabels(): Record<string, string> {
   return useMemo(() => Object.fromEntries(roles.map((r) => [r.name, r.label])), [roles]);
 }
 
+/**
+ * An agent's label, also for one no longer on the team (an old thread's Copywriter): its name in
+ * words ("Store manager"), never its id ("store-manager").
+ */
+export function roleLabel(labels: Record<string, string>, role: string): string {
+  return Object.hasOwn(labels, role) ? labels[role]! : humanize(role);
+}
+
+/** What a tool call is doing, in plain words for a status line: "Looking through files", not "Using Glob". */
+export function plainToolStatus(tool: string): string {
+  const name = tool.replace(/^mcp__\w+?__/, '');
+  return knownToolStatus(name) ?? `Using ${name.replace(/[_-]+/g, ' ')}`;
+}
+
+/** Plain words for the tools the engines (Claude Code, Codex, Grok, Antigravity) and Crew itself have; undefined for others. */
+function knownToolStatus(tool: string): string | undefined {
+  const n = tool.toLowerCase();
+  if (/^(read|read_file|read_many_files|notebookread|view_image)$/.test(n)) return 'Reading';
+  if (/^(glob|grep|ls|list_dir|list_directory|find|search_files|grep_search|file_search)$/.test(n)) return 'Looking through files';
+  if (/^(bash|bashoutput|shell|exec_command|command_execution|run_command|run_shell_command|local_shell|killshell)$/.test(n)) return 'Running a command';
+  if (/^(edit|edit_file|write|write_file|multiedit|notebookedit|apply_patch|file_change|replace)$/.test(n)) return 'Writing';
+  if (/^(websearch|web_search|google_web_search|x_search)$/.test(n)) return 'Searching the web';
+  if (/^(webfetch|web_fetch|fetch)$/.test(n)) return 'Reading a web page';
+  if (n === 'ask_owner') return 'Asking you a question';
+  if (/^(task|agent)$/.test(n)) return 'Asking a colleague';
+  if (/^(todowrite|todo_write|update_plan)$/.test(n)) return 'Planning';
+  if (n === 'skill') return 'Using a skill';
+  if (n === 'save_artifact') return 'Saving the work';
+  if (n === 'show_preview') return 'Putting a draft in the preview';
+  if (/^(browser|agent[_-]?browser)$/.test(n) || /^browser_(navigate|click|type|snapshot|screenshot|open)/.test(n)) return 'Using the browser';
+  return undefined;
+}
+
+/**
+ * A thread's status line in plain words, from the server's: "Working", "Needs you", "Waiting for
+ * Web researcher", "Reading". A thread that is only resting (the agent answered, nothing waits)
+ * says nothing: "Done" is what a closed thread is.
+ */
+export function threadStatus(t: Thread, labels: Record<string, string>): string {
+  const text = t.statusText ?? '';
+  if (text === 'Done') return '';
+  const using = /^Using (.+)$/.exec(text);
+  if (using) {
+    const tool = using[1]!;
+    // A tool every engine has reads as what it does. Otherwise the lead may be asking a specialist,
+    // through a tool named after it (web_researcher).
+    const known = knownToolStatus(tool);
+    if (known) return known;
+    const role = Object.keys(labels).find((r) => r.replace(/-/g, '_') === tool);
+    return role ? `Asking ${labels[role]}` : plainToolStatus(tool);
+  }
+  // "Waiting for web-researcher" (an agent's id) reads as its name; people's names ("Jo") stay as they are.
+  const waiting = /^Waiting for ([a-z0-9]+(?:[-_][a-z0-9]+)*)$/.exec(text);
+  if (waiting) return `Waiting for ${roleLabel(labels, waiting[1]!)}`;
+  return text;
+}
+
 export function humanize(role: string): string {
   if (!role) return '';
   const s = role.replace(/[-_]+/g, ' ');
@@ -257,7 +314,8 @@ export function RoleFace({ role, size = 'lg', decorative }: { role: string; size
 }
 
 export function RoleFaces({ roles, size = 'xs' }: { roles: string[]; size?: FaceSize }) {
-  const labels = useRoleLabels();
+  const team = useRoleLabels();
+  const labels = useMemo(() => Object.fromEntries(roles.map((r) => [r, roleLabel(team, r)])), [roles, team]);
   return <FaceStack roles={roles} labels={labels} size={size} />;
 }
 
