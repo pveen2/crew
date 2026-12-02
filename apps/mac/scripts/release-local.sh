@@ -96,7 +96,7 @@ pnpm build:runtime
 
 # Tags the commit on GitHub directly, so no local tag can point elsewhere.
 # Pushed every time: a rerun after a failed push still gets it there.
-git push origin "$sha:refs/tags/$tag" || die "Could not push $tag for ${sha:0:7} (taken by another commit?)."
+git push origin "${sha}:refs/tags/${tag}" || die "Could not push $tag for ${sha:0:7} (taken by another commit?)."
 # The tag push starts the release workflow. Wait until GitHub shows that run,
 # then stop it, so only this Mac uploads to the release.
 tag_runs() { gh run list --workflow release-mac.yml --branch "$tag" --limit 50 --json "$1" -q "$2"; }
