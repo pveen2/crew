@@ -1763,7 +1763,7 @@ export function closeThread(
   const leftView = state.view.name === 'thread' && state.view.threadId === threadId ? state.view : null;
   if (leftView) {
     // One that waits on you opens on its chat, where the question is (as its Needs you row does).
-    const waits = next && Object.values(state.inbox).some((i) => i.threadId === next);
+    const waits = next && Object.values(state.inbox).some((i) => i.threadId === next && forMe(i, state.me));
     navigate(next ? { name: 'thread', threadId: next } : { name: 'new' });
     if (waits) togglePreview(false);
   }
@@ -1812,13 +1812,13 @@ function sameView(a: View | null, b: View | null): boolean {
 /** The open thread after `threadId` in the sidebar's list as shown, else the one before; the top one when it is not listed. */
 function nextThreadAfter(threadId: string): string | undefined {
   const usable = (id: string) => id !== threadId && Boolean(state.threads[id]) && !state.closing[id];
-  let order = [...new Set([...document.querySelectorAll<HTMLElement>('.sidebar-panel [data-thread-id]')].map((el) => el.dataset.threadId!))];
-  // No sidebar to read (not rendered yet): your open threads, newest first.
-  if (!order.length)
-    order = Object.values(state.threads)
-      .filter((t) => isMine(t, state.me))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((t) => t.id);
+  // The rows as shown, then your open threads not shown (a folded group, the sidebar not rendered), newest first.
+  const shown = [...document.querySelectorAll<HTMLElement>('.sidebar-panel [data-thread-id]')].map((el) => el.dataset.threadId!);
+  const rest = Object.values(state.threads)
+    .filter((t) => isMine(t, state.me))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((t) => t.id);
+  const order = [...new Set([...shown, ...rest])];
   const at = order.indexOf(threadId);
   if (at < 0) return order.find(usable);
   return order.slice(at + 1).find(usable) ?? order.slice(0, at).reverse().find(usable);
