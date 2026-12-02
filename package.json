@@ -15,6 +15,7 @@
     "app": "pnpm --filter @crew/mac dev",
     "crew": "node --env-file-if-exists=.env.local scripts/crew.ts",
     "install-app": "zsh apps/mac/scripts/install-app.sh",
+    "release:mac:local": "zsh apps/mac/scripts/release-local.sh",
     "ios": "cd apps/ios && xcodegen generate && open Crew.xcodeproj",
     "ios:demo": "node apps/ios/scripts/demo-conductor.mjs",
     "ios:testflight": "zsh apps/ios/scripts/testflight.sh"

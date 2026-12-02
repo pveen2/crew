@@ -117,6 +117,8 @@ body,
 .sidebar-rail-item .cr-dot--notification {
   top: var(--cr-space-100);
   right: var(--cr-space-100);
+  /* A click on the dot goes to the button under it. */
+  pointer-events: none;
 }
 /* The threads and chats icons: hover shows them in a card beside the rail (HoverPeek). */
 .sidebar-rail-threads {
@@ -341,7 +343,17 @@ body,
   padding-top: var(--cr-space-150);
   margin-top: var(--cr-space-150);
 }
-/* Your name (or Settings on a Mac with nobody signed in): opens Settings. A dot while an update waits. */
+/* Update Crew: only while a new version waits. Clicking installs it. */
+.sidebar-update__badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-sidebar-secondary);
+}
+.sidebar-update:not(:disabled):hover .sidebar-update__badge {
+  color: var(--cr-color-text-sidebar-strong);
+}
+/* Your name (or Settings on a Mac with nobody signed in): opens Settings. */
 .sidebar-account {
   display: flex;
   align-items: center;
@@ -884,6 +896,32 @@ body,
   max-width: var(--cr-width-content);
   margin: 0 auto;
   padding: var(--cr-space-200);
+}
+
+/* A row of All threads or Done: Mark done / Reopen shows over the date on hover or focus. */
+.thread-row {
+  position: relative;
+}
+.thread-row__action {
+  position: absolute;
+  top: var(--cr-space-150);
+  right: var(--cr-space-200);
+  opacity: 0;
+  pointer-events: none;
+}
+.thread-row:hover .thread-row__action,
+.thread-row:focus-within .thread-row__action {
+  opacity: 1;
+  pointer-events: auto;
+}
+.thread-row:hover .cr-list-item__meta,
+.thread-row:focus-within .cr-list-item__meta {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .thread-row__action {
+    display: none;
+  }
 }
 
 /* ------------------------------------------------------------------ markdown */
@@ -1997,16 +2035,35 @@ body,
   display: flex;
   flex-direction: column;
 }
+.share-header--slim .share-header__inner {
+  padding-block: var(--cr-space-250);
+}
+/* Over an HTML doc: lined up with its text column (document.css: --cr-width-content inside 28px of padding). */
+.share-header--page .share-header__inner {
+  max-width: calc(var(--cr-width-content) + 2 * var(--cr-space-700));
+  padding-inline: var(--cr-space-700);
+}
 .share-doc-frame {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-top: var(--cr-space-400);
+}
+/* The doc is the page, as a Markdown doc reads in the app: no box around it. */
+.share-doc-frame .doc-frame {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 @media (max-width: 640px) {
   .share-header__inner {
     padding: var(--cr-space-300) var(--cr-space-400);
+  }
+}
+/* document.css gives a phone-sized page 16px of side padding. */
+@media (max-width: 480px) {
+  .share-header--page .share-header__inner {
+    padding-inline: var(--cr-space-400);
   }
 }
 
