@@ -20,7 +20,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -243,7 +243,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   const listRef = useRef<HTMLDivElement>(null);
   /** The row keys last went to: when it leaves the list (reopened from Done), the next one takes its place. */
   const lastRow = useRef(-1);
-  const list = useMemo(() => {
+  const sorted = useMemo(() => {
     if (which === 'done') return Object.values(done).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt);
     // A thread in both maps for a moment (a late load of it after it closed): once, the newer copy, else the done one.
     const byId = new Map<string, Thread>();
@@ -253,6 +253,8 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
     }
     return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }, [which, open, done, me]);
+  // Not re-sorted under the pointer: a status change would move another thread into the row you click.
+  const { list, holdProps } = useHeldOrder(sorted);
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('.thread-row > .cr-list-item') ?? [])];
   const focusRow = (i: number) => {
     const all = rows();
@@ -326,7 +328,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
         </Text>
       </PanelHeader>
       <div className="pane-scroll">
-        <div ref={listRef} onKeyDown={onKeyDown}>
+        <div ref={listRef} onKeyDown={onKeyDown} {...holdProps}>
         <BlockStack gap="025" className="threads-list">
           {list.length === 0 && (
             <Text tone="secondary" className="list-empty">

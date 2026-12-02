@@ -464,3 +464,28 @@ export function closeWithUndo(threadId: string): void {
   });
 }
 
+
+/**
+ * A list sorted live (newest first), held in the order it had while the pointer is over it: a row
+ * never moves under a click. Rows that leave go; new ones join at the end until the pointer leaves.
+ */
+export function useHeldOrder<T extends { id: string }>(list: T[]) {
+  const [held, setHeld] = useState(false);
+  const order = useRef<string[]>([]);
+  const shown = useMemo(() => {
+    if (!held) return list;
+    const byId = new Map(list.map((t) => [t.id, t]));
+    const kept = order.current.filter((id) => byId.has(id));
+    const seen = new Set(kept);
+    return [...kept.map((id) => byId.get(id)!), ...list.filter((t) => !seen.has(t.id))];
+  }, [list, held]);
+  order.current = shown.map((t) => t.id);
+  // The window left with the pointer still over the list (no pointerleave comes): let go.
+  useEffect(() => {
+    if (!held) return;
+    const release = () => setHeld(false);
+    window.addEventListener('blur', release);
+    return () => window.removeEventListener('blur', release);
+  }, [held]);
+  return { list: shown, holdProps: { onPointerEnter: () => setHeld(true), onPointerLeave: () => setHeld(false) } };
+}
