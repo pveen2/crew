@@ -280,6 +280,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       }}
     />
   );
+  /** The open threads fold only under their heading, which shows only when something needs you. */
+  const threadsFolded = waiting.length > 0 && Boolean(folded.threads);
   const settingsLabel = me ? `Settings (${personName(me, people)})` : 'Settings';
   /** The rail icon of the list the open panel shows. */
   const shown = (t: Tab) => !collapsed && tab === t;
@@ -328,10 +330,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
               {waiting.map((w) => waitingRow(w, 'light'))}
             </section>
           )}
-          <section aria-label="Open threads">
-            <div className={cx('sidebar-peek__heading', waiting.length > 0 && 'sidebar-peek__heading--divided')}>
-              Open <span className="numeric">{rest.length || ''}</span>
-            </div>
+          <section aria-label="Threads">
+            {/* A heading only to set them apart from Needs you: the list is your open threads, done ones leave it. */}
+            {waiting.length > 0 && <div className="sidebar-peek__heading sidebar-peek__heading--divided">Other threads</div>}
             {rest.length === 0 && (
               <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
                 {waiting.length ? 'Nothing else is open.' : 'No threads yet. Start one with +.'}
@@ -355,7 +356,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           ) : null}
         </HoverPeek>
         {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
-        <IconButton tone="dark" size="md" icon="check" label={doneCount ? `Done · ${doneCount}` : 'Done'} pressed={view.name === 'done'} onClick={() => navigate({ name: 'done' })} />
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
         {canStart ? (
@@ -398,9 +398,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                 </section>
               )}
 
-              <section className="sidebar-group" aria-label="Open threads" data-section="threads">
-                <SectionHeader label="Open" count={rest.length} first={waiting.length === 0} folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
-                {!folded.threads && rest.length === 0 && (
+              <section className="sidebar-group" aria-label="Threads" data-section="threads">
+                {/* The panel is called Threads and Mark done takes a thread out of it: no "Open" heading. One is
+                    only there to set them apart from Needs you, and only then can the group fold. */}
+                {waiting.length > 0 && (
+                  <SectionHeader label="Other threads" folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
+                )}
+                {!threadsFolded && rest.length === 0 && (
                   <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
                     {waiting.length
                       ? 'Nothing else is open.'
@@ -409,8 +413,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                         : 'No threads yet. Start one with +.'}
                   </Text>
                 )}
-                {!folded.threads && rest.map((t) => threadRow(t, 'dark'))}
-                {!folded.threads && doneCount > 0 && (
+                {!threadsFolded && rest.map((t) => threadRow(t, 'dark'))}
+                {!threadsFolded && doneCount > 0 && (
                   <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
                     Show done · {doneCount}
                   </button>
