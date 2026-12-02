@@ -117,6 +117,8 @@ body,
 .sidebar-rail-item .cr-dot--notification {
   top: var(--cr-space-100);
   right: var(--cr-space-100);
+  /* A click on the dot goes to the button under it. */
+  pointer-events: none;
 }
 /* The threads and chats icons: hover shows them in a card beside the rail (HoverPeek). */
 .sidebar-rail-threads {
@@ -341,7 +343,17 @@ body,
   padding-top: var(--cr-space-150);
   margin-top: var(--cr-space-150);
 }
-/* Your name (or Settings on a Mac with nobody signed in): opens Settings. A dot while an update waits. */
+/* Update Crew: only while a new version waits. Clicking installs it. */
+.sidebar-update__badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-sidebar-secondary);
+}
+.sidebar-update:not(:disabled):hover .sidebar-update__badge {
+  color: var(--cr-color-text-sidebar-strong);
+}
+/* Your name (or Settings on a Mac with nobody signed in): opens Settings. */
 .sidebar-account {
   display: flex;
   align-items: center;

@@ -30,6 +30,11 @@ const runtime = new Runtime(store);
 pinnedTeamRoots = () => runtime.pinnedTeamRoots();
 const interrupted = runtime.recover();
 
+// Pull requests merged or closed on GitHub itself: their Inbox items close too.
+const syncPullRequests = () => void runtime.syncPullRequests().catch((err) => console.warn(`Pull request check failed: ${(err as Error).message}`));
+syncPullRequests();
+setInterval(syncPullRequests, 5 * 60_000).unref();
+
 // List prices for engines that report only tokens. Unpriced turns get priced from the kept
 // copy now, and again after every fresh list (turns that finished while none was in).
 const priceOldTurns = () => {

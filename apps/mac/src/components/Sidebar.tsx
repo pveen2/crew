@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
-import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine } from '../store';
+import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, NavItem, Spinner, Text, cx } from '@crew/ui';
+import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { OnlineFace, PersonFace, RoleFace, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
@@ -234,7 +234,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     />
   );
   const settingsLabel = me ? personName(me, people) : 'Settings';
-  const settingsTitle = update ? `${update.title.replace(/ Click to.*$/, '')} Open Settings to update.` : 'Settings';
 
   return (
     <nav className={cx('sidebar', collapsed && 'sidebar--collapsed')} aria-label="Main">
@@ -294,10 +293,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </HoverPeek>
         {me ? <RailPeople unread={unreadDms} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         <span className="cr-spacer" />
-        <span className="sidebar-rail-item">
-          <IconButton tone="dark" size="md" icon="settings" label={settingsTitle} pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
-          {update ? <span className="cr-dot cr-dot--notification" aria-hidden /> : null}
-        </span>
+        {update ? <UpdateButton info={update} rail /> : null}
+        <IconButton tone="dark" size="md" icon="settings" label="Settings" pressed={view.name === 'settings'} onClick={() => navigate({ name: 'settings' })} />
         {canStart ? (
           <IconButton tone="dark" size="md" icon={starting ? 'clock' : 'play'} label={starting ? 'Starting conductor…' : 'Start conductor'} disabled={starting} onClick={() => void startConductor()} />
         ) : connection !== 'online' && (
@@ -354,16 +351,16 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </div>
 
         <div className="sidebar-footer">
+          {update ? <UpdateButton info={update} /> : null}
           <button
             type="button"
             className="sidebar-account cr-focusable"
             aria-current={view.name === 'settings' ? 'page' : undefined}
-            title={settingsTitle}
+            title="Settings"
             onClick={() => navigate({ name: 'settings' })}
           >
             {me ? <PersonFace email={me} size={18} /> : <Icon name="settings" size={16} />}
             <span className="sidebar-account__name">{settingsLabel}</span>
-            {update ? <Dot tone="notification" label="An update is waiting" /> : null}
           </button>
           {/* Only shown when something is off; being connected is the normal state. */}
           {connection !== 'online' && (
@@ -380,6 +377,65 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </div>
       </div>
     </nav>
+  );
+}
+
+/** One install at a time, shared by the full sidebar and the rail. */
+let installing = false;
+const installListeners = new Set<() => void>();
+const setInstalling = (on: boolean) => {
+  installing = on;
+  for (const l of installListeners) l();
+};
+const useInstalling = () =>
+  useSyncExternalStore(
+    (l) => (installListeners.add(l), () => installListeners.delete(l)),
+    () => installing,
+  );
+
+/**
+ * Shows while a new Crew is waiting (new commits on main, or a new release of the installed app).
+ * Plain sidebar gray; the red dot says it is new, as on the rail's inbox. Clicking installs it
+ * and Crew restarts. Settings → Updates does the same, with the version.
+ */
+function UpdateButton({ info, rail }: { info: UpdateInfo; rail?: boolean }) {
+  const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
+  const busy = useInstalling();
+  const title = info.title;
+  const install = async () => {
+    if (installing) return;
+    if (info.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
+    setInstalling(true);
+    let error: string | null;
+    try {
+      error = await window.crewHost!.updateApply();
+    } catch (err) {
+      error = String(err);
+    }
+    // On success Crew quits and opens the new version: stay busy until it does.
+    if (!error) return;
+    setInstalling(false);
+    window.alert(`Could not update:\n${error}`);
+  };
+  if (rail) {
+    return (
+      <span className="sidebar-rail-item">
+        <IconButton tone="dark" size="md" icon={busy ? 'clock' : 'arrowUp'} label={busy ? 'Updating Crew…' : title} disabled={busy} onClick={() => void install()} />
+        {busy ? null : <span className="cr-dot cr-dot--notification" aria-hidden />}
+      </span>
+    );
+  }
+  return (
+    <NavItem
+      icon="arrowUp"
+      dot={!busy}
+      label="Update Crew"
+      className="sidebar-update"
+      title={title}
+      disabled={busy}
+      onClick={() => void install()}
+      suffix={<span className="sidebar-update__badge">{busy ? <Spinner size={11} label="Updating" /> : info.badge}</span>}
+    />
   );
 }
 

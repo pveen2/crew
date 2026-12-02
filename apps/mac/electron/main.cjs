@@ -716,6 +716,10 @@ const updateFromGit = {
   },
   async apply() {
     try {
+      // The offer may be older than a branch switch: only ever move main, and only a clean one.
+      const branch = await git('rev-parse', '--abbrev-ref', 'HEAD');
+      if (branch !== 'main') return `The checkout is on ${branch} now. Crew only updates itself on main.`;
+      if (await git('status', '--porcelain')) return 'The checkout has changes that are not committed. Commit or discard them to update.';
       await git('pull', '--ff-only', '--quiet', 'origin', 'main');
     } catch (err) {
       return String(err.message || err);
