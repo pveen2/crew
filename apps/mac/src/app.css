@@ -604,6 +604,12 @@ body,
 .cr-list-item__meta .row-faces > * + * {
   margin-left: -7px;
 }
+/* "+2": the people and agents the row has no room for. */
+.cr-list-item__meta .row-faces > .row-faces__more {
+  margin-left: 4px;
+  font-size: var(--cr-font-size-275, 11px);
+  color: inherit;
+}
 .face-pile > * + * {
   margin-left: calc(-1 * var(--cr-space-150));
 }
