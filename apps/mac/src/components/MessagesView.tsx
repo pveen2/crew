@@ -124,6 +124,16 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
   const [query, setQuery] = useState('');
   const [sent, setSent] = useState(0);
   const composer = useRef<HTMLTextAreaElement>(null);
+  // Someone picked (or opened with them): on to the message. Clicking To: adds more people.
+  const picked = useRef(0);
+  useEffect(() => {
+    const more = to.length > picked.current;
+    picked.current = to.length;
+    if (!more || isPhone()) return;
+    // After the list has closed, which puts focus back in To: first.
+    const t = setTimeout(() => composer.current?.focus());
+    return () => clearTimeout(t);
+  }, [to.length]);
 
   const online = useApp((s) => s.online);
   // Everyone but me, those online first. The list itself is UI SDK's Combobox: typing filters it,
@@ -191,7 +201,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
                 ))
               }
             </ComboboxValue>
-            <ComboboxInput className="dm-to__input" aria-label="To" autoFocus={!isPhone()} placeholder={to.length ? '' : 'Name or email of a colleague'} />
+            <ComboboxInput className="dm-to__input" aria-label="To" autoFocus={!isPhone() && !initialTo} placeholder={to.length ? '' : 'Name or email of a colleague'} />
           </ComboboxChips>
         </div>
         <ComboboxContent sideOffset={2} align="start" className="cr-pop cr-menu dm-to__list">
