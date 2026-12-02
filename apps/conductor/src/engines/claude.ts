@@ -145,11 +145,14 @@ export const claudeCode: EngineAdapter = {
 
     const web = opts.webAccess ? WEB_TOOLS : [];
     const tools = [...READ_TOOLS, ...web, ...(opts.permissions === 'draft' || code ? DRAFT_TOOLS : []), ...(code ? ['Bash'] : [])];
+    // Absolute (//abs, as in deny above): Claude Code reads ./drafts/** from where its shell last
+    // stood, so after a `cd repo` every edit in repo/ was refused (checked with Claude Code 2.1.332).
+    const own = (folder: string) => `/${join(opts.workdir, folder)}/**`;
     const allowed = [
       ...READ_TOOLS,
       ...web,
-      ...(opts.permissions === 'draft' ? ['Write(./drafts/**)', 'Edit(./drafts/**)'] : []),
-      ...(code ? ['Write(./repo/**)', 'Edit(./repo/**)', 'Bash'] : []),
+      ...(opts.permissions === 'draft' ? [`Write(${own('drafts')})`, `Edit(${own('drafts')})`] : []),
+      ...(code ? [`Write(${own('repo')})`, `Edit(${own('repo')})`, 'Bash'] : []),
       ...Object.entries(opts.mcpServers).flatMap(([n, s]) => (s.allowTools ? s.allowTools.map((t) => `mcp__${n}__${t}`) : [`mcp__${n}`])),
     ];
 

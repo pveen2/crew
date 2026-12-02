@@ -83,7 +83,11 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
     a shared theme; Theme Access password in `SHOPIFY_CLI_THEME_TOKEN`.
   - `open_pull_request`: commits, pushes the branch and opens or updates its
     pull request, which then waits for the owner.
-  - `code_review`: the `code.reviewer` model reads the diff, read-only.
+  - `code_review`: the `code.reviewer` model reads the diff, read-only. Its
+    shell may write in one empty folder outside the snapshot (its HOME and
+    TMPDIR, removed after the review), so the repo's own checks can run
+    (`shopify theme check` keeps config there). Each review leaves one
+    `[code_review]` line in the conductor's log.
 - GitHub access is a GitHub App installed on the repo (Contents and Pull
   requests read/write), with one-hour tokens passed to git in the environment,
   never in a URL or on disk; without one Crew uses `gh auth token`.

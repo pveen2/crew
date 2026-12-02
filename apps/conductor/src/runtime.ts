@@ -1671,6 +1671,12 @@ export class Runtime {
       const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; the whole diff is in ${diffFile})` : diff;
       // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
       const runDir = join(paths.run, session.id, `review-${Date.now()}`);
+      // The reviewer's shell writes here and nowhere else (HOME and TMPDIR): without it the repo's
+      // own checks cannot start, as their tools keep config and caches in HOME.
+      const scratchDir = `${dir}.home`;
+      const started = Date.now();
+      // One line per review in the conductor's log: a failing reviewer is otherwise only seen in the thread.
+      const log = (outcome: string) => console.log(`[code_review] ${session.id} ${settings.reviewer}: ${outcome} after ${Math.round((Date.now() - started) / 1000)}s`);
       try {
         const rules = ['AGENTS.md', settings.themePath ? join(settings.themePath, 'AGENTS.md') : '']
           .filter(Boolean)
@@ -1681,6 +1687,7 @@ export class Runtime {
         const { engine, model, reasoning } = parseModel(settings.reviewer);
         this.emit(session, turnId, { type: 'status', text: `Code review by ${model}…` });
         mkdirSync(runDir, { recursive: true, mode: 0o700 });
+        mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
         const result = await engines[engine].run({
           workdir: dir,
           runDir,
@@ -1692,19 +1699,25 @@ export class Runtime {
           newSessionId: engine === 'claude-code' ? randomUUID() : undefined,
           mcpServers: {},
           denyPaths: denyPaths(),
+          scratchDir,
           webAccess: false,
           signal,
           onEvent: () => {},
         });
         if (!result.ok || !result.finalText.trim()) {
+          log(signal.aborted ? 'stopped' : `failed (${(result.error ?? 'no answer').replace(/\s+/g, ' ').slice(0, 500)})`);
           throw new Error(
             `The review failed: ${result.error ?? 'no answer'}. Without a review you cannot open a pull request. ` +
               'Try once more; if it fails again, stop and tell the owner this error word for word.',
           );
         }
         this.reviewed.set(session.id, tree);
-        return `Review by ${model}:\n\n${result.finalText.trim()}`;
+        log('done');
+        // The reviewer names files in its snapshot, which is gone by now: point them at the developer's checkout.
+        const text = result.finalText.trim().replaceAll(`${dir}/`, `${join(session.workdir, 'repo')}/`);
+        return `Review by ${model}:\n\n${text}`;
       } finally {
+        rmSync(scratchDir, { recursive: true, force: true });
         rmSync(dir, { recursive: true, force: true });
         rmSync(runDir, { recursive: true, force: true });
         rmSync(diffFile, { force: true });
