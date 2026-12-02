@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import type { InboxItem, Thread } from '@crew/protocol';
-import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
-import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
+import type { Thread } from '@crew/protocol';
+import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
+import { dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 
@@ -68,18 +68,7 @@ function SectionHeader({
 }
 
 /** A phone-sized window (see isPhone): the sidebar is a drawer there, always the full one. */
-const NARROW = '(max-width: 760px)';
-function useNarrow(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      if (typeof matchMedia !== 'function') return () => {};
-      const q = matchMedia(NARROW);
-      q.addEventListener('change', onChange);
-      return () => q.removeEventListener('change', onChange);
-    },
-    () => typeof matchMedia === 'function' && matchMedia(NARROW).matches,
-  );
-}
+const useNarrow = useIsPhone;
 
 /** Which card of the folded rail is open: one at a time. */
 type Peek = 'threads' | 'people' | null;
@@ -135,7 +124,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const panelInert = drawerShut || collapsed;
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
-  const now = useNow(1000);
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
   const [folded, toggleFolded] = useFolded();
   const [chosenTab, setChosenTab] = useState<Tab>(loadTab);
@@ -149,6 +137,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       /* storage unavailable: the choice lasts for this session */
     }
   };
+
+  // Sync the sidebar panel with the active view: opening a DM shows People; opening a thread shows Threads.
+  useEffect(() => {
+    if (!me) return;
+    if (view.name === 'dm' || view.name === 'message') setTab('people');
+    else if (view.name === 'thread') setTab('threads');
+  }, [view.name, me]);
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
@@ -177,6 +172,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     for (const a of activity) if (a.status === 'running') m.set(a.threadId, Math.min(m.get(a.threadId) ?? Infinity, a.since));
     return m;
   }, [activity]);
+  // Only tick every second while at least one thread is actively working.
+  const now = useNow(1000, runningSince.size > 0);
 
   // Another thread opens the way it was left (its doc, or its chat). The thread you are in, or one that
   // waits on you (its question is in the chat): its chat.
@@ -247,7 +244,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         surface={surface}
         title={thread?.title ?? first.title}
         thread={thread}
-        status={items.length > 1 ? `${line} · and ${items.length - 1} more` : line}
+        status={items.length > 1 ? `${line} · +${items.length - 1} more` : line}
         strong
         unread={items.some((i) => !inboxRead[i.id])}
         since={runningSince.get(threadId)}
@@ -290,11 +287,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     <nav className={cx('sidebar', collapsed && 'sidebar--collapsed')} aria-label="Main">
       {/* The rail: always there, the same icons in the same place whether the panel is open or not. */}
       <div className="sidebar-rail" inert={drawerShut}>
-        <button type="button" className="sidebar-rail-brand cr-focusable" aria-label={`${teamName}: your agents, and where they come from`} title={teamName} onClick={() => navigate({ name: 'team' })}>
-          <span className="brand-tile" aria-hidden>
-            {teamName.slice(0, 1).toUpperCase()}
-          </span>
-        </button>
+        <Tip content={`${teamName} · Team`}>
+          <button type="button" className="sidebar-rail-brand cr-focusable" aria-label={`${teamName}: your agents and team settings`} onClick={() => navigate({ name: 'team' })}>
+            <span className="brand-tile" aria-hidden>
+              {teamName.slice(0, 1).toUpperCase()}
+            </span>
+          </button>
+        </Tip>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
         {/* Docs are something you look at when you want to: the button has no unread dot (the cards do). */}
@@ -352,23 +351,26 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
         {canStart ? (
-          <IconButton tone="dark" size="md" icon={starting ? 'clock' : 'play'} label={starting ? 'Starting conductor…' : 'Start conductor'} disabled={starting} onClick={() => void startConductor()} />
+          <IconButton tone="dark" size="md" icon={starting ? 'clock' : 'play'} label={starting ? 'Starting Crew…' : 'Start Crew'} disabled={starting} onClick={() => void startConductor()} />
         ) : connection !== 'online' && (
           // Only shown when something is off; being connected is the normal state.
-          <span className={`sidebar-conn--${connection} sidebar-rail-conn`} role="status" title={connection === 'connecting' ? 'Connecting…' : 'Conductor offline'}>
-            <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
-          </span>
+          <Tip content={connection === 'connecting' ? 'Reconnecting…' : 'Offline'}>
+            <span className={`sidebar-conn--${connection} sidebar-rail-conn`} role="status" aria-label={connection === 'connecting' ? 'Reconnecting' : 'Offline'}>
+              <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
+            </span>
+          </Tip>
         )}
-        <button
-          type="button"
-          className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-me', view.name === 'settings' && 'cr-icon-button--pressed')}
-          aria-label={settingsLabel}
-          aria-current={view.name === 'settings' ? 'page' : undefined}
-          title={settingsLabel}
-          onClick={() => navigate({ name: 'settings' })}
-        >
-          {me ? <PersonFace email={me} size={20} decorative /> : <Icon name="settings" size={15} />}
-        </button>
+        <Tip content={settingsLabel} shortcut="mod+,">
+          <button
+            type="button"
+            className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-me', view.name === 'settings' && 'cr-icon-button--pressed')}
+            aria-label={settingsLabel}
+            aria-current={view.name === 'settings' ? 'page' : undefined}
+            onClick={() => navigate({ name: 'settings' })}
+          >
+            {me ? <PersonFace email={me} size={20} decorative /> : <Icon name="settings" size={15} />}
+          </button>
+        </Tip>
       </div>
 
       {/* The panel: the list the rail's selected icon stands for. ⌘B folds it. */}
@@ -402,10 +404,16 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                     {waiting.length
                       ? 'Nothing else is open.'
                       : me && Object.keys(threads).length
-                        ? 'None of yours. Search (⌘K) finds the team’s.'
+                        ? isPhone()
+                          ? 'No open threads of yours. Use Search to find team threads.'
+                          : 'No open threads of yours. Press ⌘K to find team threads.'
                         : doneCount
-                          ? 'All done. Search (⌘K) finds them.'
-                          : 'No threads yet. Start one with +.'}
+                          ? isPhone()
+                            ? 'All caught up. Use Search to find done threads.'
+                            : 'All caught up. Press ⌘K to find done threads.'
+                          : view.name === 'new'
+                            ? 'No threads yet.'
+                            : 'No threads yet. Start one with +.'}
                   </Text>
                 )}
                 {!threadsFolded && rest.map((t) => threadRow(t, 'dark'))}
@@ -421,9 +429,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           <div className="sidebar-footer">
             <div className={`sidebar-conn sidebar-conn--${connection}`}>
               <Icon name={connection === 'offline' ? 'wifiOff' : 'clock'} size={14} />
-              <span role="status">{connection === 'connecting' ? 'Connecting…' : 'Conductor offline'}</span>
+              <span role="status">{connection === 'connecting' ? 'Reconnecting…' : 'Offline'}</span>
               {canStart && (
-                <Button size="slim" icon="play" disabled={starting} aria-label="Start conductor" onClick={() => void startConductor()}>
+                <Button size="slim" icon="play" disabled={starting} aria-label="Start Crew" onClick={() => void startConductor()}>
                   {starting ? 'Starting…' : 'Start'}
                 </Button>
               )}
@@ -506,7 +514,7 @@ function UpdateButton({ info }: { info: UpdateInfo }) {
     // On success Crew quits and opens the new version: stay busy until it does.
     if (!error) return;
     setInstalling(false);
-    window.alert(`Could not update:\n${error}`);
+    toast.error({ title: 'Could not update Crew', description: error });
   };
   return (
     <span className="sidebar-rail-item">

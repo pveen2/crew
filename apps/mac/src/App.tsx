@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
-import { closeWithUndo, reopen } from './components/common';
+import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
+import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
@@ -24,6 +24,7 @@ export function App() {
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const shareDialog = useApp((s) => s.shareDialog);
   const navOpen = useApp((s) => s.navOpen);
+  const phone = useIsPhone();
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const [searching, setSearching] = useState(false);
   // A tool the team uses that is not signed in: its agents cannot work until it is.
@@ -82,9 +83,16 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Escape closes the mobile navigation drawer when open.
+      if (e.key === 'Escape' && !e.defaultPrevented && getState().navOpen && isPhone()) {
+        e.preventDefault();
+        toggleNav(false);
+        return;
+      }
+      const mod = isModKey(e) && !e.altKey;
       // ⌘N: a new thread. ⇧⌘N: a new message, when there are people to message (a team server).
       // Search closes too: on the same page, navigating changes nothing that would close it.
-      if (e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'n') {
+      if (mod && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         if (!e.shiftKey) {
           setSearching(false);
@@ -94,15 +102,22 @@ export function App() {
           navigate({ name: 'message' });
         }
       }
-      if (e.metaKey && e.key.toLowerCase() === 'b') {
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
+        if (e.repeat) return;
         // As the title-bar button: on a phone the sidebar opens over the page instead of folding.
         if (isPhone()) toggleNav();
         else toggleSidebar();
       }
+      // ⌘,: Settings (standard macOS shortcut).
+      if (mod && !e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        setSearching(false);
+        navigate({ name: 'settings' });
+      }
       // ⌘⇧D: mark the open thread done (the same as its Mark done button, with Undo), or reopen a done one.
       // Not while a dialog (share, search…) is over the thread, nor while its Undo moment runs.
-      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'd') {
         const { view, threads, done, details, closing } = getState();
         if (view.name === 'thread' && !closing[view.threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
           const isDone = !threads[view.threadId] && (done[view.threadId] ?? details[view.threadId]?.thread)?.archived;
@@ -112,9 +127,9 @@ export function App() {
           }
         }
       }
-      if (e.metaKey && e.key.toLowerCase() === 'k') {
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearching((v) => !v);
+        if (!e.repeat) setSearching((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -139,7 +154,7 @@ export function App() {
         />
         <span className="titlebar-team">{teamName}</span>
         <span className="cr-spacer" />
-        <IconButton tone="dark" size="md" icon="plus" label="New thread" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
+        <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
       </header>
       <ServerLoginDialog />
       <LinkPrompt />
@@ -156,28 +171,35 @@ export function App() {
       />
       {/* Always there on a phone so it can fade in, and follow a swipe (swipe.ts). */}
       <div className={`nav-backdrop${navOpen ? ' nav-backdrop--open' : ''}`} aria-hidden onClick={() => toggleNav(false)} />
-      <div className="workspace">
+      <div className="workspace" inert={navOpen && phone}>
         {connection === 'offline' && (
           <Banner tone="caution" icon="wifiOff">
             {startError ?? (window.crewHost?.startConductor
-              ? 'Can’t reach the conductor. You can start it from the sidebar.'
-              : 'Can’t reach the conductor. Crew will reconnect when it’s available.')}
+              ? 'Crew is offline. You can start it from the sidebar.'
+              : 'Crew is offline. It will reconnect automatically when available.')}
           </Banner>
         )}
         {connection === 'online' && broken && view.name !== 'settings' && (
-          <Banner tone="caution" icon="alert">
-            {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {broken.usedBy.join(', ')} can’t work.{' '}
-            <Button size="slim" onClick={() => navigate({ name: 'settings' })}>
-              Open Settings
-            </Button>{' '}
-            <Button size="slim" variant="plain" className="banner-dismiss" onClick={() => setSnoozed(new Set([...snoozed, keyOf(broken)]))}>
-              Not now
-            </Button>
+          <Banner
+            tone="caution"
+            icon="alert"
+            actions={
+              <>
+                <Button size="slim" onClick={() => navigate({ name: 'settings' })}>
+                  Open Settings
+                </Button>
+                <Button size="slim" variant="plain" className="banner-dismiss" onClick={() => setSnoozed(new Set([...snoozed, keyOf(broken)]))}>
+                  Not now
+                </Button>
+              </>
+            }
+          >
+            {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {formatList(broken.usedBy)} can’t work.
           </Banner>
         )}
         <div className="panes">
           {/* A fresh view per route: a thread's scroll position relies on it. */}
-          <PaneErrorBoundary key={JSON.stringify(view)} resetKey={JSON.stringify(view)}>
+          <PaneErrorBoundary resetKey={viewKey}>
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
           {view.name === 'starting' && <StartingThreadView />}
           {view.name === 'done' && <DoneView />}

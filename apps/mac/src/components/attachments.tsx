@@ -2,8 +2,9 @@
 // picked files under construction, and the attachments shown in a thread.
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
-import { IconButton } from '@crew/ui';
+import { IconButton, toast } from '@crew/ui';
 import { attachmentUrl } from '../store';
 
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
@@ -262,15 +263,19 @@ function MessagePdf({ threadId, attachment }: { threadId: string; attachment: At
   const save = () =>
     attachmentUrl(threadId, attachment.file).then(
       (url) => {
+        setFailed(false);
         const a = document.createElement('a');
         a.href = url;
         a.download = attachment.name;
         a.click();
       },
-      () => setFailed(true),
+      () => {
+        setFailed(true);
+        toast.error({ title: `Could not open ${attachment.name}` });
+      },
     );
   return (
-    <button type="button" className="message-file" title={failed ? `${attachment.name} could not be loaded` : `Save ${attachment.name}`} onClick={() => void save()}>
+    <button type="button" className="message-file cr-focusable" title={failed ? `${attachment.name} could not be loaded` : `Save ${attachment.name}`} onClick={() => void save()}>
       <span className="message-file-kind">PDF</span>
       <span className="message-file-name">{attachment.name}</span>
     </button>
@@ -281,8 +286,12 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closeBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let live = true;
+    setFailed(false);
     attachmentUrl(threadId, attachment.file).then(
       (u) => live && setUrl(u),
       () => live && setFailed(true),
@@ -290,30 +299,67 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     return () => {
       live = false;
     };
-  }, [threadId, attachment.file]);
+  }, [threadId, attachment.file, attempt]);
+
+  const dismiss = () => {
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    closeBtn.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        closeBtn.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open]);
 
   let body: ReactNode;
-  if (failed) body = <span className="message-image-missing">{attachment.name}</span>;
+  if (failed) body = <span className="message-image-missing">{attachment.name} · Retry</span>;
   else if (!url) body = <span className="message-image-loading" />;
   else body = <img src={url} alt={attachment.name} />;
 
   return (
     <>
-      <button type="button" className="message-image" title={attachment.name} onClick={() => url && setOpen(true)}>
+      <button
+        ref={trigger}
+        type="button"
+        className="message-image cr-focusable"
+        aria-label={failed ? `Retry loading ${attachment.name}` : `View ${attachment.name}`}
+        onClick={() => {
+          if (failed) setAttempt((n) => n + 1);
+          else if (url) setOpen(true);
+        }}
+      >
         {body}
       </button>
-      {open && url ? (
-        <div className="image-lightbox" role="dialog" aria-label={attachment.name} onClick={() => setOpen(false)}>
-          <img src={url} alt={attachment.name} />
-        </div>
-      ) : null}
+      {open && url
+        ? createPortal(
+            <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={attachment.name} onClick={dismiss}>
+              <IconButton
+                ref={closeBtn}
+                icon="close"
+                label="Close image"
+                className="image-lightbox__close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismiss();
+                }}
+              />
+              <img src={url} alt={attachment.name} onClick={(e) => e.stopPropagation()} />
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   );
 }

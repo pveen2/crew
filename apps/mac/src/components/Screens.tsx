@@ -17,10 +17,10 @@ import {
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
+import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, isPhone, navigate, sameEmail, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useDraft } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { Markdown, PersonFace, RoleFace, age, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels, threadStatus } from './common';
+import { Markdown, PersonFace, RoleFace, age, isModKey, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels, threadStatus } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -101,7 +101,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               enterSends={!isPhoneTouch()}
               size="tall"
               label="New thread"
-              autoFocus
+              autoFocus={!isPhone()}
               value={text}
               onChange={setText}
               onSubmit={submit}
@@ -123,12 +123,12 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
               }
             />
             {blocked ? (
-              <Text variant="bodySm" tone="critical">
+              <Text variant="bodySm" tone="critical" role="alert">
                 {signedOut} is not signed in, so this model can't start a thread. Pick another model.
               </Text>
             ) : null}
             {error || images.error ? (
-              <Text variant="bodySm" tone="critical">
+              <Text variant="bodySm" tone="critical" role="alert">
                 {error || images.error}
               </Text>
             ) : null}
@@ -273,9 +273,12 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Whether the first row got focus yet: once, when the list first has rows (they can arrive after it opens). */
   const focusedOnce = useRef(false);
+  const prevLen = useRef(list.length);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     const nothingFocused = !active || active === document.body;
+    const shrank = list.length < prevLen.current;
+    prevLen.current = list.length;
     // The row that was selected left the list (reopened from Done): ⌘K must not act on it any more.
     if (!list.some((t) => t.id === getSelectedListRow())) setSelectedListRow(null);
     // Keys work at once: the first row has focus when the list opens (also when the button that opened
@@ -283,8 +286,8 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
     const typing = Boolean(active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)));
     if (!focusedOnce.current && list.length) {
       focusedOnce.current = true;
-      if (!typing && !document.querySelector('[role="dialog"]')) focusRow(0);
-    } else if (lastRow.current >= 0 && nothingFocused) {
+      if (!typing && !document.querySelector('[role="dialog"], [role="alertdialog"]')) focusRow(0);
+    } else if (shrank && lastRow.current >= 0 && nothingFocused && list.length) {
       // A row that left (reopened from Done) took focus with it: the one now in its place gets it.
       focusRow(lastRow.current);
     }
@@ -300,11 +303,18 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   const onKeyDown = (e: KeyboardEvent) => {
     const all = rows();
     const i = all.indexOf(document.activeElement as HTMLButtonElement);
-    if (i < 0) return;
-    lastRow.current = i;
     const key = e.key.toLowerCase();
+    if (i < 0) {
+      if ((key === 'arrowdown' || key === 'j') && !e.metaKey && !e.ctrlKey && !e.altKey && all.length) {
+        e.preventDefault();
+        focusRow(0);
+        lastRow.current = 0;
+      }
+      return;
+    }
+    lastRow.current = i;
     if (e.metaKey || e.ctrlKey || e.altKey) {
-      if (e.metaKey && e.shiftKey && key === 'd' && list[i]) {
+      if (isModKey(e) && e.shiftKey && !e.altKey && key === 'd' && list[i]) {
         e.preventDefault();
         if (!e.repeat) toggleDone(list[i]);
       }
@@ -322,7 +332,13 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   };
 
   const empty =
-    which === 'all' ? 'No threads yet.' : Object.keys(done).length ? 'None of yours. Search (⌘K) finds the team’s.' : 'No closed threads yet.';
+    which === 'all'
+      ? 'No threads yet.'
+      : Object.keys(done).length
+        ? isPhone()
+          ? 'None of yours yet.'
+          : 'None of yours. Search (⌘K) finds the team’s.'
+        : 'No closed threads yet.';
   return (
     <Panel as="main" className="pane-main">
       <PanelHeader>
@@ -339,7 +355,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
             </Text>
           )}
           {list.map((t, i) => {
-            const theirs = me && t.createdBy && t.createdBy !== me ? t.createdBy : null;
+            const theirs = me && t.createdBy && !sameEmail(t.createdBy, me) ? t.createdBy : null;
             const others = otherPeople(t, me);
             const detail = threadStatus(t, labels) || (showSpend ? usageLabel(t.usage) : '');
             // In All threads a closed one says so first, once ("Done", or "Done · $2.10"). In Done, every row is done: no word for it.

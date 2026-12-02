@@ -3,11 +3,28 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react
 import { cx } from './cx';
 import { Icon, type IconName } from './Icon';
 
-export function Banner({ tone = 'caution', icon, children }: { tone?: 'caution' | 'critical' | 'info'; icon?: IconName; children: ReactNode }) {
+export function Banner({
+  tone = 'caution',
+  icon,
+  actions,
+  children,
+}: {
+  tone?: 'caution' | 'critical' | 'info';
+  icon?: IconName;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div className={cx('cr-banner', tone !== 'caution' && `cr-banner--${tone}`)} role={tone === 'info' ? 'status' : 'alert'}>
-      {icon ? <Icon name={icon} size={14} /> : null}
-      <span>{children}</span>
+      <span className="cr-banner__lead">
+        {icon ? (
+          <span className="cr-banner__icon" aria-hidden="true">
+            <Icon name={icon} size={14} />
+          </span>
+        ) : null}
+        <span className="cr-banner__text">{children}</span>
+      </span>
+      {actions ? <span className="cr-banner__actions">{actions}</span> : null}
     </div>
   );
 }

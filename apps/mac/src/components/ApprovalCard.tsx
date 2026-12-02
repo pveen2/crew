@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { InboxItem } from '@crew/protocol';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible';
-import { Button, Card, Icon, Text } from '@crew/ui';
+import { Button, Card, Icon, Text, Tip } from '@crew/ui';
 import { decideApproval } from '../store';
 import { Markdown, MoreMenu, RoleFace, useRoleLabel } from './common';
 
@@ -46,9 +46,11 @@ export function ApprovalActions({ item }: { item: InboxItem }) {
       ) : (
         <>
           {/* Approve covers this tool's next calls in the thread too, so a task asks once. */}
-          <Button variant="primary" disabled={busy} onClick={() => void decide(true, 'tool')} title="Approve this, and the same kind of action again in this thread">
-            Approve for this thread
-          </Button>
+          <Tip content="Approve this and similar actions in this thread">
+            <Button variant="primary" disabled={busy} onClick={() => void decide(true, 'tool')}>
+              Approve for this thread
+            </Button>
+          </Tip>
           <MoreMenu
             label="More ways to approve"
             icon="chevronDown"
@@ -79,8 +81,8 @@ export function ApprovalCard({ item, extra }: { item: InboxItem; extra?: ReactNo
           {item.role ? <RoleFace role={item.role} size="xs" decorative /> : null}
           <Text as="span" variant="bodyMd" weight="medium" className="grow">
             {label ? <span className="approval__who">{label} wants to </span> : null}
-            {/* "Open a pull request" reads on after "wants to"; a name like "GitHub" keeps its capital. */}
-            {label && /^[A-Z][a-z]/.test(item.title) ? item.title.charAt(0).toLowerCase() + item.title.slice(1) : item.title}
+            {/* "Open a pull request" reads on after "wants to"; camelCase/acronym names like "GitHub" or "API" keep their capital. */}
+            {label && /^[A-Z][a-z]+(?:\s|$)/.test(item.title) ? item.title.charAt(0).toLowerCase() + item.title.slice(1) : item.title}
           </Text>
         </div>
         <div className="approval__row inbox-card-actions">
