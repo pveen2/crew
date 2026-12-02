@@ -1494,7 +1494,9 @@ function ThreadMenu({ threadId, canShare, archived, closing, canLeave }: { threa
   if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => openShareDialog(threadId) });
   if (canLeave && !closing) items.push({ label: 'Leave thread', separated: true, onSelect: () => leave(threadId) });
   if (!items.length) return null;
-  return <ActionMenu label="Thread actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label="Thread actions" />} />;
+  // Shared with a link: said on the button too, so it shows without opening the menu.
+  const label = canShare && sharing && shared ? 'Thread actions · shared with a link' : 'Thread actions';
+  return <ActionMenu label="Thread actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label={label} />} />;
 }
 
 // Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
