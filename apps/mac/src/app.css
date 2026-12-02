@@ -4216,3 +4216,15 @@ body,
 .pin-card__pick--video {
   cursor: default;
 }
+
+/* The web app after Sign out. */
+.signed-out {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--cr-color-bg-surface);
+  padding: var(--cr-space-800);
+}
+.signed-out__box {
+  text-align: center;
+}

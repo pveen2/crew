@@ -3,7 +3,7 @@ import type { ConnectionStatus } from '@crew/protocol';
 import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text, toast } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
 import { askNotificationPermission, notificationPermission } from '../notify';
-import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
+import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, signOutOfWeb, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
 import { PersonFace, formatList } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
@@ -205,9 +205,9 @@ function AccountCard() {
   if (!me) return null;
   const signOut = () => {
     setBusy(true);
-    // The app: forget the login and start a new sign-in. The browser: Cloudflare Access's logout page.
+    // The app: forget the login and start a new sign-in. The browser: end the Access session, then the signed-out page.
     if (window.crewHost?.signOut) void window.crewHost.signOut();
-    else location.href = '/cdn-cgi/access/logout';
+    else void signOutOfWeb();
   };
   return (
     <Card>
@@ -221,7 +221,7 @@ function AccountCard() {
             Signed in as {me}
           </Text>
         </BlockStack>
-        <Button size="slim" icon="arrowUpRight" disabled={busy} onClick={signOut}>
+        <Button size="slim" icon={window.crewHost ? 'arrowUpRight' : undefined} disabled={busy} onClick={signOut}>
           {busy ? 'Signing out…' : 'Sign out'}
         </Button>
       </InlineStack>
