@@ -86,6 +86,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Signed out (web): the shortcuts would act on a Crew that is gone.
+      if (getState().signedOut) return;
       // Escape closes the mobile navigation drawer when open.
       if (e.key === 'Escape' && !e.defaultPrevented && getState().navOpen && isPhone()) {
         e.preventDefault();

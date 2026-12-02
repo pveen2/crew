@@ -972,12 +972,13 @@ async function accessExpired(): Promise<void> {
 export async function signOutOfWeb(): Promise<void> {
   if (state.signedOut) return;
   leave();
-  // Crew's other tabs in this browser stop too: the login they ran on is gone.
-  signOutChannel?.postMessage('signed-out');
+  // Crew's other tabs in this browser stop too, and offer Sign in again only once the logout went through.
+  signOutChannel?.postMessage('leaving');
   let ok = false;
   try {
     ok = (await fetch('/cdn-cgi/access/logout', { cache: 'no-store', credentials: 'same-origin' })).ok;
   } catch {}
+  signOutChannel?.postMessage('done');
   // Not through: Cloudflare's own logout page does the same, and says so.
   if (!ok) return void location.assign('/cdn-cgi/access/logout');
   set({ signedOut: 'done' });
@@ -992,14 +993,17 @@ function leave(): void {
   ws = null;
   pending = null;
   old?.close();
-  set({ signedOut: 'leaving' });
+  // A tool sign-in under way stops asking the server.
+  window.clearInterval(loginPoll);
+  set({ signedOut: 'leaving', serverLogin: null, serverLoginError: null });
 }
 
 const signOutChannel = webApp && 'BroadcastChannel' in window ? new BroadcastChannel('crew-sign-out') : null;
-signOutChannel?.addEventListener('message', () => {
-  if (state.signedOut) return;
-  leave();
-  set({ signedOut: 'done' });
+signOutChannel?.addEventListener('message', (e: MessageEvent) => {
+  if (state.signedOut === 'done') return;
+  if (!state.signedOut) leave();
+  // 'done' also when the logout failed there: that tab opens Cloudflare's logout page, which ends it.
+  if (e.data === 'done') set({ signedOut: 'done' });
 });
 
 /** Failed tries since the app was last online: the wait before the next one grows. */
