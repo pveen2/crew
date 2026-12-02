@@ -109,6 +109,16 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
 const MAX_ALWAYS_ASK_SHOWN = 50_000;
 
+/**
+ * The thread files an HTML doc shows: `attachments/<file>` as a src, poster or srcset
+ * (the places the app fills in; see prepareHtml in PreviewPanel.tsx).
+ */
+export function docAttachments(html: string): Set<string> {
+  const files = new Set<string>();
+  for (const m of html.matchAll(/\b(?:src|poster|srcset)\s*=\s*["']?\s*(?:\.\/)?attachments\/([\w][\w.-]*)/gi)) files.add(m[1]!);
+  return files;
+}
+
 /** Store uploaded images and PDFs in the thread's attachments folder. */
 function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefined): Attachment[] {
   if (!uploads?.length) return [];
@@ -738,13 +748,23 @@ export class Runtime {
     if (a) this.store.deleteDocShare(a.threadId);
   }
 
-  /** An image a shared message carries; nothing else in the thread's folder. */
+  /**
+   * An image a shared message carries, or an image or video a shared HTML doc shows
+   * (`attachments/<file>`); nothing else in the thread's folder.
+   */
   sharedFile(token: string, file: string): { mime: string; data: Buffer } | undefined {
     const share = this.store.shareByToken(token);
-    if (!share) return undefined;
-    const items = (JSON.parse(share.snapshot) as SharedThread).items;
-    const shared = items.some((i) => i.kind === 'message' && i.attachments?.some((a) => a.file === file));
-    return shared ? this.attachmentFile(share.threadId, file) : undefined;
+    if (share) {
+      const items = (JSON.parse(share.snapshot) as SharedThread).items;
+      const shared = items.some((i) => i.kind === 'message' && i.attachments?.some((a) => a.file === file));
+      return shared ? this.attachmentFile(share.threadId, file) : undefined;
+    }
+    const docShare = this.store.docShareByToken(token);
+    if (!docShare) return undefined;
+    const doc = JSON.parse(docShare.snapshot) as SharedDoc;
+    if (doc.format !== 'html' || !docAttachments(doc.content).has(file)) return undefined;
+    const found = this.attachmentFile(docShare.threadId, file);
+    return found && /^(image|video)\//.test(found.mime) ? found : undefined;
   }
 
   /**
