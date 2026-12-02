@@ -800,8 +800,8 @@ async function accessExpired(): Promise<void> {
   } catch {
     return; // offline: keep retrying quietly
   }
-  // Back online meanwhile (a later try got through): nothing to sign in to.
-  if (state.connection === 'online' && ws?.readyState === WebSocket.OPEN) return;
+  // A later try got through meanwhile: nothing to sign in to.
+  if (ws?.readyState === WebSocket.OPEN) return;
   const KEY = 'crew.access.reloadedAt';
   try {
     if (Date.now() - Number(sessionStorage.getItem(KEY) ?? 0) < 60_000) return;
@@ -816,20 +816,25 @@ let retryTimer: number | undefined;
 let offlineTimer: number | undefined;
 /** Online at least once: a drop after that is retried quietly before it counts as offline. */
 let wasOnline = false;
+/** Who the app was signed in as when last online (team server). */
+let knownMe: string | null = null;
 /** How long a dropped connection may take to come back before the app says it is offline. */
 const OFFLINE_AFTER_MS = 8000;
 
+/** A short drop (a proxy, the network, a restart): reconnecting, without an alarm unless it lasts. */
+function dropped(): void {
+  if (!wasOnline) return set({ connection: 'offline' });
+  if (state.connection !== 'online') return;
+  set({ connection: 'connecting' });
+  window.clearTimeout(offlineTimer);
+  offlineTimer = window.setTimeout(() => {
+    if (state.connection !== 'online') set({ connection: 'offline' });
+  }, OFFLINE_AFTER_MS);
+}
+
 function retry(): void {
   attempts++;
-  if (!wasOnline) set({ connection: 'offline' });
-  else if (state.connection === 'online') {
-    // A short drop (a proxy, the network, a restart): reconnect without an alarm.
-    set({ connection: 'connecting' });
-    window.clearTimeout(offlineTimer);
-    offlineTimer = window.setTimeout(() => {
-      if (state.connection !== 'online') set({ connection: 'offline' });
-    }, OFFLINE_AFTER_MS);
-  }
+  dropped();
   window.clearTimeout(retryTimer);
   retryTimer = window.setTimeout(() => void connect(), Math.min(250 * 2 ** (attempts - 1), 5000));
 }
@@ -867,7 +872,10 @@ export async function connect(): Promise<void> {
   const old = ws;
   ws = null;
   pending = null;
-  old?.close();
+  if (old) {
+    old.close();
+    dropped();
+  }
 
   const found = await resolveConductor();
   if (mine !== attempt) return;
@@ -883,6 +891,11 @@ export async function connect(): Promise<void> {
   socket.onclose = () => {
     if (ws === socket) retry();
   };
+  // Not through the handshake and the snapshot within this long: give up on this socket and retry.
+  let committed = false;
+  const deadline = window.setTimeout(() => {
+    if (!committed && mine === attempt && ws === socket) socket.close(); // its close handler retries
+  }, SNAPSHOT_DEADLINE_MS);
   const opened = await new Promise<boolean>((resolve) => {
     socket.onopen = () => resolve(true);
     socket.onerror = () => resolve(false);
@@ -893,11 +906,7 @@ export async function connect(): Promise<void> {
   }
   // Still here, and still the socket in use: anything else means a newer attempt took over or it closed.
   const current = () => mine === attempt && ws === socket && socket.readyState === WebSocket.OPEN;
-  const deadline = window.setTimeout(() => {
-    if (current()) socket.close(); // its close handler retries
-  }, SNAPSHOT_DEADLINE_MS);
 
-  const prevMe = state.me;
   try {
     // Keep only the thread on screen; everything else reloads when it is opened again.
     const currentThread = state.view.name === 'thread' ? state.view.threadId : undefined;
@@ -906,9 +915,10 @@ export async function connect(): Promise<void> {
     // Drafts too: a turn may have ended while offline. One still being written comes back with its next piece.
     set((s) => ({ details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
     await refreshState();
-    if (!current()) return;
     // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
-    if (prevMe && state.me && prevMe.toLowerCase() !== state.me.toLowerCase()) return void location.reload();
+    // (Also from an attempt that was replaced: its snapshot is in the store already.)
+    if (knownMe && state.me && knownMe !== state.me.toLowerCase()) return void location.reload();
+    if (!current()) return;
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
     if (currentThread) await loadThread(currentThread);
@@ -919,10 +929,10 @@ export async function connect(): Promise<void> {
       socket.close();
     }
     return;
-  } finally {
-    window.clearTimeout(deadline);
   }
   if (!current() || !pending) return;
+  committed = true;
+  knownMe = state.me?.toLowerCase() ?? null;
   const buffered = pending;
   pending = null;
   for (const msg of buffered) onMessage(msg);

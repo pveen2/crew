@@ -503,6 +503,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (!clients.has(ws)) return;
         clients.delete(ws);
         alive.delete(ws);
+        expires.delete(ws);
         if (who && ![...clients.values()].includes(who)) broadcast({ kind: 'online', people: online() });
         const was = presence.get(ws)?.threadId;
         presence.delete(ws);
@@ -512,14 +513,10 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       ws.on('error', gone);
       ws.on('pong', () => alive.add(ws));
       alive.add(ws);
-      // The keepalive must not outlast the sign-in: close when the Access login runs out,
-      // so the app reconnects and signs in again.
+      // The keepalive must not outlast the sign-in: the ping round closes a connection
+      // whose Access login ran out, so the app reconnects and signs in again.
       const exp = who ? accessExpiry(req) : null;
-      if (exp) {
-        const end = setTimeout(() => ws.close(4001, 'Access login expired'), Math.max(0, Math.min(exp - Date.now(), 2 ** 31 - 1)));
-        end.unref();
-        ws.on('close', () => clearTimeout(end));
-      }
+      if (exp) expires.set(ws, exp);
     });
   });
 
@@ -527,8 +524,14 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
   // 100 seconds) would otherwise cut an idle app off. A connection that did not
   // answer the last ping is gone (a laptop that slept, a dropped network): close it.
   const alive = new Set<WebSocket>();
+  /** When each connection's Access login runs out (team server). */
+  const expires = new Map<WebSocket, number>();
   const pingTimer = setInterval(() => {
     for (const ws of clients.keys()) {
+      if ((expires.get(ws) ?? Infinity) <= Date.now()) {
+        ws.close(4001, 'Access login expired');
+        continue;
+      }
       if (!alive.delete(ws)) {
         ws.terminate();
         continue;
