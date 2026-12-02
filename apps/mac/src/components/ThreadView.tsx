@@ -1527,6 +1527,19 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const kid = p && !p.stick ? placeRow(el, p) : undefined;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
   }, [reading, placeKey]);
+  // The chat beside a doc starts fresh, scrolled to its top: open it where the chat was, else at the bottom.
+  const wasShown = useRef(false);
+  useLayoutEffect(() => {
+    const opened = !wasShown.current && chatShown;
+    wasShown.current = chatShown;
+    const el = scroller.current;
+    if (!opened || !reading || !el) return;
+    const p = chatPlaces.get(placeKey);
+    const kid = p && !p.stick ? placeRow(el, p) : undefined;
+    stick.current = !kid;
+    if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
+    else el.scrollTop = el.scrollHeight;
+  }, [chatShown, reading, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -1653,7 +1666,11 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           onToggleChat={() => setChatBeside(!chatBeside)}
           askLabel={label}
           askSessionId={session.depth > 0 ? session.id : undefined}
-          onAsked={() => setChatBeside(true)}
+          onAsked={() => {
+            // A note sent is a message sent: the chat opens at the bottom, on its answer.
+            toBottom();
+            setChatBeside(true);
+          }}
         />
       </>
     );
