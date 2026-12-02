@@ -99,8 +99,12 @@ function isSubagentTool(name: string, agents: Record<string, string>): boolean {
   return Object.keys(agents).some((a) => a.replace(/-/g, '_') === tool);
 }
 
-function buildItems(events: CrewEvent[], session: Session, agents: Record<string, string>): Item[] {
+function buildItems(events: CrewEvent[], session: Session, team: Record<string, string>): Item[] {
   const items: Item[] = [];
+  // Who the lead asked in this thread counts too: an agent since taken off the team is still a
+  // colleague here, not a raw "crew.store_manager" tool call next to its own row.
+  const agents: Record<string, string> = { ...team };
+  for (const e of events) if (e.type === 'subagent_started' && !(e.role in agents)) agents[e.role] = e.role;
   const chat = chatEvents(events, session);
   // A reply to a question card shows inside that card. Not when it carries
   // images or was never delivered: then it stays a bubble of its own.
