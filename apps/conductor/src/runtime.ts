@@ -49,7 +49,7 @@ import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } f
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
-import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, stagedTree, themePreview } from './code.ts';
+import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
 
 type AbortReason = 'stop' | 'timeout' | 'shutdown';
 
@@ -429,12 +429,59 @@ export class Runtime {
     if (item.kind !== 'pull_request' || !item.url) throw new Error('This item is not a pull request.');
     if (item.status !== 'open') return item;
     const crew = await loadCrew();
-    const { method } = await mergePullRequest(codeSettings(crew.config.code), item.url);
+    const result = await mergePullRequest(codeSettings(crew.config.code), item.url);
+    if ('already' in result) return this.closePullRequestItem(item, result.already);
     const session = this.store.session(item.sessionId);
     const what = item.title.replace(/^Pull request /, '').split(':')[0];
-    if (session) this.emit(session, null, { type: 'status', text: `The owner merged pull request ${what} (${method}): ${item.url}` });
+    if (session) this.emit(session, null, { type: 'status', text: `The owner merged pull request ${what} (${result.method}): ${item.url}` });
     return this.resolveInbox(id) ?? item;
   }
+
+  /** A pull request merged or closed on GitHub itself no longer waits on the owner in Crew. */
+  private closePullRequestItem(item: InboxItem, state: 'merged' | 'closed'): InboxItem {
+    const session = this.store.session(item.sessionId);
+    const what = item.title.replace(/^Pull request /, '').split(':')[0];
+    if (session) this.emit(session, null, { type: 'status', text: `Pull request ${what} was ${state} on GitHub: ${item.url}` });
+    return this.resolveInbox(item.id) ?? item;
+  }
+
+  /** Per pull request item: when it was last read from GitHub, and how long to wait after failed reads. */
+  private prChecks = new Map<string, { at: number; retryAt: number; backoff: number }>();
+
+  /** Clears pull request items that were merged or closed on GitHub rather than from Crew.
+   *  Runs at start, every few minutes, and (for one thread) when the owner opens it. */
+  async syncPullRequests(threadId?: string): Promise<void> {
+    const open = (threadId ? this.store.openInboxOfThread(threadId, ['pull_request']) : this.store.openInbox()).filter((i) => i.kind === 'pull_request' && i.url);
+    const now = Date.now();
+    // Opening a thread again soon after asks GitHub nothing new; a failed read waits its backoff.
+    const due = open.filter((i) => {
+      const c = this.prChecks.get(i.id);
+      return !c || (now >= c.retryAt && (!threadId || now - c.at >= 30_000));
+    });
+    if (!due.length) return;
+    let settings: CodeSettings;
+    try {
+      settings = codeSettings((await loadCrew()).config.code);
+    } catch {
+      return;
+    }
+    for (const item of due) {
+      try {
+        // Marked before the read, so a second open meanwhile does not read it again.
+        const before = this.prChecks.get(item.id);
+        this.prChecks.set(item.id, { at: now, retryAt: before?.retryAt ?? 0, backoff: before?.backoff ?? 0 });
+        const state = await pullRequestState(settings, item.url!);
+        if (state !== 'open' && this.store.inboxItem(item.id)?.status === 'open') this.closePullRequestItem(item, state);
+        if (state !== 'open') this.prChecks.delete(item.id);
+        else this.prChecks.set(item.id, { at: now, retryAt: 0, backoff: 0 });
+      } catch (err) {
+        const backoff = Math.min((this.prChecks.get(item.id)?.backoff || 30_000) * 2, 30 * 60_000);
+        this.prChecks.set(item.id, { at: now, retryAt: now + backoff, backoff });
+        console.warn(`Could not check ${item.url}: ${(err as Error).message}`);
+      }
+    }
+  }
+
 
   private resolveInboxOf(threadId: string, kinds: InboxKind[], sessionId?: string): void {
     for (const item of this.store.openInboxOfThread(threadId, kinds)) {

@@ -310,6 +310,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'GET' && id && !action) {
           const detail = runtime.threadDetail(id);
           if (!detail) return send(res, 404, { error: 'No such thread' });
+          // A pull request merged on GitHub meanwhile: its card closes (and the app hears) right after.
+          void runtime.syncPullRequests(id).catch(() => undefined);
           const share = accessEnabled ? runtime.shareOf(id) : undefined;
           return send(res, 200, { ...detail, share: share && PUBLIC_ORIGIN ? { url: shareUrl(share.token), sharedAt: share.sharedAt } : null });
         }
