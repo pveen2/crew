@@ -236,7 +236,7 @@ export function cleanTitle(raw: string): string {
 const TITLE_MODELS: Partial<Record<Engine, string>> = { 'claude-code': 'haiku', codex: 'gpt-6-luna' };
 
 const TITLE_PROMPT = (text: string) =>
-  'Write a short title (3 to 6 words) for a work thread that starts with the message below. ' +
+  'Write a short title (3 to 8 words, fewer than 40 characters) for a work thread that starts with the message below. ' +
   'Name the subject, not the request: "Rhode competitor research", not "Please research Rhode". ' +
   'Keep names and products as written. Same language as the message. ' +
   'Reply with the title only: no quotes, no period, no explanation. Do not use any tools.\n\n' +
