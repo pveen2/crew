@@ -16,6 +16,25 @@ import { ModelPicker, TEAM_MODEL } from './ModelPicker';
 function NotificationsCard() {
   const notify = useApp((s) => s.notify);
   const [permission, setPermission] = useState(notificationPermission);
+  // Allowed or blocked from elsewhere (⌘K, the browser's site settings): show it here too.
+  useEffect(() => {
+    let status: PermissionStatus | undefined;
+    let live = true;
+    const update = () => setPermission(notificationPermission());
+    void navigator.permissions
+      ?.query({ name: 'notifications' })
+      .then((s) => {
+        if (!live) return;
+        status = s;
+        s.addEventListener('change', update);
+        update();
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      status?.removeEventListener('change', update);
+    };
+  }, []);
   const ask = async () => {
     await askNotificationPermission();
     setPermission(notificationPermission());

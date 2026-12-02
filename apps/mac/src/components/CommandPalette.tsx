@@ -372,9 +372,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     // Typing the name of a screen ("all", "settings") puts Go to first, above the message matches.
     const goNamed = typed && goEntries.some((e) => wordsFilter(e, query) >= 2);
     const go = { label: 'Go to', entries: goEntries };
+    // Whole words only for the switches: "on" in "turn on notifications" must not find "Turn off
+    // notifications", and two letters ("sh") stay with Share… rather than "Show spend".
+    const words = fold(query).split(/\s+/).filter(Boolean);
+    const wordsOf = (e: Entry) => [e.label, ...(e.keywords ?? [])].flatMap((t) => fold(t).split(/\s+/));
+    const named = settingEntries.filter((e) => words.every((w) => wordsOf(e).some((x) => x.startsWith(w))));
+    const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
-    const settings = { label: 'Settings', entries: settingEntries };
-    const settingNamed = typed && settingEntries.some((e) => fold(e.label).includes(fold(query.trim())));
+    const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
     return [
       ...(settingNamed ? [settings] : []),
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
