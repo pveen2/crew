@@ -197,7 +197,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
               {(state) =>
                 (state.value as string[]).map((email) => (
                   <ComboboxChip key={email} value={email} className="dm-chip">
-                    <OnlineFace email={email} size={18} />
+                    <OnlineFace email={email} size={18} decorative />
                     {personName(email, people)}
                     <ComboboxChipRemove className="dm-chip__remove" aria-label={`Remove ${personName(email, people)}`}>
                       ×
@@ -216,7 +216,7 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
           <ComboboxList>
             {everyone.map((p) => (
               <ComboboxItem key={p.email} value={p.email} label={p.name} className="cr-menu__item dm-to__option">
-                <OnlineFace email={p.email} size={22} />
+                <OnlineFace email={p.email} size={22} decorative />
                 <span className="dm-to__name">{p.name}</span>
                 <span className="dm-to__email">{p.email}</span>
                 <span className={cx('dm-to__status', online.includes(p.email) && 'dm-to__status--on')}>{online.includes(p.email) ? 'Online' : 'Offline'}</span>

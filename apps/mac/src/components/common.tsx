@@ -394,12 +394,12 @@ export function PersonFace({ email, size = 16, title, decorative }: { email: str
 }
 
 /** A colleague's face with a green dot while they have Crew open. */
-export function OnlineFace({ email, size = 16 }: { email: string; size?: number }) {
+export function OnlineFace({ email, size = 16, decorative }: { email: string; size?: number; decorative?: boolean }) {
   const on = useApp((s) => s.online.includes(email));
   const name = useApp((s) => personName(email, s.people));
   return (
     <span className={`live-face${on ? ' live-face--on' : ''}`}>
-      <PersonFace email={email} size={size} title={on ? `${name} · online` : `${name} · offline`} />
+      <PersonFace email={email} size={size} title={on ? `${name} · online` : `${name} · offline`} decorative={decorative} />
     </span>
   );
 }
