@@ -97,6 +97,8 @@ function loadTab(): Tab {
 
 /** Threads in the folded rail's peek; the rest are a click away in the panel. */
 const PEEK_ROWS = 8;
+/** Faces on a thread row, people first. */
+const ROW_FACES = 4;
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
@@ -116,6 +118,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const people = useApp((s) => s.people);
   const showSpend = useApp((s) => s.showSpend);
   const done = useApp((s) => s.done);
+  const doneCount = Object.keys(done).length;
   const inbox = useApp((s) => s.inbox);
   const inboxRead = useApp((s) => s.inboxRead);
   const closing = useApp((s) => s.closing);
@@ -332,7 +335,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             {waiting.length > 0 && <div className="sidebar-peek__heading sidebar-peek__heading--divided">Other threads</div>}
             {rest.length === 0 && (
               <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
-                {waiting.length ? 'Nothing else is open.' : 'No threads yet. Start one with +.'}
+                {waiting.length ? 'Nothing else is open.' : doneCount ? 'All done. Search (⌘K) finds them.' : 'No threads yet. Start one with +.'}
               </Text>
             )}
             {rest.slice(0, PEEK_ROWS).map((t) => threadRow(t, 'light'))}
@@ -400,7 +403,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                       ? 'Nothing else is open.'
                       : me && Object.keys(threads).length
                         ? 'None of yours. Search (⌘K) finds the team’s.'
-                        : 'No threads yet. Start one with +.'}
+                        : doneCount
+                          ? 'All done. Search (⌘K) finds them.'
+                          : 'No threads yet. Start one with +.'}
                   </Text>
                 )}
                 {!threadsFolded && rest.map((t) => threadRow(t, 'dark'))}
@@ -545,14 +550,17 @@ function ThreadRow({
 }) {
   const others = thread ? otherPeople(thread, me) : [];
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
-  // The same pile as the thread's header: the other people in it (up to three), then the agents (up to four), overlapping.
+  // The pile beside the title: the other people in it, then the agents, overlapping; four at most, so the
+  // title keeps its room (a narrow phone drawer included).
+  const shownPeople = others.slice(0, 3);
+  const shownRoles = thread ? thread.roles.slice(0, Math.max(0, ROW_FACES - shownPeople.length)) : [];
   const faces =
-    thread && (others.length || thread.roles.length) ? (
+    shownPeople.length || shownRoles.length ? (
       <span className="list-trailing face-pile row-faces">
-        {others.slice(0, 3).map((p) => (
+        {shownPeople.map((p) => (
           <PersonFace key={p} email={p} size={18} />
         ))}
-        {thread.roles.slice(0, 4).map((r) => (
+        {shownRoles.map((r) => (
           <RoleFace key={r} role={r} size="xs" />
         ))}
       </span>
@@ -571,10 +579,12 @@ function ThreadRow({
       // something to say (it asks you, it is working, what it spent): a quiet thread is one line, so a taller
       // row is one to look at.
       meta={
-        <>
-          {since !== undefined ? <Spinner size={11} label={`Working ${age(since, now)}`} /> : null}
-          {faces}
-        </>
+        since !== undefined || faces ? (
+          <>
+            {since !== undefined ? <Spinner size={11} label={`Working ${age(since, now)}`} /> : null}
+            {faces}
+          </>
+        ) : undefined
       }
       subtitle={
         status || spent ? (
