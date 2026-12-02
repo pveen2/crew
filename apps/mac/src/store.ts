@@ -808,25 +808,77 @@ async function accessExpired(): Promise<void> {
   location.reload();
 }
 
-function retry(ms: number): void {
-  set({ connection: 'offline' });
-  setTimeout(() => void connect(), ms);
+/** Failed tries since the app was last online: the wait before the next one grows. */
+let attempts = 0;
+let retryTimer: number | undefined;
+let offlineTimer: number | undefined;
+/** Online at least once: a drop after that is retried quietly before it counts as offline. */
+let wasOnline = false;
+let dialing = false;
+/** How long a dropped connection may take to come back before the app says it is offline. */
+const OFFLINE_AFTER_MS = 8000;
+
+function retry(): void {
+  attempts++;
+  if (!wasOnline) set({ connection: 'offline' });
+  else if (state.connection === 'online') {
+    // A short drop (a proxy, the network, a restart): reconnect without an alarm.
+    set({ connection: 'connecting' });
+    window.clearTimeout(offlineTimer);
+    offlineTimer = window.setTimeout(() => {
+      if (state.connection !== 'online') set({ connection: 'offline' });
+    }, OFFLINE_AFTER_MS);
+  }
+  window.clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => void connect(), Math.min(250 * 2 ** (attempts - 1), 5000));
 }
+
+/**
+ * Back from sleep, or the network is back: a socket that looks open may be dead
+ * (the server dropped it meanwhile). Start over now instead of waiting for it to time out.
+ */
+let hiddenAt = 0;
+function wake(force: boolean): void {
+  if (!wasOnline) return;
+  const open = ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING);
+  if (open && !force) return;
+  attempts = 0;
+  if (open) ws!.close(); // its close handler retries
+  else {
+    window.clearTimeout(retryTimer);
+    void connect();
+  }
+}
+window.addEventListener('online', () => wake(false));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  // Away a minute or more (the Mac may have slept): check the connection is still there.
+  else if (hiddenAt && Date.now() - hiddenAt > 60_000) wake(true);
+});
 
 /**
  * Subscribe first, then fetch: anything that happens while the snapshot is in
  * flight is buffered and replayed on top of it, so nothing is lost.
  */
 export async function connect(): Promise<void> {
-  conn = await resolveConductor();
-  if (!conn) return retry(2000);
+  // One try at a time: a wake-up during a retry must not open a second socket.
+  if (dialing) return;
+  dialing = true;
+  try {
+    conn = await resolveConductor();
+  } finally {
+    dialing = false;
+  }
+  if (!conn) return retry();
 
   const socket = new WebSocket(conn.url.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(conn.token)}`);
   ws = socket;
   pending = [];
-  socket.onmessage = (m) => onMessage(JSON.parse(String(m.data)) as ServerMessage);
+  socket.onmessage = (m) => {
+    if (ws === socket) onMessage(JSON.parse(String(m.data)) as ServerMessage);
+  };
   socket.onclose = () => {
-    if (ws === socket) retry(1500);
+    if (ws === socket) retry();
   };
   const opened = await new Promise<boolean>((resolve) => {
     socket.onopen = () => resolve(true);
@@ -858,6 +910,9 @@ export async function connect(): Promise<void> {
   pending = null;
   for (const msg of buffered) onMessage(msg);
   window.clearTimeout(startTimeout);
+  window.clearTimeout(offlineTimer);
+  attempts = 0;
+  wasOnline = true;
   set({ connection: 'online', conductorStarting: false, conductorStartError: null });
   // The app was opened with an old link to a doc: open it now that docs can be loaded.
   if (linkedDocHash) {

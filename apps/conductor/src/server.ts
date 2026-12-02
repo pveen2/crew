@@ -502,6 +502,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       const gone = () => {
         if (!clients.has(ws)) return;
         clients.delete(ws);
+        alive.delete(ws);
         if (who && ![...clients.values()].includes(who)) broadcast({ kind: 'online', people: online() });
         const was = presence.get(ws)?.threadId;
         presence.delete(ws);
@@ -509,8 +510,29 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       };
       ws.on('close', gone);
       ws.on('error', gone);
+      ws.on('pong', () => alive.add(ws));
+      alive.add(ws);
     });
   });
+
+  // Keepalive: a proxy in between (Cloudflare closes a quiet WebSocket after about
+  // 100 seconds) would otherwise cut an idle app off. A connection that did not
+  // answer the last ping is gone (a laptop that slept, a dropped network): close it.
+  const alive = new Set<WebSocket>();
+  const pingTimer = setInterval(() => {
+    for (const ws of clients.keys()) {
+      if (!alive.delete(ws)) {
+        ws.terminate();
+        continue;
+      }
+      try {
+        ws.ping();
+      } catch {
+        /* closing anyway */
+      }
+    }
+  }, 30_000);
+  pingTimer.unref();
 
   /** Who has Crew open: everyone with a connection (team server). */
   const online = () => [...new Set([...clients.values()].filter((w): w is string => Boolean(w)))];
