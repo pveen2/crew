@@ -144,9 +144,10 @@ export function HoverPeek({
   // (keyboard, touch, click) toggles a pinned card, and the button says whether it is open.
   const pinned = useRef(false);
   if (!open) pinned.current = false;
-  const props = trigger.props as { onClick?: (e: MouseEvent<HTMLElement>) => void };
+  const props = trigger.props as { onClick?: (e: MouseEvent<HTMLElement>) => void; 'aria-expanded'?: boolean };
   const button = cloneElement(trigger as ReactElement<Record<string, unknown>>, {
-    'aria-expanded': open,
+    // A trigger that also opens something else (the sidebar's rail icons) may say so itself.
+    'aria-expanded': props['aria-expanded'] ?? open,
     onClick: (e: MouseEvent<HTMLElement>) => {
       props.onClick?.(e);
       if (e.defaultPrevented) return;

@@ -101,7 +101,7 @@ Scales
   `--cr-height-header-lg` 56
 - Shadows: `--cr-shadow-border`, `-border-subtle`, `-card-elevated`,
   `-composer`, `-panel`; focus `--cr-focus-ring`
-- Layout: `--cr-width-sidebar` 268px, `--cr-gap-window` 8px,
+- Layout: `--cr-width-sidebar` 256px (the panel; the rail `--cr-width-sidebar-rail` 48px always shows), `--cr-gap-window` 8px,
   `--cr-width-content` 680px, `--cr-width-composer` 720px
 
 ## Components (`src/`)
