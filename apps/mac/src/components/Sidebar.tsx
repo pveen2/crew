@@ -104,7 +104,7 @@ const askedForThread = new Set<string>();
  * The nav, as in VS Code or Slack: an icon rail that always stays, and beside it a panel with the
  * list its selected icon stands for (your threads, or your conversations). ⌘B folds only the panel,
  * so the icons never move; folded, hovering an icon shows its list in a card.
- * Everything else (docs, closed threads, the agents) is found with search, ⌘K.
+ * Docs have their own page (the button under Search); closed threads and the agents are found with search, ⌘K.
  */
 export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
@@ -188,6 +188,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     onOpenChange: (next: boolean) =>
       setOpenPeek((cur) => {
         if (!next) return cur === which ? null : cur;
+        // Hovering while the panel is open: no card, and none waiting to show when it folds.
+        if (!collapsed) return null;
         // Hovering the other icon doesn't take over a card you are working in with the keyboard.
         // (Pressing the other icon moves focus to it first, so that still switches.)
         if (cur && cur !== which && document.activeElement?.closest('.cr-peek')) return cur;
@@ -222,8 +224,10 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     toggleSidebar(false);
     // Bring the group into view, its first row focused, once the panel has rendered it.
     requestAnimationFrame(() => {
+      // Scroll the list itself: scrollIntoView would also scroll the nav sideways while it widens.
       const group = document.querySelector<HTMLElement>(`.sidebar-panel [data-section="${section}"]`);
-      group?.scrollIntoView({ block: 'start' });
+      const list = group?.closest<HTMLElement>('.sidebar-threads');
+      if (group && list) list.scrollTop += group.getBoundingClientRect().top - list.getBoundingClientRect().top;
       group?.querySelector<HTMLElement>('.cr-list-item')?.focus({ preventScroll: true });
     });
   };
@@ -288,6 +292,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </button>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
+        {/* Docs are something you look at when you want to: the button has no unread dot (the cards do). */}
+        <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
         <span className="sidebar-rail-sep" aria-hidden />
         {/* Threads: picks the panel's list; folded, hover shows the same rows in a card beside the rail. */}
         <HoverPeek
@@ -298,7 +304,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             <button
               type="button"
               aria-label={waiting.length ? `Threads, ${waiting.length} waiting on you` : 'Threads'}
-              aria-pressed={shown('threads')}
+              // Open panel: whether it shows this list. Folded: whether the card is open (HoverPeek).
+              aria-expanded={collapsed ? undefined : shown('threads')}
               className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab', shown('threads') && 'sidebar-rail-tab--shown', peek && 'cr-icon-button--pressed')}
               onClick={(e) => {
                 e.preventDefault();
@@ -344,7 +351,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             </div>
           ) : null}
         </HoverPeek>
-        {me ? <RailPeople unread={unreadDms} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
+        {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         <IconButton tone="dark" size="md" icon="check" label={doneCount ? `Done · ${doneCount}` : 'Done'} pressed={view.name === 'done'} onClick={() => navigate({ name: 'done' })} />
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
@@ -633,8 +640,11 @@ function RailPeople({
   onMore,
   shown,
   onPick,
+  folded,
 }: {
   unread: number;
+  /** The panel is folded: the card says whether it is open. */
+  folded: boolean;
   /** The panel is open on People. */
   shown: boolean;
   /** Pressed: the panel on People (see pickTab). */
@@ -656,7 +666,8 @@ function RailPeople({
         <button
           type="button"
           aria-label={unread ? `People, ${unread} unread` : 'People'}
-          aria-pressed={shown}
+          // Open panel: whether it shows this list. Folded: whether the card is open (HoverPeek).
+          aria-expanded={folded ? undefined : shown}
           className={cx(
             'cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab',
             shown && 'sidebar-rail-tab--shown',

@@ -547,6 +547,9 @@ export interface DocSummary {
   approvedAt: number | null;
   /** When the owner archived it: out of the Docs list, still readable. Null while it is not. */
   archivedAt: number | null;
+  /** Who started the doc's thread, and who else is in it (team server), for Docs' Mine / Team. Missing from older conductors. */
+  threadCreatedBy?: string | null;
+  threadPeople?: string[];
 }
 
 export interface DocResponse extends DocSummary {

@@ -171,6 +171,8 @@ export interface ThreadData {
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
+  /** Docs: every doc agents made, newest first, one per thread. */
+  | { name: 'docs' }
   /** Every thread on the server, the team's too, open and done. */
   | { name: 'all' }
   | { name: 'team' }
@@ -276,6 +278,10 @@ export interface AppState {
   previewWidth: number | null;
   /** Docs the owner was shown, by id. Null until loaded. */
   docs: Record<string, DocSummary> | null;
+  /** Which docs this Mac has opened (see isNewDoc). Kept on this Mac only. */
+  docsSeen: DocsSeen;
+  /** Docs page: only docs from your threads, or the whole team's (team server). Kept on this Mac. */
+  docsScope: DocsScope;
   /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
@@ -301,7 +307,8 @@ function viewFromHash(): View {
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
-  // Screens that are gone (Threads, Inbox, Docs, Agents) land on New thread; an old link to a doc
+  if (name === 'docs' && !a) return { name };
+  // Screens that are gone (Threads, Inbox, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
 }
@@ -323,6 +330,83 @@ function hashOf(view: View): string {
 let linkedDocHash = location.hash.startsWith('#docs/') ? location.hash : '';
 /** Where the app started (set once the state exists), to tell whether the owner moved before the link opened. */
 let linkedDocSince = '';
+
+/**
+ * Docs this Mac has opened. A doc is new (a dot on it and on the Docs button) when it was shown
+ * after `since` (the first time this Mac kept track, so older docs don't all start out new) and
+ * has not been opened here since.
+ */
+export interface DocsSeen {
+  since: number;
+  ids: Record<string, true>;
+}
+const DOCS_SEEN_KEY = 'crew.docs.seen';
+function loadDocsSeen(): DocsSeen {
+  try {
+    const v = JSON.parse(localStorage.getItem(DOCS_SEEN_KEY) ?? 'null') as DocsSeen | null;
+    if (v && typeof v.since === 'number' && v.ids && typeof v.ids === 'object') return v;
+  } catch {
+    /* unreadable: start over */
+  }
+  const fresh: DocsSeen = { since: Date.now(), ids: {} };
+  try {
+    localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(fresh));
+  } catch {
+    /* storage unavailable: kept for this session */
+  }
+  return fresh;
+}
+
+export function isNewDoc(doc: Pick<DocSummary, 'id' | 'shownAt'>, seen: DocsSeen): boolean {
+  return doc.shownAt > seen.since && !seen.ids[doc.id];
+}
+
+/** A doc was opened: it is no longer new. */
+export function markDocSeen(id: string): void {
+  markDocsSeen([id]);
+}
+
+/** Several docs were opened at once: a thread's versions, when its card is opened. */
+export function markDocsSeen(ids: string[]): void {
+  const fresh = ids.filter((id) => !state.docsSeen.ids[id]);
+  if (!fresh.length) return;
+  const docsSeen = { ...state.docsSeen, ids: { ...state.docsSeen.ids, ...Object.fromEntries(fresh.map((id) => [id, true as const])) } };
+  // Docs shown before `since` never count as new, so they need no entry: the list stays small.
+  if (state.docs) for (const k of Object.keys(docsSeen.ids)) if (state.docs[k] && state.docs[k].shownAt <= docsSeen.since) delete docsSeen.ids[k];
+  set({ docsSeen });
+  try {
+    localStorage.setItem(DOCS_SEEN_KEY, JSON.stringify(docsSeen));
+  } catch {
+    /* not kept: the dot comes back after a restart */
+  }
+}
+
+export type DocsScope = 'mine' | 'team';
+const DOCS_SCOPE_KEY = 'crew.docs.scope';
+function loadDocsScope(): DocsScope {
+  try {
+    return localStorage.getItem(DOCS_SCOPE_KEY) === 'team' ? 'team' : 'mine';
+  } catch {
+    return 'mine';
+  }
+}
+export function setDocsScope(docsScope: DocsScope): void {
+  set({ docsScope });
+  try {
+    localStorage.setItem(DOCS_SCOPE_KEY, docsScope);
+  } catch {
+    /* kept for this session */
+  }
+}
+
+/**
+ * Is a doc from one of your threads? Like isMine: everything is yours without a team server, and
+ * so is a doc whose thread an older conductor did not describe.
+ */
+export function isMyDoc(doc: DocSummary, me: string | null): boolean {
+  if (!me || doc.threadCreatedBy === undefined) return true;
+  return doc.threadCreatedBy === me || Boolean(doc.threadPeople?.includes(me));
+}
 
 const READ_KEY = 'crew.inbox.read';
 function loadRead(): Record<string, true> {
@@ -530,6 +614,8 @@ let state: AppState = {
   previewDevice: 'desktop',
   previewWidth: loadWidth(PREVIEW_WIDTH_KEY),
   docs: null,
+  docsSeen: loadDocsSeen(),
+  docsScope: loadDocsScope(),
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
@@ -1754,12 +1840,95 @@ export function selectPreview(threadId: string, previewId: string): void {
   });
 }
 
+/** Removes and Undos run one after another, so an Undo still sending can't override a newer Remove. */
+let archiveQueue: Promise<unknown> = Promise.resolve();
+function queued<T>(job: () => Promise<T>): Promise<T> {
+  const run = archiveQueue.then(job, job);
+  archiveQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** A doc's own archive state, as the server last told us (state.docs follows its updates). */
+const archivedNow = (id: string) => Boolean(state.docs?.[id]?.archivedAt);
+
+/**
+ * Takes a thread's docs off the Docs page: the conductor archives every version still on it in one
+ * transaction. Returns what Undo needs. Only the page changes: the docs stay in their thread, in
+ * search, and readable by agents. Shown at once. If the reply is lost, the list is loaded again: when
+ * the archive landed all the same, that is a success; otherwise the card comes back.
+ */
+export function removeDocThread(doc: DocSummary): Promise<{ threadId: string; at: number; ids: string[] }> {
+  return queued(async () => {
+    const ids = Object.values(state.docs ?? {})
+      .filter((d) => d.threadId === doc.threadId && !d.archivedAt)
+      .map((d) => d.id);
+    const before = state.docs;
+    const at = Date.now();
+    patchArchived(ids, at);
+    try {
+      const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(doc.id)}/archive`, { archived: true, thread: true });
+      set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+      return { threadId: doc.threadId, at: saved.archivedAt ?? at, ids };
+    } catch (err) {
+      const reloaded = await loadDocs().then(
+        () => true,
+        () => false,
+      );
+      if (reloaded && archivedNow(doc.id)) return { threadId: doc.threadId, at: state.docs![doc.id]!.archivedAt!, ids };
+      if (!reloaded && before) patchFrom(before, ids);
+      throw err;
+    }
+  });
+}
+
+/**
+ * Undo for removeDocThread: the versions it took are back, including any the server archived that
+ * this Mac had not heard of yet (they carry the same archive time). Each version is its own call; one
+ * that fails doesn't stop the rest, and only the ones that failed go back to archived.
+ */
+export function restoreDocs(removed: { threadId: string; at: number; ids: string[] }): Promise<void> {
+  return queued(async () => {
+    const ids = new Set(removed.ids);
+    for (const d of Object.values(state.docs ?? {})) if (d.threadId === removed.threadId && d.archivedAt === removed.at) ids.add(d.id);
+    const before = state.docs;
+    patchArchived([...ids], null);
+    const failed: string[] = [];
+    let error: Error | null = null;
+    for (const id of ids) {
+      try {
+        const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/archive`, { archived: false });
+        set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+      } catch (err) {
+        failed.push(id);
+        error = err as Error;
+      }
+    }
+    if (!error) return;
+    const reloaded = await loadDocs().then(
+      () => true,
+      () => false,
+    );
+    if (!reloaded && before) patchFrom(before, failed);
+    if (!reloaded || failed.some(archivedNow)) throw error;
+  });
+}
+
+function patchArchived(ids: string[], at: number | null): void {
+  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => s.docs![k]).map((k) => [k, { ...s.docs![k]!, archivedAt: at }])) } } : {}));
+}
+function patchFrom(before: Record<string, DocSummary>, ids: string[]): void {
+  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => before[k]).map((k) => [k, before[k]!])) } } : {}));
+}
+
 /** Opens a doc as a page in the thread it came from (from search, or the Team page). */
-export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise<void> {
+export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>, alsoSeen: string[] = []): Promise<void> {
   navigate({ name: 'thread', threadId: doc.threadId });
   // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
   set({ previewOpen: false, chatBeside: false });
   if (!state.details[doc.threadId]) await loadThread(doc.threadId);
+  // Read once its thread is here and still on screen; a thread that could not be loaded, or one left
+  // while it loaded, leaves the doc new.
+  if (state.details[doc.threadId] && state.view.name === 'thread' && state.view.threadId === doc.threadId) markDocsSeen([doc.id, ...alsoSeen]);
   const shown = state.details[doc.threadId]?.events.find((e) => e.type === 'preview' && e.artifactId === doc.id);
   // Still on that thread: someone who moved on meanwhile keeps what they opened.
   if (shown?.type === 'preview' && state.view.name === 'thread' && state.view.threadId === doc.threadId) selectPreview(doc.threadId, shown.previewId);

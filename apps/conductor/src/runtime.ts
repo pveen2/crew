@@ -2136,10 +2136,13 @@ export class Runtime {
   // Docs: what the owner has been shown, and whether they approved it
 
   private docSummary(a: Omit<ArtifactRow, 'content'>): DocSummary {
+    const thread = this.store.thread(a.threadId);
     return {
       id: a.id,
       threadId: a.threadId,
-      threadTitle: this.store.thread(a.threadId)?.title ?? '',
+      threadTitle: thread?.title ?? '',
+      threadCreatedBy: thread?.createdBy ?? null,
+      threadPeople: thread ? this.store.peopleOfThread(a.threadId) : [],
       agent: a.agent,
       title: a.title,
       format: a.format,
