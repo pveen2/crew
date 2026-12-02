@@ -41,6 +41,14 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
   engine folders, `conductor.json` (the app token), `crew.db`, `~/.ssh`,
   `~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`, `~/.agents`, `~/.config` and
   `~/Library`.
+- One exception, on Claude Code only: in Crew's own Claude folder
+  (`engines/claude`, not a shared `~/.claude`) agents may read
+  `projects/<session>/tool-results/`, where Claude Code saves an answer too big
+  to show and has the agent read it. Everything else there stays unreadable
+  (the sign-in, `.claude.json` and any other dotted file, Claude Code's folders,
+  conversation logs and memory), and nothing there is writable
+  (`configFolderDeny` in `apps/conductor/src/engines/claude.ts`). An agent can
+  read other threads' saved answers this way.
 - Codex's sandbox blocks writes and network. Where the installed Codex
   supports permission profiles, Crew also gives it the deny list; with the
   older sandbox it does **not block reads**, and a Codex agent could `cat` a
