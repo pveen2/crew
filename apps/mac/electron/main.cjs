@@ -19,6 +19,7 @@ const { lookup: dnsLookup } = require('node:dns');
 const { isIP } = require('node:net');
 const http = require('node:http');
 const https = require('node:https');
+const { brotliDecompressSync, gunzipSync, inflateSync } = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
@@ -440,8 +441,9 @@ function isPrivateIp(ip) {
     const [x, y] = a.split('.').map(Number);
     return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
   }
-  // Any other v6: loopback and unspecified, unique-local, link-local, multicast, and v4-compatible.
-  return isIP(a) !== 6 || a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('ff') || /^::[\d.]+$/.test(a);
+  // Any other v6: everything under ::/96 (unspecified, loopback, v4-compatible in any spelling),
+  // unique-local, link-local and multicast.
+  return isIP(a) !== 6 || a.startsWith('::') || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('ff');
 }
 const PRIVATE = 'Images on this Mac or its network cannot be pinned.';
 /**
@@ -456,11 +458,16 @@ function publicLookup(hostname, options, cb) {
     else cb(null, addresses[0].address, addresses[0].family);
   });
 }
-/** One GET, no cookies, no redirects followed; the response streams. */
+/**
+ * One GET, no cookies, no redirects followed; the response streams. Its own agents, never the global
+ * one: Node's proxy support (NODE_USE_ENV_PROXY) would resolve the host itself, past publicLookup.
+ */
+const pinAgents = { 'http:': new http.Agent(), 'https:': new https.Agent() };
 function getOnce(url, signal) {
   return new Promise((resolve, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
-    const req = mod.get(url, { lookup: publicLookup, signal, headers: { accept: 'image/*,video/mp4,video/webm;q=0.8', 'user-agent': 'Crew' } }, resolve);
+    const headers = { accept: 'image/*,video/mp4,video/webm;q=0.8', 'accept-encoding': 'identity', 'user-agent': 'Crew' };
+    const req = mod.get(url, { agent: pinAgents[url.protocol], lookup: publicLookup, signal, headers }, resolve);
     req.on('error', reject);
   });
 }
@@ -509,8 +516,18 @@ ipcMain.handle('crew:fetch-media', async (event, url) => {
     }
     chunks.push(chunk);
   }
+  // Asked for as is, but a server may still compress: undo it, within the same size limit.
+  let data = Buffer.concat(chunks);
+  const encoding = String(res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+  if (encoding !== 'identity') {
+    const opts = { maxOutputLength: MAX_PIN_MEDIA };
+    if (encoding === 'gzip' || encoding === 'x-gzip') data = gunzipSync(data, opts);
+    else if (encoding === 'deflate') data = inflateSync(data, opts);
+    else if (encoding === 'br') data = brotliDecompressSync(data, opts);
+    else throw new Error(`The site sent it encoded as ${encoding}.`);
+  }
   const name = decodeURIComponent(target.pathname.split('/').pop() || 'image').slice(0, 120);
-  return { mime, name, data: Buffer.concat(chunks).toString('base64') };
+  return { mime, name, data: data.toString('base64') };
 });
 
 /**

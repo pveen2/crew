@@ -1128,6 +1128,8 @@ export class Runtime {
     // teammate took off meanwhile is left out rather than refusing the message; a message carries images only.
     const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins, { skipMissing: true }) : [];
     if (pinned.some((p) => p.mime.startsWith('video/'))) throw new Error('Only images go along with a message; the lead sees the board’s videos there.');
+    // Only pins, and all of them gone: nothing is left to send.
+    if (opts.pins?.length && !pinned.length && !text.trim() && !uploads?.length) throw new Error('Those pins are no longer on the board.');
     if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
     const pinAtts = pinned.map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
     const session = this.store.session(sessionId ?? thread.rootSessionId);

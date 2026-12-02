@@ -101,11 +101,8 @@ function listenForDrops() {
   });
 }
 
-/**
- * `picked` added to `existing` as a message can carry them: images and PDFs only, images shrunk to
- * fit, at most MAX_FILES and MAX_TOTAL_BYTES. `problems` says what was left out, and why.
- */
-async function fitFiles(existing: File[], picked: File[]): Promise<{ kept: File[]; problems: string }> {
+/** Picked files a message can carry: images and PDFs only, images shrunk to fit; and what was left out. */
+async function prepareFiles(picked: File[]): Promise<{ files: File[]; problems: string[] }> {
   const typedPicks = picked.map(typed);
   const accepted = typedPicks.filter((f) => ACCEPT.includes(f.type));
   const problems: string[] = [];
@@ -115,7 +112,13 @@ async function fitFiles(existing: File[], picked: File[]): Promise<{ kept: File[
   const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
   const small = shrunk.filter((f) => f.size <= MAX_BYTES);
   if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
-  const next = [...existing, ...small];
+  return { files: small, problems };
+}
+
+/** Prepared files added to `existing`: at most MAX_FILES and MAX_TOTAL_BYTES. `problems` says what was left out. */
+function fitFiles(existing: File[], prepared: { files: File[]; problems: string[] }): { kept: File[]; problems: string } {
+  const problems = [...prepared.problems];
+  const next = [...existing, ...prepared.files];
   if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
   const kept: File[] = [];
   let total = 0;
@@ -155,8 +158,8 @@ export function useAttachments(initial?: File[]) {
   };
 
   const addNow = async (picked: File[]) => {
-    // Checked against the files already picked, so the error is known before it is shown.
-    const { kept, problems } = await fitFiles(current.current, picked);
+    // Shrunk first, then checked against the files picked by then (one removed meanwhile stays out).
+    const { kept, problems } = fitFiles(current.current, await prepareFiles(picked));
     current.current = kept;
     setFiles(kept);
     setError(problems);
@@ -437,16 +440,31 @@ const drafts = new Map<string, { text: string; files: File[] }>();
  * opens, with the checks a pick there gets. Resolves with what was left out, and why ('' for nothing).
  */
 export async function addToDraft(key: string, files: File[]): Promise<string> {
+  const prepared = await prepareFiles(files);
+  // The draft as it is now, after the work above: anything typed or picked meanwhile stays.
   const kept = drafts.get(key);
-  const { kept: next, problems } = await fitFiles(kept?.files ?? [], files);
+  const { kept: next, problems } = fitFiles(kept?.files ?? [], prepared);
   drafts.set(key, { text: kept?.text ?? '', files: next });
+  // A composer already open on it shows them at once.
+  window.dispatchEvent(new CustomEvent(DRAFT_ADDED, { detail: key }));
   return problems;
 }
+const DRAFT_ADDED = 'crew:draft-added';
 
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
 export function useDraft(key: string | null) {
   const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
   const images = useAttachments(key ? drafts.get(key)?.files : undefined);
+  // Files added to this draft from elsewhere while it is open (Start thread with pins).
+  useEffect(() => {
+    if (!key) return;
+    const onAdded = (e: Event) => {
+      const files = (e as CustomEvent<string>).detail === key ? drafts.get(key)?.files : undefined;
+      if (files) images.replace(files);
+    };
+    window.addEventListener(DRAFT_ADDED, onAdded);
+    return () => window.removeEventListener(DRAFT_ADDED, onAdded);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!key) return;
     if (text || images.files.length) drafts.set(key, { text, files: images.files });
