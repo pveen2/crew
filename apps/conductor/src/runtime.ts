@@ -495,9 +495,6 @@ export class Runtime {
       }
     }
   }
-  }
-
-
 
   private resolveInboxOf(threadId: string, kinds: InboxKind[], sessionId?: string): void {
     for (const item of this.store.openInboxOfThread(threadId, kinds)) {
