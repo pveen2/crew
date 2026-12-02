@@ -694,6 +694,11 @@ body,
   color: var(--cr-color-text-critical);
 }
 
+/* Join thread in place of the composer: the same pill, a line and a button. */
+.join-thread {
+  align-items: center;
+  padding-left: var(--cr-space-400);
+}
 .composer-dock {
   flex: 0 0 auto;
   width: 100%;

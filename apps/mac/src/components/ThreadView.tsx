@@ -31,6 +31,7 @@ import {
   openAsPreview,
   openExternal,
   personName,
+  followThread,
   releaseThread,
   sendTyping,
   removeQueuedMessage,
@@ -1174,6 +1175,28 @@ export function LiveFace({ threadId, email, size }: { threadId: string; email: s
   );
 }
 
+/**
+ * The people in the thread's header: those who took part, then anyone else who has it
+ * open right now (a colleague looking into it), with the green dot. Opening a thread
+ * does not join it; writing, approving or merging does. Just you: no faces.
+ */
+function ThreadPeople({ threadId, people }: { threadId: string; people: string[] }) {
+  const me = useApp((s) => s.me);
+  const viewing = useApp((s) => s.presence[threadId]?.viewing);
+  const shown = useMemo(() => {
+    const extra = (viewing ?? []).filter((e) => e !== me && !people.includes(e));
+    return [...people, ...extra];
+  }, [people, viewing, me]);
+  if (!shown.some((e) => e !== me)) return null;
+  return (
+    <>
+      {shown.map((p) => (
+        <LiveFace key={p} threadId={threadId} email={p} size={24} />
+      ))}
+    </>
+  );
+}
+
 /** "Juliette is typing…" above the composer. */
 export function TypingLine({ threadId }: { threadId: string }) {
   const me = useApp((s) => s.me);
@@ -1358,6 +1381,41 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
 }
 
 /** Share, as an icon button of its own next to Mark done. Highlighted while the thread has a link; either way it opens the share dialog (shown by the app, so ⌘K can open it too). */
+/**
+ * In place of the composer on a thread you are not in (team server): Join thread puts it
+ * in your threads and brings the composer back. In it: you started it, wrote, or joined.
+ */
+function JoinThread({ threadId, createdBy }: { threadId: string; createdBy?: string | null }) {
+  const online = useApp((s) => s.connection === 'online');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const starter = usePersonName(createdBy ?? null);
+  return (
+    <BlockStack gap="200">
+      {error ? <StatusLine tone="critical" icon="alert">{error}</StatusLine> : null}
+      <div className="cr-composer join-thread">
+        <Text as="span" variant="bodySm" tone="secondary" className="grow" truncate>
+          {starter ? `${starter}’s thread. Join to reply and keep it in your threads.` : 'Join to reply and keep it in your threads.'}
+        </Text>
+        <Button
+          variant="primary"
+          icon="plus"
+          disabled={busy || !online}
+          onClick={() => {
+            setBusy(true);
+            setError('');
+            void followThread(threadId)
+              .catch((e: Error) => setError(e.message))
+              .finally(() => setBusy(false));
+          }}
+        >
+          Join thread
+        </Button>
+      </div>
+    </BlockStack>
+  );
+}
+
 function ShareButton({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
@@ -1430,6 +1488,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
   const starter = usePersonName(me && thread?.createdBy && thread.createdBy !== me ? thread.createdBy : null);
+  // Team server: a thread someone else started that you have not written in or joined.
+  const joined = !me || !thread || thread.createdBy === me || Boolean(thread.people?.includes(me));
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
@@ -1626,7 +1686,12 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       <div className="composer-dock">
         <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
         {/* Keyed by session: a draft never follows you to another agent. */}
-        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
+        {/* Team server: a thread you are not in offers Join thread in place of the composer. */}
+        {joined ? (
+          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
+        ) : (
+          <JoinThread threadId={threadId} createdBy={thread.createdBy} />
+        )}
       </div>
     </>
   );
@@ -1707,9 +1772,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         </span>
         {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
         <span className="header-faces face-pile phone-hide" aria-label="In this thread">
-          {me && (thread.people?.length ?? 0) > 1
-            ? thread.people!.map((p) => <LiveFace key={p} threadId={threadId} email={p} size={24} />)
-            : null}
+          {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}
           {thread.roles.map((r) => (
             <RoleFace key={r} role={r} size="md" />
           ))}

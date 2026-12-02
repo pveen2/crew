@@ -1540,6 +1540,11 @@ export function sendTyping(): void {
 }
 
 /** Go ahead: the agent stops waiting for the people it held off for. */
+/** Follow a thread: it shows in your threads. The update arrives over the socket. */
+export async function followThread(threadId: string): Promise<void> {
+  await api('POST', `/api/threads/${threadId}/follow`);
+}
+
 export async function releaseThread(threadId: string): Promise<void> {
   await api('POST', `/api/threads/${threadId}/release`);
 }
