@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { marked } from 'marked';
 import type { SharedDoc, SharedItem, SharedThread } from '@crew/protocol';
 import { BlockStack, Card, Icon, InlineStack, Shimmer, Text } from '@crew/ui';
 import { Markdown } from './common';
@@ -63,11 +64,15 @@ export function SharePage({ token }: { token: string }) {
 
 const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
-/** A Markdown doc that starts with a top heading (`# Title`, or Title over a line of =), after any comments. */
-const opensWithTitle = (md: string) => /^(?:\s|<!--[\s\S]*?-->)*(?:#[ \t]|[^\n]+\n=+[ \t]*(?:\n|$))/.test(md);
+/** A Markdown doc that opens with a top heading, after any blank lines or comments, read as Markdown renders it. */
+function opensWithTitle(md: string): boolean {
+  const first = marked.lexer(md).find((t) => t.type !== 'space' && !(t.type === 'html' && /^\s*<!--[\s\S]*-->\s*$/.test(t.raw)));
+  return first?.type === 'heading' && first.depth === 1;
+}
 
-/** An HTML doc that shows an h1 (one inside a <template> is never shown). */
-const hasHeading = (html: string) => new DOMParser().parseFromString(html, 'text/html').body.querySelector('h1') !== null;
+/** An HTML doc that shows an h1 (not one in a <template>, hidden, or in a closed <details>). */
+const hasHeading = (html: string) =>
+  [...new DOMParser().parseFromString(html, 'text/html').body.querySelectorAll('h1')].some((h) => !h.closest('[hidden], details:not([open])'));
 
 /** A shared doc: the one version the link points at. */
 function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
@@ -75,7 +80,7 @@ function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
   const ownTitle = doc.format === 'markdown' ? opensWithTitle(doc.content) : hasHeading(doc.content);
   return (
     <div className="share-page share-page--doc cr-root">
-      <header className={`share-header${ownTitle ? ' share-header--slim' : ''}`}>
+      <header className={`share-header${ownTitle ? ' share-header--slim' : ''}${ownTitle && doc.format !== 'markdown' ? ' share-header--page' : ''}`}>
         <div className="share-header__inner">
           <BlockStack gap="050">
             <Text variant="caption" tone="secondary">

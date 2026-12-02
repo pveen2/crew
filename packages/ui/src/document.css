@@ -95,16 +95,20 @@
   background: var(--cr-color-bg-fill);
 }
 
-/* One reading column: text at about 70 characters, card grids and tables a step
-   wider (1040px: four 240px cards a row), both centred. Only for what sits at the
-   top of the page or of its top-level wrappers, so an agent's own layout keeps its
-   widths. Centred with side margins, not max-width + auto margins: a child of an
-   agent's flex column still stretches to the column's width. */
-:where(body, body > header, body > main, body > article, body > section, body > footer, body > main > section, body > article > section) > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr, pre, figure, .crew-lede, .crew-note) {
-  margin-inline: max(0px, (100% - var(--cr-width-content)) / 2);
+/* One reading column, only on a plain doc: one with no CSS of its own (no
+   stylesheet besides Crew's style[data-crew], no style attributes). A mock-up
+   brings its own CSS and keeps its own layout. Text runs at --cr-width-content, card grids, key figures and tables up
+   to 1040px (four 240px cards a row), both centred. Not inside a card, list item,
+   quote, cell or figure: those follow their container. */
+:where(html:not(:has(style:not([data-crew]), link[rel~='stylesheet' i], body [style])))
+  :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr, pre, figure, .crew-lede, .crew-note):not(:where(.crew-card, .crew-note, li, blockquote, td, th, figure) *) {
+  max-width: var(--cr-width-content);
+  margin-inline: auto;
 }
-:where(body, body > header, body > main, body > article, body > section, body > footer, body > main > section, body > article > section) > :where(.crew-grid, .crew-stats, table) {
-  margin-inline: max(0px, (100% - 1040px) / 2);
+:where(html:not(:has(style:not([data-crew]), link[rel~='stylesheet' i], body [style])))
+  :where(.crew-grid, .crew-stats, table):not(:where(.crew-card, .crew-note, li, blockquote, td, th, figure) *) {
+  max-width: 1040px;
+  margin-inline: auto;
 }
 
 /* ------------------------------------------------------------------ parts */
@@ -203,9 +207,11 @@
 .crew-card-body > * {
   margin: 0;
 }
-.crew-card-title {
+:where(.crew-card-title) {
   font-size: var(--cr-font-size-375);
   color: var(--cr-color-text);
+}
+.crew-card-title {
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-snug);
 }

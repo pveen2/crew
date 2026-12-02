@@ -1997,10 +1997,13 @@ body,
   display: flex;
   flex-direction: column;
 }
-/* Lined up with the doc's text column (document.css: --cr-width-content inside 28px of padding). */
 .share-header--slim .share-header__inner {
+  padding-block: var(--cr-space-250);
+}
+/* Over an HTML doc: lined up with its text column (document.css: --cr-width-content inside 28px of padding). */
+.share-header--page .share-header__inner {
   max-width: calc(var(--cr-width-content) + 2 * var(--cr-space-700));
-  padding: var(--cr-space-250) var(--cr-space-700);
+  padding-inline: var(--cr-space-700);
 }
 .share-doc-frame {
   flex: 1 1 auto;
@@ -2021,7 +2024,7 @@ body,
 }
 /* document.css gives a phone-sized page 16px of side padding. */
 @media (max-width: 480px) {
-  .share-header--slim .share-header__inner {
+  .share-header--page .share-header__inner {
     padding-inline: var(--cr-space-400);
   }
 }
