@@ -42,4 +42,11 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:open-url', listener);
     return () => ipcRenderer.removeListener('crew:open-url', listener);
   },
+  /** ⌘W (File → Close Tab); returns an unsubscribe. */
+  onCloseTab: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:close-tab', listener);
+    return () => ipcRenderer.removeListener('crew:close-tab', listener);
+  },
+  closeWindow: () => ipcRenderer.invoke('crew:close-window'),
 });

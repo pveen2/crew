@@ -7,7 +7,7 @@
 // - Installed from the DMG (app.isPackaged): updates come from GitHub Releases
 //   through electron-updater, see releaseUpdates below.
 
-const { app, BrowserWindow, dialog, ipcMain, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
 const { setupPageNotes } = require('./page-notes.cjs');
 // Comments on a page in the browser tab (page-notes.cjs).
 const pageNotes = setupPageNotes({ ipcMain, webContents });
@@ -414,6 +414,38 @@ ipcMain.handle('crew:open-external', (event, url) => {
   if (typeof url === 'string' && isWebUrl(url)) return shell.openExternal(url);
 });
 
+/**
+ * The menu bar: Electron's own, except ⌘W. That is File → Close Tab, which closes the doc or
+ * browser tab open in the window (the app decides); with none open, the window closes.
+ */
+function setMenu() {
+  const isMac = process.platform === 'darwin';
+  const closeTab = {
+    label: 'Close Tab',
+    accelerator: 'CmdOrCtrl+W',
+    click: (_item, win) => {
+      if (!win || win.isDestroyed()) return;
+      // A page that is not the app (it failed to load): no tabs to close, so the window.
+      if (isAppUrl(win.webContents.getURL())) win.webContents.send('crew:close-tab');
+      else win.close();
+    },
+  };
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(isMac ? [{ role: 'appMenu' }] : []),
+      { label: 'File', submenu: [closeTab, { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', role: 'close' }] },
+      { role: 'editMenu' },
+      { role: 'viewMenu' },
+      { role: 'windowMenu' },
+    ]),
+  );
+}
+
+ipcMain.handle('crew:close-window', (event) => {
+  if (!fromAppFrame(event)) return;
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
+
 /** The browser tab's session: pages get no permissions (camera, notifications, location, …). */
 function hardenBrowserSession() {
   const ses = session.fromPartition(BROWSER_PARTITION);
@@ -769,6 +801,7 @@ app.whenReady().then(() => {
   }
   if (process.platform === 'darwin') app.dock?.setIcon(ICON);
   hardenBrowserSession();
+  setMenu();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

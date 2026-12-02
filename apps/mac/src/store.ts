@@ -111,6 +111,9 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      /** ⌘W (File → Close Tab); returns an unsubscribe. */
+      onCloseTab?: (cb: () => void) => () => void;
+      closeWindow?: () => Promise<void>;
       /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
       pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
       onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
@@ -1714,6 +1717,38 @@ export function updateWebPreview(threadId: string, id: string, patch: { title?: 
       [threadId]: (s.extraPreviews[threadId] ?? []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     },
   }));
+}
+
+/**
+ * ⌘W: closes the doc or browser tab open in the thread on screen, as a browser closes a tab. The
+ * next tab shows, or the chat when it was the last. False when none is open (the window closes).
+ */
+export function closeOpenTab(): boolean {
+  const view = state.view;
+  if (view.name !== 'thread' || !state.previewOpen) return false;
+  const threadId = view.threadId;
+  // The same tabs, in the same order, as usePreviewDocs(threadId, true).
+  const closed = state.closedPreviews[threadId] ?? {};
+  const fromEvents = (state.details[threadId]?.events ?? []).flatMap((e) => (e.type === 'preview' ? [{ id: e.previewId, ts: e.ts }] : []));
+  const open = [...fromEvents, ...(state.extraPreviews[threadId] ?? [])].filter((d) => !closed[d.id]).sort((a, b) => a.ts - b.ts).map((d) => d.id);
+  if (open.length === 0) return false;
+  const selected = state.preview[threadId];
+  const id = selected && open.includes(selected) ? selected : open[open.length - 1];
+  const at = open.indexOf(id);
+  const rest = open.filter((x) => x !== id);
+  const next = rest[Math.min(at, rest.length - 1)];
+  set((s) => {
+    const extra = s.extraPreviews[threadId] ?? [];
+    // A browser tab goes for good (its page with it); a doc from the thread can open again from its card.
+    const web = extra.some((d) => d.id === id && d.format === 'web');
+    return {
+      extraPreviews: web ? { ...s.extraPreviews, [threadId]: extra.filter((d) => d.id !== id) } : s.extraPreviews,
+      closedPreviews: web ? s.closedPreviews : { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true } },
+      preview: { ...s.preview, [threadId]: next },
+      ...(next ? {} : { previewOpen: false, chatBeside: false }),
+    };
+  });
+  return true;
 }
 
 /** Opens the share dialog of a thread, or closes it (null). */
