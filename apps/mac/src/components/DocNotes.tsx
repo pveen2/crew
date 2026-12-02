@@ -7,10 +7,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button } from '@crew/ui';
+import { Button, toast } from '@crew/ui';
 import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { sendMessage } from '../store';
+import { isModKey } from './common';
 import { NoteBar, NotesTray } from './NoteBar';
 import { flightOf, startFlight, takeError, type Flight } from './notesFlight';
 
@@ -272,8 +273,10 @@ export function DocNotes({
         notAnAnswer: true,
       });
       // Only what was sent goes, also from what is kept when the doc was left meanwhile.
-      const left = (kept.get(key)?.notes ?? []).filter((n) => !ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
-      if (left.length) kept.set(key, { notes: left, message: '' });
+      const prev = kept.get(key);
+      const left = (prev?.notes ?? []).filter((n) => !ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 }));
+      const keptMessage = prev?.message === extra ? '' : (prev?.message ?? '');
+      if (left.length || keptMessage) kept.set(key, { notes: left, message: keptMessage });
       else kept.delete(key);
     });
     follow(flight, () => {
@@ -358,13 +361,36 @@ export function DocNotes({
   const number = picked?.editing ? (notes.find((n) => n.id === picked.editing)?.n ?? notes.length + 1) : notes.length + 1;
 
   return (
-    <div className="select-ask-area" ref={area} onMouseUp={() => setTimeout(pick)} onKeyUp={(e) => e.shiftKey && pick()}>
+    <div className="select-ask-area" ref={area} onMouseUp={() => setTimeout(pick)}>
       {children}
       {pins}
       {picked ? (
         // Closes on a press outside, Esc, focus leaving it, or the text scrolling out of view.
         <Popover open onOpenChange={(isOpen) => !isOpen && close()}>
-          <PopoverContent anchor={picked.range} side="bottom" align="start" sideOffset={8} collisionPadding={12} className="note-bar" aria-label="About the selected text">
+          <PopoverContent
+            anchor={picked.range}
+            side="bottom"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            className="note-bar"
+            aria-label="About the selected text"
+            onKeyDown={(e) => {
+              // Selecting text opens the note bar and focuses its input; ⌘C with nothing selected inside
+              // the input still copies the highlighted passage rather than copying nothing.
+              if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'c') return;
+              const t = e.target;
+              if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement) && t.selectionStart !== t.selectionEnd) return;
+              e.preventDefault();
+              void navigator.clipboard
+                ?.writeText(picked.passage)
+                .then(() => {
+                  toast('Copied selection');
+                  close();
+                })
+                .catch(() => toast.error({ title: 'Could not copy selection' }));
+            }}
+          >
             <NoteBar
               value={note}
               onChange={setNote}

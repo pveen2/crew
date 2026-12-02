@@ -15,6 +15,11 @@ const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
+const { lookup: dnsLookup } = require('node:dns');
+const { isIP } = require('node:net');
+const http = require('node:http');
+const https = require('node:https');
+const { brotliDecompressSync, gunzipSync, inflateSync } = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
@@ -414,6 +419,115 @@ ipcMain.handle('crew:open-external', (event, url) => {
   const frame = event.senderFrame;
   if (!frame || frame.parent || !isAppUrl(frame.url)) return;
   if (typeof url === 'string' && isWebUrl(url)) return shell.openExternal(url);
+});
+
+/** What Pin may fetch from the web for a board: images, and short videos. */
+const PIN_MEDIA = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm']);
+const MAX_PIN_MEDIA = 25 * 1024 * 1024;
+/** A host name for this Mac or its network: Pin never fetches those (a doc must not reach into the LAN). */
+function isLocalName(host) {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan');
+}
+/**
+ * An address on this Mac, its network, or not routable on the internet: v4, v6, and v4 inside v6
+ * in any spelling (::ffff:127.0.0.1 and ::ffff:7f00:1 alike).
+ */
+function isPrivateIp(ip) {
+  let a = ip.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  const mapped = /^(?:0{0,4}:){0,4}:?(?:0{0,4}:)?ffff:(?:([\d.]+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(a);
+  if (mapped) a = mapped[1] ?? [parseInt(mapped[2], 16) >> 8, parseInt(mapped[2], 16) & 255, parseInt(mapped[3], 16) >> 8, parseInt(mapped[3], 16) & 255].join('.');
+  if (isIP(a) === 4) {
+    const [x, y] = a.split('.').map(Number);
+    return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
+  }
+  // Any other v6: everything under ::/96 (unspecified, loopback, v4-compatible in any spelling),
+  // unique-local, link-local and multicast.
+  return isIP(a) !== 6 || a.startsWith('::') || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('ff');
+}
+const PRIVATE = 'Images on this Mac or its network cannot be pinned.';
+/**
+ * DNS for Pin's requests: refuses a name that resolves to a private address. It runs when the
+ * request connects, so the address checked is the address used (no second, different answer).
+ */
+function publicLookup(hostname, options, cb) {
+  dnsLookup(hostname, { ...options, all: true }, (err, addresses) => {
+    if (err) return cb(err);
+    if (!addresses.length || addresses.some((a) => isPrivateIp(a.address))) return cb(Object.assign(new Error(PRIVATE), { code: 'EPRIVATE' }));
+    if (options && options.all) cb(null, addresses);
+    else cb(null, addresses[0].address, addresses[0].family);
+  });
+}
+/**
+ * One GET, no cookies, no redirects followed; the response streams. Its own agents, never the global
+ * one: Node's proxy support (NODE_USE_ENV_PROXY) would resolve the host itself, past publicLookup.
+ */
+const pinAgents = { 'http:': new http.Agent(), 'https:': new https.Agent() };
+function getOnce(url, signal) {
+  return new Promise((resolve, reject) => {
+    const mod = url.protocol === 'https:' ? https : http;
+    const headers = { accept: 'image/*,video/mp4,video/webm;q=0.8', 'accept-encoding': 'identity', 'user-agent': 'Crew' };
+    const req = mod.get(url, { agent: pinAgents[url.protocol], lookup: publicLookup, signal, headers }, resolve);
+    req.on('error', reject);
+  });
+}
+/**
+ * An image or video on the web, for Pin: a doc's images come from other sites, which seldom let a
+ * page read them. Fetched with Node (not the browser session: no cookies), up to 25 MB, in 30
+ * seconds in all. Redirects are followed by hand and every hop is checked, so a public link cannot
+ * lead into this Mac or its network.
+ */
+ipcMain.handle('crew:fetch-media', async (event, url) => {
+  const frame = event.senderFrame;
+  if (!frame || frame.parent || !isAppUrl(frame.url)) throw new Error('Not allowed');
+  if (typeof url !== 'string' || !isWebUrl(url)) throw new Error('Only web images can be pinned.');
+  const signal = AbortSignal.timeout(30_000);
+  let target = new URL(url);
+  let res;
+  for (let hop = 0; ; hop++) {
+    const host = target.hostname.replace(/^\[|\]$/g, '');
+    // A name for this Mac or its network, or an address (no lookup runs for one): checked here.
+    if (isLocalName(host) || (isIP(host) && isPrivateIp(host))) throw new Error(PRIVATE);
+    res = await getOnce(target, signal);
+    const next = res.statusCode >= 300 && res.statusCode < 400 ? res.headers.location : undefined;
+    if (!next) break;
+    res.destroy();
+    if (hop >= 5) throw new Error('The site redirected too many times.');
+    target = new URL(next, target);
+    if (!isWebUrl(target.href)) throw new Error('Only web images can be pinned.');
+  }
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    res.destroy();
+    throw new Error(`The site answered ${res.statusCode}.`);
+  }
+  const mime = String(res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (!PIN_MEDIA.has(mime) || Number(res.headers['content-length'] ?? 0) > MAX_PIN_MEDIA) {
+    res.destroy();
+    if (!PIN_MEDIA.has(mime)) throw new Error(mime ? `That is ${mime}; only PNG, JPEG, GIF, WebP, MP4 and WebM can be pinned.` : 'That is not an image.');
+    throw new Error('That file is larger than 25 MB.');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res) {
+    size += chunk.length;
+    if (size > MAX_PIN_MEDIA) {
+      res.destroy();
+      throw new Error('That file is larger than 25 MB.');
+    }
+    chunks.push(chunk);
+  }
+  // Asked for as is, but a server may still compress: undo it, within the same size limit.
+  let data = Buffer.concat(chunks);
+  const encoding = String(res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+  if (encoding !== 'identity') {
+    const opts = { maxOutputLength: MAX_PIN_MEDIA };
+    if (encoding === 'gzip' || encoding === 'x-gzip') data = gunzipSync(data, opts);
+    else if (encoding === 'deflate') data = inflateSync(data, opts);
+    else if (encoding === 'br') data = brotliDecompressSync(data, opts);
+    else throw new Error(`The site sent it encoded as ${encoding}.`);
+  }
+  const name = decodeURIComponent(target.pathname.split('/').pop() || 'image').slice(0, 120);
+  return { mime, name, data: data.toString('base64') };
 });
 
 /**

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type {
   Attachment,
+  Pin,
   CrewEvent,
   Dm,
   DmMessage,
@@ -214,6 +215,7 @@ function toThread(r: Row): Omit<Thread, 'roles' | 'statusText' | 'usage'> {
     archived: Boolean(r.archived),
     benched: parseList(r.benched),
     createdBy: (r.created_by as string | null) ?? null,
+    ...(r.board ? { board: true } : {}),
   };
 }
 
@@ -430,6 +432,7 @@ export class Store {
     'ALTER TABLE inbox ADD COLUMN by_email TEXT',
     'ALTER TABLE turns ADD COLUMN cached_input_tokens INTEGER',
     'ALTER TABLE sessions ADD COLUMN reasoning TEXT',
+    'ALTER TABLE threads ADD COLUMN board INTEGER NOT NULL DEFAULT 0',
     ]) {
       try {
         this.db.exec(sql);
@@ -765,8 +768,8 @@ export class Store {
 
   insertThread(t: Omit<Thread, 'roles' | 'statusText' | 'usage'>): void {
     this.run(
-      'INSERT INTO threads (id, title, status, root_session_id, created_at, updated_at, archived, benched, created_by) VALUES (?,?,?,?,?,?,?,?,?)',
-      t.id, t.title, t.status, t.rootSessionId, t.createdAt, t.updatedAt, t.archived ? 1 : 0, JSON.stringify(t.benched), t.createdBy ?? null,
+      'INSERT INTO threads (id, title, status, root_session_id, created_at, updated_at, archived, benched, created_by, board) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      t.id, t.title, t.status, t.rootSessionId, t.createdAt, t.updatedAt, t.archived ? 1 : 0, JSON.stringify(t.benched), t.createdBy ?? null, t.board ? 1 : 0,
     );
     if (t.createdBy) this.addThreadPerson(t.id, t.createdBy);
   }
@@ -974,6 +977,19 @@ export class Store {
   }
   eventsOfThread(threadId: string): CrewEvent[] {
     return this.all('SELECT * FROM events WHERE thread_id = ? ORDER BY id', threadId).map(toEvent);
+  }
+  /** A board's pins as they stand: pinned, minus the ones taken off again. Oldest first. */
+  pinsOf(threadId: string): Pin[] {
+    const pins = new Map<string, Pin>();
+    for (const e of this.all("SELECT * FROM events WHERE thread_id = ? AND type IN ('pin', 'unpin') ORDER BY id", threadId).map(toEvent)) {
+      if (e.type === 'pin') pins.set(e.pin.file, e.pin);
+      else if (e.type === 'unpin') pins.delete(e.file);
+    }
+    return [...pins.values()];
+  }
+  /** Moves a thread up its list (something happened in it), without changing anything else. */
+  touchThread(id: string, ts = Date.now()): void {
+    this.run('UPDATE threads SET updated_at = MAX(updated_at, ?) WHERE id = ?', ts, id);
   }
   /**
    * Messages containing `q`, newest first: in threads, and in the DMs `email` is in. At most one

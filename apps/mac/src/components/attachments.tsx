@@ -2,9 +2,11 @@
 // picked files under construction, and the attachments shown in a thread.
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
-import { IconButton } from '@crew/ui';
+import { IconButton, toast } from '@crew/ui';
 import { attachmentUrl } from '../store';
+import { PinnableImage } from './Boards';
 
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 const isPdf = (mime: string) => mime === 'application/pdf';
@@ -99,6 +101,38 @@ function listenForDrops() {
   });
 }
 
+/** Picked files a message can carry: images and PDFs only, images shrunk to fit; and what was left out. */
+async function prepareFiles(picked: File[]): Promise<{ files: File[]; problems: string[] }> {
+  const typedPicks = picked.map(typed);
+  const accepted = typedPicks.filter((f) => ACCEPT.includes(f.type));
+  const problems: string[] = [];
+  if (accepted.length < typedPicks.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
+  const empty = accepted.filter((f) => !f.size);
+  if (empty.length) problems.push('Empty files were skipped.');
+  const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
+  const small = shrunk.filter((f) => f.size <= MAX_BYTES);
+  if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
+  return { files: small, problems };
+}
+
+/** Prepared files added to `existing`: at most MAX_FILES and MAX_TOTAL_BYTES. `problems` says what was left out. */
+function fitFiles(existing: File[], prepared: { files: File[]; problems: string[] }): { kept: File[]; problems: string } {
+  const problems = [...prepared.problems];
+  const next = [...existing, ...prepared.files];
+  if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
+  const kept: File[] = [];
+  let total = 0;
+  for (const f of next.slice(0, MAX_FILES)) {
+    if (total + f.size > MAX_TOTAL_BYTES) {
+      if (!problems.includes(TOO_MUCH)) problems.push(TOO_MUCH);
+      continue;
+    }
+    total += f.size;
+    kept.push(f);
+  }
+  return { kept, problems: problems.join(' ') };
+}
+
 /** State and handlers for images and PDFs attached to a message that is being written. */
 /** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
 export function useAttachments(initial?: File[]) {
@@ -124,30 +158,11 @@ export function useAttachments(initial?: File[]) {
   };
 
   const addNow = async (picked: File[]) => {
-    const accepted = picked.filter((f) => ACCEPT.includes(f.type));
-    const problems: string[] = [];
-    if (accepted.length < picked.length) problems.push('Only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.');
-    const empty = accepted.filter((f) => !f.size);
-    if (empty.length) problems.push('Empty files were skipped.');
-    const shrunk = await Promise.all(accepted.filter((f) => f.size && f.size <= MAX_PICKED_BYTES).map(shrinkImage));
-    const small = shrunk.filter((f) => f.size <= MAX_BYTES);
-    if (small.length < accepted.length - empty.length) problems.push('Files larger than 10 MB were skipped.');
-    // Checked against the files already picked, so the error is known before it is shown.
-    const next = [...current.current, ...small];
-    if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
-    const kept: File[] = [];
-    let total = 0;
-    for (const f of next.slice(0, MAX_FILES)) {
-      if (total + f.size > MAX_TOTAL_BYTES) {
-        if (!problems.includes(TOO_MUCH)) problems.push(TOO_MUCH);
-        continue;
-      }
-      total += f.size;
-      kept.push(f);
-    }
+    // Shrunk first, then checked against the files picked by then (one removed meanwhile stays out).
+    const { kept, problems } = fitFiles(current.current, await prepareFiles(picked));
     current.current = kept;
     setFiles(kept);
-    setError(problems.join(' '));
+    setError(problems);
   };
 
   // Drops anywhere in the window come here while this is the newest composer.
@@ -231,19 +246,32 @@ export function useAttachments(initial?: File[]) {
 
 /** Thumbnails of the files about to be sent, each with a remove button. */
 export function AttachmentTray({ files, onRemove }: { files: File[]; onRemove: (i: number) => void }) {
-  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  const urls = useObjectUrls(files);
   if (!files.length) return null;
   return (
     <div className="attach-tray">
       {files.map((f, i) => (
-        <span key={urls[i]} className="attach-thumb" title={f.name}>
-          {isPdf(f.type) ? <span className="attach-pdf">PDF</span> : <img src={urls[i]} alt={f.name} />}
+        <span key={urls[i] ?? `${i}:${f.name}`} className="attach-thumb" title={f.name}>
+          {isPdf(f.type) ? <span className="attach-pdf">PDF</span> : urls[i] ? <img src={urls[i]} alt={f.name} /> : null}
           <IconButton icon="close" label={`Remove ${f.name}`} className="attach-remove" onClick={() => onRemove(i)} />
         </span>
       ))}
     </div>
   );
+}
+
+/**
+ * blob: URLs for files, made and revoked by the same effect: one made in render and revoked in a
+ * cleanup breaks when React runs the effects twice (Strict Mode), as for files already there on mount.
+ */
+function useObjectUrls(files: File[]): string[] {
+  const [urls, setUrls] = useState<string[]>([]);
+  useEffect(() => {
+    const made = files.map((f) => URL.createObjectURL(f));
+    setUrls(made);
+    return () => made.forEach((u) => URL.revokeObjectURL(u));
+  }, [files]);
+  return urls.length === files.length ? urls : [];
 }
 
 /** Images and PDFs attached to a message in a thread. Click an image to open it full size, a PDF to save it. */
@@ -262,15 +290,19 @@ function MessagePdf({ threadId, attachment }: { threadId: string; attachment: At
   const save = () =>
     attachmentUrl(threadId, attachment.file).then(
       (url) => {
+        setFailed(false);
         const a = document.createElement('a');
         a.href = url;
         a.download = attachment.name;
         a.click();
       },
-      () => setFailed(true),
+      () => {
+        setFailed(true);
+        toast.error({ title: `Could not open ${attachment.name}` });
+      },
     );
   return (
-    <button type="button" className="message-file" title={failed ? `${attachment.name} could not be loaded` : `Save ${attachment.name}`} onClick={() => void save()}>
+    <button type="button" className="message-file cr-focusable" title={failed ? `${attachment.name} could not be loaded` : `Save ${attachment.name}`} onClick={() => void save()}>
       <span className="message-file-kind">PDF</span>
       <span className="message-file-name">{attachment.name}</span>
     </button>
@@ -281,8 +313,12 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closeBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let live = true;
+    setFailed(false);
     attachmentUrl(threadId, attachment.file).then(
       (u) => live && setUrl(u),
       () => live && setFailed(true),
@@ -290,50 +326,96 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     return () => {
       live = false;
     };
-  }, [threadId, attachment.file]);
+  }, [threadId, attachment.file, attempt]);
+
+  const dismiss = () => {
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    closeBtn.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        closeBtn.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open]);
 
   let body: ReactNode;
-  if (failed) body = <span className="message-image-missing">{attachment.name}</span>;
+  if (failed) body = <span className="message-image-missing">{attachment.name} · Retry</span>;
   else if (!url) body = <span className="message-image-loading" />;
   else body = <img src={url} alt={attachment.name} />;
 
+  const image = (
+    <button
+      ref={trigger}
+      type="button"
+      className="message-image cr-focusable"
+      aria-label={failed ? `Retry loading ${attachment.name}` : `View ${attachment.name}`}
+      onClick={() => {
+        if (failed) setAttempt((n) => n + 1);
+        else if (url) setOpen(true);
+      }}
+    >
+      {body}
+    </button>
+  );
   return (
     <>
-      <button type="button" className="message-image" title={attachment.name} onClick={() => url && setOpen(true)}>
-        {body}
-      </button>
-      {open && url ? (
-        <div className="image-lightbox" role="dialog" aria-label={attachment.name} onClick={() => setOpen(false)}>
-          <img src={url} alt={attachment.name} />
-        </div>
-      ) : null}
+      {/* Loaded: Pin on hover, to put it on a board. */}
+      {url && !failed ? (
+        <PinnableImage threadId={threadId} file={attachment.file}>
+          {image}
+        </PinnableImage>
+      ) : (
+        image
+      )}
+      {open && url
+        ? createPortal(
+            <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={attachment.name} onClick={dismiss}>
+              <IconButton
+                ref={closeBtn}
+                icon="close"
+                label="Close image"
+                className="image-lightbox__close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismiss();
+                }}
+              />
+              <img src={url} alt={attachment.name} onClick={(e) => e.stopPropagation()} />
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   );
 }
 
 /** Picked files shown as in a sent message, before the conductor has them (a thread being started). */
 export function LocalMessageImages({ files }: { files: File[] }) {
-  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  const urls = useObjectUrls(files);
   if (!files.length) return null;
   return (
     <div className="message-images">
       {files.map((f, i) =>
         isPdf(f.type) ? (
-          <span key={urls[i]} className="message-file">
+          <span key={urls[i] ?? `${i}:${f.name}`} className="message-file">
             <span className="message-file-kind">PDF</span>
             <span className="message-file-name">{f.name}</span>
           </span>
         ) : (
-          <span key={urls[i]} className="message-image">
-            <img src={urls[i]} alt={f.name} />
+          <span key={urls[i] ?? `${i}:${f.name}`} className="message-image">
+            {urls[i] ? <img src={urls[i]} alt={f.name} /> : null}
           </span>
         ),
       )}
@@ -353,10 +435,36 @@ export function afterSend(now: string, sent: string): string {
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
 
+/**
+ * Adds files to a composer's kept draft (`key` as useDraft's; New thread's is 'new:') before it
+ * opens, with the checks a pick there gets. Resolves with what was left out, and why ('' for nothing).
+ */
+export async function addToDraft(key: string, files: File[]): Promise<string> {
+  const prepared = await prepareFiles(files);
+  // The draft as it is now, after the work above: anything typed or picked meanwhile stays.
+  const kept = drafts.get(key);
+  const { kept: next, problems } = fitFiles(kept?.files ?? [], prepared);
+  drafts.set(key, { text: kept?.text ?? '', files: next });
+  // A composer already open on it shows them at once.
+  window.dispatchEvent(new CustomEvent(DRAFT_ADDED, { detail: key }));
+  return problems;
+}
+const DRAFT_ADDED = 'crew:draft-added';
+
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
 export function useDraft(key: string | null) {
   const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
   const images = useAttachments(key ? drafts.get(key)?.files : undefined);
+  // Files added to this draft from elsewhere while it is open (Start thread with pins).
+  useEffect(() => {
+    if (!key) return;
+    const onAdded = (e: Event) => {
+      const files = (e as CustomEvent<string>).detail === key ? drafts.get(key)?.files : undefined;
+      if (files) images.replace(files);
+    };
+    window.addEventListener(DRAFT_ADDED, onAdded);
+    return () => window.removeEventListener(DRAFT_ADDED, onAdded);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!key) return;
     if (text || images.files.length) drafts.set(key, { text, files: images.files });

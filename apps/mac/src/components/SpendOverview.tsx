@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { SpendDay, SpendResponse } from '@crew/protocol';
-import { BlockStack, Card, InlineStack, Spinner, Text } from '@crew/ui';
+import { BlockStack, Button, Card, InlineStack, Spinner, Text } from '@crew/ui';
 import { loadSpend } from '../store';
 import { RoleFace, humanize, money, tokenCount, useRoleLabels } from './common';
 
@@ -32,6 +32,13 @@ export function SpendOverview() {
   const [data, setData] = useState<SpendResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const retry = useCallback(() => {
+    setError(null);
+    setData(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -41,7 +48,7 @@ export function SpendOverview() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [attempt]);
 
   return (
     <Card>
@@ -56,9 +63,14 @@ export function SpendOverview() {
           </Text>
         </BlockStack>
         {error ? (
-          <Text variant="bodySm" tone="critical">
-            Could not load spend: {error}
-          </Text>
+          <InlineStack gap="200">
+            <Text variant="bodySm" tone="critical" role="alert">
+              Could not load spend: {error}
+            </Text>
+            <Button size="slim" onClick={retry}>
+              Retry
+            </Button>
+          </InlineStack>
         ) : !data ? (
           <InlineStack gap="200" className="spend__loading">
             <Spinner size={14} label="Loading spend" />
@@ -73,6 +85,7 @@ export function SpendOverview() {
 
 function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: number | null; setHover: (i: number | null) => void }) {
   const labels = useRoleLabels();
+  const chart = useRef<HTMLDivElement>(null);
   const { totals, days, agents } = data;
   // Models without a known price have only tokens; chart those when nothing has a price.
   const byCost = totals.costUsd > 0;
@@ -81,6 +94,21 @@ function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: numb
   const fmt = (n: number) => (byCost ? money(n) : `${tokenCount(n)} tok`);
   const activeDays = days.filter((d) => d.turns > 0).length;
   const shown = hover === null ? null : days[hover];
+  const activeIndex = hover ?? Math.max(0, days.length - 1);
+  const topAgent = Math.max(...agents.map((x) => (byCost ? x.costUsd : x.tokens)), 0);
+
+  const onChartKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!days.length) return;
+    let next: number | null = null;
+    if (e.key === 'ArrowLeft') next = Math.max(0, activeIndex - 1);
+    else if (e.key === 'ArrowRight') next = Math.min(days.length - 1, activeIndex + 1);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = days.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    setHover(next);
+    chart.current?.querySelectorAll<HTMLElement>('.spend__col')[next]?.focus();
+  };
 
   if (!totals.turns) {
     return (
@@ -100,65 +128,74 @@ function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: numb
         <Stat label="Tokens" value={tokenCount(totals.inputTokens + totals.outputTokens)} note={`${tokenCount(totals.outputTokens)} written`} />
       </div>
 
-      <BlockStack gap="200">
-        <InlineStack gap="200" className="spend__readout" aria-live="polite">
-          {shown ? (
-            <>
-              <Text variant="bodySm" weight="medium">
-                {dayLabel(shown.date)}
-              </Text>
-              <Text variant="bodySm" tone="secondary">
-                {shown.turns
-                  ? `${fmt(value(shown))} · ${plural(shown.threads, 'thread')} · ${plural(shown.turns, 'turn')} · ${duration(shown.workMs)}`
-                  : 'No work'}
-              </Text>
-            </>
-          ) : (
-            <>
-              <Text variant="bodySm" weight="medium">
-                Per day
-              </Text>
-              <Text variant="bodySm" tone="secondary">
-                {fmt((byCost ? totals.costUsd : totals.tokens) / days.length)} on average · {fmt(max)} at most
-              </Text>
-            </>
-          )}
-        </InlineStack>
-        <div className="spend__chart" role="list" onMouseLeave={() => setHover(null)}>
-          {days.map((d, i) => {
-            const v = value(d);
-            const pct = max ? (v / max) * 100 : 0;
-            const label = `${dayLabel(d.date)}: ${d.turns ? `${fmt(v)}, ${plural(d.threads, 'thread')}, ${plural(d.turns, 'turn')}` : 'no work'}`;
-            return (
-              <div
-                key={d.date}
-                role="listitem"
-                tabIndex={0}
-                aria-label={label}
-                className="spend__col"
-                data-active={hover === i || undefined}
-                data-today={i === days.length - 1 || undefined}
-                onMouseEnter={() => setHover(i)}
-                onFocus={() => setHover(i)}
-                onBlur={() => setHover(null)}
-              >
-                <div className="spend__bar" data-empty={!d.turns || undefined} style={{ height: d.turns ? `max(${pct}%, 3px)` : undefined }} />
-              </div>
-            );
-          })}
-        </div>
-        <div className="spend__axis">
-          <Text variant="caption" tone="tertiary">
-            {dayLabel(days[0].date, false)}
-          </Text>
-          <Text variant="caption" tone="tertiary">
-            {dayLabel(days[Math.floor(days.length / 2)].date, false)}
-          </Text>
-          <Text variant="caption" tone="tertiary">
-            Today
-          </Text>
-        </div>
-      </BlockStack>
+      {days.length > 0 && (
+        <BlockStack gap="200">
+          <InlineStack gap="200" className="spend__readout" aria-live="polite">
+            {shown ? (
+              <>
+                <Text variant="bodySm" weight="medium">
+                  {dayLabel(shown.date)}
+                </Text>
+                <Text variant="bodySm" tone="secondary">
+                  {shown.turns
+                    ? `${fmt(value(shown))} · ${plural(shown.threads, 'thread')} · ${plural(shown.turns, 'turn')} · ${duration(shown.workMs)}`
+                    : 'No work'}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text variant="bodySm" weight="medium">
+                  Per day
+                </Text>
+                <Text variant="bodySm" tone="secondary">
+                  {fmt((byCost ? totals.costUsd : totals.tokens) / days.length)} on average · {fmt(max)} at most
+                </Text>
+              </>
+            )}
+          </InlineStack>
+          <div
+            ref={chart}
+            className="spend__chart"
+            role="list"
+            aria-label="Daily activity"
+            onMouseLeave={() => setHover(null)}
+            onKeyDown={onChartKeyDown}
+          >
+            {days.map((d, i) => {
+              const v = value(d);
+              const pct = max ? (v / max) * 100 : 0;
+              const label = `${dayLabel(d.date)}: ${d.turns ? `${fmt(v)}, ${plural(d.threads, 'thread')}, ${plural(d.turns, 'turn')}` : 'no work'}`;
+              return (
+                <div
+                  key={d.date}
+                  role="listitem"
+                  tabIndex={i === activeIndex ? 0 : -1}
+                  aria-label={label}
+                  className="spend__col"
+                  data-active={hover === i || undefined}
+                  data-today={i === days.length - 1 || undefined}
+                  onMouseEnter={() => setHover(i)}
+                  onFocus={() => setHover(i)}
+                  onBlur={() => setHover(null)}
+                >
+                  <div className="spend__bar" data-empty={!d.turns || undefined} style={{ height: d.turns ? `max(${pct}%, 3px)` : undefined }} />
+                </div>
+              );
+            })}
+          </div>
+          <div className="spend__axis">
+            <Text variant="caption" tone="tertiary">
+              {dayLabel(days[0]!.date, false)}
+            </Text>
+            <Text variant="caption" tone="tertiary">
+              {dayLabel(days[Math.floor(days.length / 2)]!.date, false)}
+            </Text>
+            <Text variant="caption" tone="tertiary">
+              Today
+            </Text>
+          </div>
+        </BlockStack>
+      )}
 
       {agents.length > 0 && (
         <BlockStack gap="200">
@@ -168,7 +205,6 @@ function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: numb
           <ul className="spend__agents">
             {agents.map((a) => {
               const v = byCost ? a.costUsd : a.tokens;
-              const top = byCost ? agents[0].costUsd : Math.max(...agents.map((x) => x.tokens));
               return (
                 <li key={a.role} className="spend__agent">
                   <RoleFace role={a.role} size="xs" decorative />
@@ -176,7 +212,7 @@ function SpendBody({ data, hover, setHover }: { data: SpendResponse; hover: numb
                     {labels[a.role] ?? humanize(a.role)}
                   </Text>
                   <div className="spend__agent-track" aria-hidden>
-                    <div className="spend__agent-fill" style={{ width: `${top ? (v / top) * 100 : 0}%` }} />
+                    <div className="spend__agent-fill" style={{ width: `${topAgent ? (v / topAgent) * 100 : 0}%` }} />
                   </div>
                   <Text variant="bodySm" tone="secondary" className="spend__agent-turns">
                     {plural(a.turns, 'turn')}
