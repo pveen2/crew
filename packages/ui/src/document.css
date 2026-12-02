@@ -7,38 +7,52 @@
  * writes still wins, and an ad mock-up with its own styles looks as designed.
  * The crew-* classes are the ready-made parts agents are told about in
  * apps/conductor/src/mcp-bridge.ts (show_preview). Keep the two in step.
+ *
+ * Text reads like a Markdown doc in the app (.doc-page in apps/mac/src/app.css):
+ * 16px, one centred column of about 70 characters. Card grids, figures and
+ * tables may run wider than the text.
  */
 
 :where(html) {
   font-family: var(--cr-font-family);
-  font-size: var(--cr-font-size-350);
-  line-height: var(--cr-line-height-normal);
+  font-size: var(--cr-font-size-400);
+  line-height: 1.7;
   color: var(--cr-color-text);
   background: var(--cr-color-bg-surface);
   -webkit-font-smoothing: antialiased;
 }
 :where(body) {
   margin: 0;
-  padding: var(--cr-space-600);
+  padding: var(--cr-space-1000) var(--cr-space-700) calc(2 * var(--cr-space-1000));
 }
 :where(h1, h2, h3, h4) {
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-tight);
 }
 :where(h1) {
-  font-size: var(--cr-font-size-500);
-  margin: 0 0 var(--cr-space-150);
+  font-size: 26px;
+  letter-spacing: -0.02em;
+  margin: 0 0 var(--cr-space-300);
 }
 :where(h2) {
-  font-size: var(--cr-font-size-400);
+  font-size: var(--cr-font-size-500);
+  letter-spacing: -0.01em;
   margin: var(--cr-space-1000) 0 var(--cr-space-200);
 }
 :where(h3) {
-  font-size: var(--cr-font-size-350);
-  margin: var(--cr-space-600) 0 var(--cr-space-150);
+  font-size: 17px;
+  margin: var(--cr-space-700) 0 var(--cr-space-150);
 }
 :where(p, ul, ol, table, blockquote) {
-  margin: 0 0 var(--cr-space-300);
+  margin: 0 0 var(--cr-space-400);
+}
+/* The line under the title. */
+:where(h1 + p) {
+  font-size: 17px;
+  color: var(--cr-color-text-secondary);
+}
+:where(li + li) {
+  margin-top: 0.6em;
 }
 :where(ul, ol) {
   padding-left: var(--cr-space-500);
@@ -86,6 +100,19 @@
   background: var(--cr-color-bg-fill);
 }
 
+/* One reading column: text at about 70 characters, card grids and tables a step
+   wider, both centred. Only for what sits at the top of the page (or of one
+   <main>/<article> around it), so an agent's own layout keeps its widths. */
+:where(body, body > main, body > article) > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr, pre, figure, .crew-lede, .crew-note) {
+  max-width: var(--cr-width-content);
+  margin-inline: auto;
+}
+/* 1040px: four 240px cards in a row. */
+:where(body, body > main, body > article) > :where(.crew-grid, .crew-stats, table) {
+  max-width: 1040px;
+  margin-inline: auto;
+}
+
 /* ------------------------------------------------------------------ parts */
 
 /* Secondary text: the line under a title, a caption, a source. */
@@ -94,10 +121,9 @@
   color: var(--cr-color-text-secondary);
 }
 .crew-lede {
-  font-size: var(--cr-font-size-375);
+  font-size: 17px;
   line-height: var(--cr-line-height-snug);
-  margin: 0 0 var(--cr-space-600);
-  max-width: var(--cr-width-content);
+  margin-block: 0 var(--cr-space-600);
 }
 .crew-small {
   font-size: var(--cr-font-size-313);
@@ -108,7 +134,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: var(--cr-space-400);
-  margin: var(--cr-space-300) 0 var(--cr-space-600);
+  margin-block: var(--cr-space-300) var(--cr-space-600);
 }
 
 .crew-card {
@@ -163,14 +189,29 @@
 .crew-card-body {
   display: flex;
   flex-direction: column;
-  gap: var(--cr-space-200);
+  gap: var(--cr-space-150);
   padding: var(--cr-space-350) var(--cr-space-400) var(--cr-space-400);
   flex: 1 1 auto;
+  /* A card's text is a caption: smaller and quieter than the page, its title stays dark. */
+  font-size: var(--cr-font-size-325);
+  line-height: var(--cr-line-height-normal);
+  color: var(--cr-color-text-secondary);
+}
+.crew-card-body :where(h2, h3, h4) {
+  font-size: var(--cr-font-size-375);
+  letter-spacing: 0;
+  line-height: var(--cr-line-height-snug);
+  color: var(--cr-color-text);
+}
+.crew-card-body :where(a) {
+  overflow-wrap: anywhere;
 }
 .crew-card-body > * {
   margin: 0;
 }
 .crew-card-title {
+  font-size: var(--cr-font-size-375);
+  color: var(--cr-color-text);
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-snug);
 }
@@ -249,7 +290,7 @@
 
 /* A boxed remark: a caveat, what was not found, the method. */
 .crew-note {
-  margin: 0 0 var(--cr-space-400);
+  margin-block: 0 var(--cr-space-400);
   padding: var(--cr-space-300) var(--cr-space-400);
   border-radius: var(--cr-radius-400);
   background: var(--cr-color-bg-surface-secondary);
@@ -265,7 +306,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: var(--cr-space-300);
-  margin: 0 0 var(--cr-space-600);
+  margin-block: 0 var(--cr-space-600);
 }
 .crew-stat {
   display: flex;
@@ -288,6 +329,6 @@
 
 @media (max-width: 480px) {
   :where(body) {
-    padding: var(--cr-space-400);
+    padding: var(--cr-space-600) var(--cr-space-400) var(--cr-space-1000);
   }
 }

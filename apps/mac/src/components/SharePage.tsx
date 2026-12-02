@@ -65,17 +65,21 @@ const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { da
 
 /** A shared doc: the one version the link points at. */
 function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
+  // Most docs open with their own title: then the header is one quiet line, not a second title.
+  const ownTitle = doc.format === 'markdown' ? /^\s*# /.test(doc.content) : /<h1[\s>]/i.test(doc.content);
   return (
     <div className="share-page share-page--doc cr-root">
-      <header className="share-header">
+      <header className={`share-header${ownTitle ? ' share-header--slim' : ''}`}>
         <div className="share-header__inner">
           <BlockStack gap="050">
             <Text variant="caption" tone="secondary">
               {doc.team} · {doc.agent} · shared {longDate(doc.sharedAt)} · read-only
             </Text>
-            <Text as="h1" variant="headingLg" leading="tight">
-              {doc.title}
-            </Text>
+            {ownTitle ? null : (
+              <Text as="h1" variant="headingLg" leading="tight">
+                {doc.title}
+              </Text>
+            )}
           </BlockStack>
         </div>
       </header>

@@ -1997,12 +1997,22 @@ body,
   display: flex;
   flex-direction: column;
 }
+/* Lined up with the doc's text column (document.css: --cr-width-content inside 28px of padding). */
+.share-header--slim .share-header__inner {
+  max-width: calc(var(--cr-width-content) + 2 * var(--cr-space-700));
+  padding: var(--cr-space-250) var(--cr-space-700);
+}
 .share-doc-frame {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-top: var(--cr-space-400);
+}
+/* The doc is the page, as a Markdown doc reads in the app: no box around it. */
+.share-doc-frame .doc-frame {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 @media (max-width: 640px) {
   .share-header__inner {
