@@ -1726,12 +1726,12 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           )}
           <WorkingLine session={session} data={data} writing={Boolean(draft)} />
         </div>
-      </div>
-
-      <div className="composer-dock">
-        <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
-        {/* Keyed by session: a draft never follows you to another agent. */}
-        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
+        {/* Inside the scroller and sticky at its foot: the chat scrolls on right under the box, not cut off above it. */}
+        <div className="composer-dock">
+          <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
+          {/* Keyed by session: a draft never follows you to another agent. */}
+          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
+        </div>
       </div>
     </>
   );
