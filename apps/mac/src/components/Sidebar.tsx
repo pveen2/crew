@@ -374,7 +374,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           title={settingsLabel}
           onClick={() => navigate({ name: 'settings' })}
         >
-          {me ? <PersonFace email={me} size={20} /> : <Icon name="settings" size={15} />}
+          {me ? <PersonFace email={me} size={20} decorative /> : <Icon name="settings" size={15} />}
         </button>
       </div>
 

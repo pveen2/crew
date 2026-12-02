@@ -189,7 +189,7 @@ function AccountCard() {
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">
-        <PersonFace email={me} size={32} />
+        <PersonFace email={me} size={32} decorative />
         <BlockStack className="settings-row__text">
           <Text variant="bodyLg" weight="medium">
             {name}

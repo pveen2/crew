@@ -2343,6 +2343,8 @@ body,
   border-radius: 50%;
   background: #22c55e;
   border: 1.5px solid var(--cr-color-bg-surface);
+  /* Hover passes through the dot to the face, so its name still shows. */
+  pointer-events: none;
 }
 .typing-line {
   margin: 0;
