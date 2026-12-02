@@ -429,7 +429,6 @@ export class Runtime {
     if (!item) throw new Error('No such item');
     if (item.kind !== 'pull_request' || !item.url) throw new Error('This item is not a pull request.');
     if (item.status !== 'open') return item;
-    this.joinThread(item.threadId, [by]);
     const settings = codeSettings((await loadCrew()).config.code);
     let result: Awaited<ReturnType<typeof mergePullRequest>>;
     try {
@@ -441,6 +440,7 @@ export class Runtime {
       result = { already: state };
     }
     if ('already' in result) return this.closePullRequestItem(item, result.already);
+    this.joinThread(item.threadId, [by]);
     return this.closePullRequestItem(item, 'merged', `The owner merged pull request ${this.prName(item)} (${result.method}): ${item.url}`);
   }
 

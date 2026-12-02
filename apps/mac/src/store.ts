@@ -1540,9 +1540,11 @@ export function sendTyping(): void {
 }
 
 /** Go ahead: the agent stops waiting for the people it held off for. */
-/** Follow a thread: it shows in your threads. The update arrives over the socket. */
+/** Follow a thread: it shows in your threads. */
 export async function followThread(threadId: string): Promise<void> {
-  await api('POST', `/api/threads/${threadId}/follow`);
+  const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/follow`);
+  // Also from the answer: the socket update may have come before a state refresh that undid it.
+  onMessage({ kind: 'thread', thread });
 }
 
 export async function releaseThread(threadId: string): Promise<void> {

@@ -1044,6 +1044,14 @@ function ThreadComposer({
   const allNames = useMemo(() => (leadOwns ? roles : []), [leadOwns, roles]);
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
+  // Team server: on an open thread someone else started that you are not in, Join thread
+  // takes the composer's place (the status lines above it stay). Joined here counts at once,
+  // so a late state refresh, or a conductor without /follow, cannot lock you out.
+  const [joinedHere, setJoinedHere] = useState(false);
+  const joined = useApp((s) => {
+    const t = s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread;
+    return !me || !t || t.archived || t.createdBy === me || Boolean(t.people?.includes(me));
+  });
   const mentions = useMemo<MentionOption[]>(
     () => [
       ...(leadOwns
@@ -1127,6 +1135,9 @@ function ThreadComposer({
       {session.depth === 0 ? <HeldLine threadId={threadId} data={data} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
       <AttachmentTray files={images.files} onRemove={images.remove} />
+      {!joined && !joinedHere ? (
+        <JoinThread threadId={threadId} onJoined={() => setJoinedHere(true)} />
+      ) : (
       <Composer
         ref={ref}
         // On a phone Return adds a line and the send button sends, as in the ChatGPT and Claude apps.
@@ -1159,6 +1170,7 @@ function ThreadComposer({
           </>
         }
       />
+      )}
     </BlockStack>
   );
 }
@@ -1385,8 +1397,9 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
  * In place of the composer on a thread you are not in (team server): Join thread puts it
  * in your threads and brings the composer back. In it: you started it, wrote, or joined.
  */
-function JoinThread({ threadId, createdBy }: { threadId: string; createdBy?: string | null }) {
+function JoinThread({ threadId, onJoined }: { threadId: string; onJoined: () => void }) {
   const online = useApp((s) => s.connection === 'online');
+  const createdBy = useApp((s) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.createdBy);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const starter = usePersonName(createdBy ?? null);
@@ -1405,7 +1418,11 @@ function JoinThread({ threadId, createdBy }: { threadId: string; createdBy?: str
             setBusy(true);
             setError('');
             void followThread(threadId)
-              .catch((e: Error) => setError(e.message))
+              .then(onJoined, (e: Error) => {
+                // A conductor from before Join thread: writing joins the thread there, so just let them write.
+                if (/not found/i.test(e.message)) onJoined();
+                else setError(e.message);
+              })
               .finally(() => setBusy(false));
           }}
         >
@@ -1488,8 +1505,6 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
   const starter = usePersonName(me && thread?.createdBy && thread.createdBy !== me ? thread.createdBy : null);
-  // Team server: a thread someone else started that you have not written in or joined.
-  const joined = !me || !thread || thread.createdBy === me || Boolean(thread.people?.includes(me));
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
@@ -1686,12 +1701,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       <div className="composer-dock">
         <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
         {/* Keyed by session: a draft never follows you to another agent. */}
-        {/* Team server: a thread you are not in offers Join thread in place of the composer. */}
-        {joined ? (
-          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
-        ) : (
-          <JoinThread threadId={threadId} createdBy={thread.createdBy} />
-        )}
+        <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={toBottom} />
       </div>
     </>
   );
