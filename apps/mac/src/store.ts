@@ -111,6 +111,7 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      onNewTab?: (cb: () => void) => () => void;
       /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
       pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
       onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
@@ -183,6 +184,8 @@ export interface PreviewDoc {
   artifactId?: string;
   from: string;
   ts: number;
+  /** A browser tab's favicon, once the page has one. */
+  icon?: string;
 }
 
 export interface AppState {
@@ -1707,13 +1710,42 @@ export function openUrl(url: string): void {
 }
 
 /** A browser tab moved to another page or got its title; keeps its place in the tab order. */
-export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string }): void {
+export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string; icon?: string }): void {
   set((s) => ({
     extraPreviews: {
       ...s.extraPreviews,
       [threadId]: (s.extraPreviews[threadId] ?? []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     },
   }));
+}
+
+/** An empty browser tab, its address field waiting for a URL or a search. */
+export function openBlankTab(threadId: string): void {
+  openAsPreview(threadId, { id: `web-${Date.now()}`, title: 'New tab', format: 'web', content: '', from: '', ts: Date.now() });
+}
+
+/** ⌘T: a new browser tab in the thread on screen (the Mac app only: the web app has no browser tab). */
+export function newTabHere(): void {
+  if (!window.crewHost) return;
+  if (state.view.name === 'thread') openBlankTab(state.view.threadId);
+}
+
+/**
+ * Closes a tab of the doc page. A browser tab is gone for good; a doc from the thread comes back
+ * when it is opened again from the chat. `shown`: it was on screen, and `next` is shown instead;
+ * with no tab left the chat comes back.
+ */
+export function closePreview(threadId: string, id: string, shown: boolean, next?: string): void {
+  set((s) => {
+    const web = (s.extraPreviews[threadId] ?? []).some((d) => d.id === id && d.format === 'web');
+    return {
+      ...(web
+        ? { extraPreviews: { ...s.extraPreviews, [threadId]: (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== id) } }
+        : { closedPreviews: { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true as const } } }),
+      ...(shown ? { preview: { ...s.preview, [threadId]: next } } : {}),
+      ...(shown && !next ? { previewOpen: false, chatBeside: false } : {}),
+    };
+  });
 }
 
 /** Opens the share dialog of a thread, or closes it (null). */

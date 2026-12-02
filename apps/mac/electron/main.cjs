@@ -503,6 +503,12 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
+    // ⌘T in a page is Crew's: a new browser tab, as when the app itself has focus.
+    guest.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control || input.key.toLowerCase() !== 't') return;
+      e.preventDefault();
+      if (!win.isDestroyed()) win.webContents.send('crew:new-tab');
+    });
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.
     guest.setWindowOpenHandler(({ url, disposition }) => {

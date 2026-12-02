@@ -2539,22 +2539,16 @@ body,
   flex: 0 0 auto;
 }
 
-/* A doc as a page: "Thread / Doc" in the header, the thread part goes back. */
+/* A doc as a page: the thread's name (back to it), then a tab per open doc or browser page. */
 .pane-doc {
   min-width: 0;
-}
-.doc-crumbs {
-  flex: 0 1 auto;
-  display: flex;
-  align-items: baseline;
-  gap: var(--cr-space-150);
-  min-width: 0;
-  font-size: var(--cr-font-size-350);
+  container-type: inline-size;
 }
 .doc-crumbs__thread {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 40%;
+  /* Gives way before the tabs do. */
+  flex: 0 1000 auto;
+  min-width: 48px;
+  max-width: 20%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2563,32 +2557,129 @@ body,
   background: transparent;
   color: var(--cr-color-text-secondary);
   font: inherit;
+  font-size: var(--cr-font-size-350);
   cursor: pointer;
 }
 .doc-crumbs__thread:hover {
   color: var(--cr-color-text);
 }
-.doc-crumbs__sep {
+
+.doc-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  padding-left: var(--cr-space-200);
+  margin-left: var(--cr-space-100);
+  border-left: 1px solid var(--cr-color-border-subtle);
+}
+.doc-tabs__strip {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+.doc-tabs__strip::-webkit-scrollbar {
+  display: none;
+}
+.doc-tabs__new {
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.doc-tab {
+  flex: 0 1 200px;
+  min-width: 96px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  border-radius: var(--cr-radius-300);
+  color: var(--cr-color-text-secondary);
+}
+.doc-tab:hover {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.doc-tab.is-active {
+  background: var(--cr-color-bg-fill-selected);
+  color: var(--cr-color-text);
+}
+.doc-tab__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  padding: 0 var(--cr-space-100) 0 var(--cr-space-250);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--cr-font-size-338);
+  text-align: left;
+  cursor: default;
+}
+.doc-tab.is-active .doc-tab__main {
+  font-weight: var(--cr-font-weight-medium);
+}
+.doc-tab__main > svg {
+  flex: none;
   color: var(--cr-color-text-tertiary);
 }
-.doc-crumbs__doc {
-  flex: 0 1 auto;
+.doc-tab__favicon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: contain;
+}
+.doc-tab__title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: var(--cr-font-weight-semibold);
+}
+/* × on the tab on screen, and on the one under the pointer (as in a browser). */
+.doc-tab__close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: var(--cr-space-100);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-200);
+  background: transparent;
+  color: var(--cr-color-text-tertiary);
+  opacity: 0;
+}
+.doc-tab.is-active .doc-tab__close,
+.doc-tab:hover .doc-tab__close,
+.doc-tab__close:focus-visible {
+  opacity: 1;
+}
+.doc-tab__close:hover {
+  background: var(--cr-color-bg-fill-active);
+  color: var(--cr-color-text);
 }
 
-/* A doc page with the chat beside it is narrow: the doc's name gets the room, the thread's
-   name goes (the back arrow still leads there). */
-.pane-doc {
-  container-type: inline-size;
-}
+/* A doc page with the chat beside it is narrow: the tabs get the room, the thread's name goes
+   (the back arrow still leads there). */
 @container (max-width: 760px) {
-  .doc-crumbs__thread,
-  .doc-crumbs__sep {
+  .doc-crumbs__thread {
     display: none;
+  }
+  .doc-tabs {
+    padding-left: 0;
+    margin-left: 0;
+    border-left: 0;
   }
 }
 
