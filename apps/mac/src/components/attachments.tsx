@@ -81,17 +81,19 @@ const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.
 const dropTargets: ((files: FileList) => void)[] = [];
 let listening = false;
 const hasFiles = (e: globalThis.DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+/** A dialog over the page: the composer behind it is out of reach, so a drop is not for it. */
+const dialogOpen = () => !!document.querySelector('[role="dialog"], [role="alertdialog"]');
 function listenForDrops() {
   if (listening) return;
   listening = true;
   document.addEventListener('dragover', (e) => {
-    if (!dropTargets.length || e.defaultPrevented || !hasFiles(e)) return;
+    if (!dropTargets.length || e.defaultPrevented || !hasFiles(e) || dialogOpen()) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
   });
   document.addEventListener('drop', (e) => {
     // Handled already: a composer's own drop area, or a field that takes files itself.
-    if (!dropTargets.length || e.defaultPrevented || !e.dataTransfer?.files.length) return;
+    if (!dropTargets.length || e.defaultPrevented || !e.dataTransfer?.files.length || dialogOpen()) return;
     e.preventDefault();
     dropTargets[dropTargets.length - 1]!(e.dataTransfer.files);
   });

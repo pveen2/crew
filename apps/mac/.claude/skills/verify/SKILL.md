@@ -12,7 +12,8 @@ S=<scratch dir>; mkdir -p $S/crewhome
 # Isolated conductor: own data dir, token must be >= 32 chars.
 CREW_HOME=$S/crewhome CREW_PORT=4317 CREW_TOKEN=verifytoken0123456789abcdef0123456789 \
   CREW_LAZY=1 CREW_TEAM_DIR=$PWD/crew node apps/conductor/src/main.ts > $S/conductor.log 2>&1 &
-(cd apps/mac && npx vite > $S/vite.log 2>&1 &)   # renderer on 127.0.0.1:5317
+echo $! > $S/conductor.pid
+(cd apps/mac && npx vite > $S/vite.log 2>&1 & echo $! > $S/vite.pid)   # renderer on 127.0.0.1:5317
 ```
 
 Open `http://localhost:5317/?conductor=http://127.0.0.1:4317&token=verifytoken0123456789abcdef0123456789`.
@@ -22,4 +23,5 @@ Open `http://localhost:5317/?conductor=http://127.0.0.1:4317&token=verifytoken01
   and its composer render, which is enough for composer/thread UI checks.
 - Drag and drop: dispatch synthetic `dragover`/`drop` `DragEvent`s with a `DataTransfer`
   holding a canvas-made PNG `File`. `dropEffect` reads `none` on synthetic events; ignore it.
-- Afterwards: `pkill -f apps/conductor/src/main.ts`, kill the vite process.
+- Afterwards: `kill $(cat $S/conductor.pid) $(cat $S/vite.pid)`. Not `pkill -f`: it would also
+  stop a conductor another checkout is running.
