@@ -27,6 +27,9 @@ export function App() {
   const [searching, setSearching] = useState(false);
   // A tool the team uses that is not signed in: its agents cannot work until it is.
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
+  // "Not now" on that warning: hidden until Crew opens again, or until another connection breaks.
+  const [snoozed, setSnoozed] = useState<string | null>(null);
+  const brokenKey = broken ? `${broken.label}:${broken.status}` : null;
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
   useEffect(() => window.crewHost?.onAskUrl?.(askOpenUrl), []);
@@ -147,11 +150,14 @@ export function App() {
               : 'Can’t reach the conductor. Crew will reconnect when it’s available.')}
           </Banner>
         )}
-        {connection === 'online' && broken && view.name !== 'settings' && (
+        {connection === 'online' && broken && view.name !== 'settings' && snoozed !== brokenKey && (
           <Banner tone="caution" icon="alert">
             {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {broken.usedBy.join(', ')} can’t work.{' '}
             <Button size="slim" onClick={() => navigate({ name: 'settings' })}>
               Open Settings
+            </Button>{' '}
+            <Button size="slim" variant="plain" className="banner-dismiss" onClick={() => setSnoozed(brokenKey)}>
+              Not now
             </Button>
           </Banner>
         )}

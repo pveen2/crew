@@ -3685,3 +3685,13 @@ body,
 .docs-heading:focus {
   outline: none;
 }
+
+/* "Not now" on a warning banner: quiet, in the banner's own colour rather than link blue. */
+.cr-banner .banner-dismiss {
+  margin-left: var(--cr-space-200);
+  color: inherit;
+  opacity: 0.8;
+}
+.cr-banner .banner-dismiss:hover {
+  opacity: 1;
+}
