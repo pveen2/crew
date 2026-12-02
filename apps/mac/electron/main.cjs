@@ -415,11 +415,18 @@ ipcMain.handle('crew:open-external', (event, url) => {
 });
 
 /**
- * The menu bar: Electron's own, except ⌘W. That is File → Close Tab, which closes the doc or
+ * The menu bar: Electron's own, plus ⌘T (File → New Tab: a browser tab in the open thread) and ⌘W. That is File → Close Tab, which closes the doc or
  * browser tab open in the window (the app decides); with none open, the window closes.
  */
 function setMenu() {
   const isMac = process.platform === 'darwin';
+  const newTab = {
+    label: 'New Tab',
+    accelerator: 'CmdOrCtrl+T',
+    click: (_item, win) => {
+      if (win && !win.isDestroyed() && isAppUrl(win.webContents.getURL())) win.webContents.send('crew:new-tab');
+    },
+  };
   const closeTab = {
     label: 'Close Tab',
     accelerator: 'CmdOrCtrl+W',
@@ -433,7 +440,7 @@ function setMenu() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(isMac ? [{ role: 'appMenu' }] : []),
-      { label: 'File', submenu: [closeTab, { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', role: 'close' }] },
+      { label: 'File', submenu: [newTab, closeTab, { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', role: 'close' }] },
       { role: 'editMenu' },
       { role: 'viewMenu' },
       { role: 'windowMenu' },
@@ -537,11 +544,13 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
-    // ⌘W in a browser tab: a page could take the key before the menu sees it, so it is caught here.
+    // ⌘T and ⌘W in a browser tab: a page could take the keys before the menu sees them, so they are caught here.
     guest.on('before-input-event', (e, input) => {
-      if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control || input.key.toLowerCase() !== 'w') return;
+      if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control) return;
+      const channel = { t: 'crew:new-tab', w: 'crew:close-tab' }[input.key.toLowerCase()];
+      if (!channel) return;
       e.preventDefault();
-      if (!win.isDestroyed()) win.webContents.send('crew:close-tab');
+      if (!input.isAutoRepeat && !win.isDestroyed()) win.webContents.send(channel);
     });
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.

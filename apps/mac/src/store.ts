@@ -111,6 +111,7 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      onNewTab?: (cb: () => void) => () => void;
       /** ⌘W (File → Close Tab); returns an unsubscribe. */
       onCloseTab?: (cb: () => void) => () => void;
       closeWindow?: () => Promise<void>;
@@ -186,6 +187,8 @@ export interface PreviewDoc {
   artifactId?: string;
   from: string;
   ts: number;
+  /** A browser tab's favicon, once the page has one. */
+  icon?: string;
 }
 
 export interface AppState {
@@ -1686,16 +1689,22 @@ export async function openLinkedDoc(hash = location.hash, since = place()): Prom
 export function openAsPreview(threadId: string, doc: PreviewDoc): void {
   set((s) => {
     const list = (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== doc.id);
-    // Opened again after ⌘W closed it: it is open again.
+    // Opened again after its tab was closed: it is back.
     const closed = { ...(s.closedPreviews[threadId] ?? {}) };
     delete closed[doc.id];
     return {
       extraPreviews: { ...s.extraPreviews, [threadId]: [...list, doc] },
+      closedPreviews: { ...s.closedPreviews, [threadId]: closed },
       preview: { ...s.preview, [threadId]: doc.id },
       previewOpen: true,
-      closedPreviews: { ...s.closedPreviews, [threadId]: closed },
     };
   });
+}
+
+let tabCount = 0;
+/** A browser tab's id: unique also for two tabs opened in the same millisecond. */
+function newTabId(): string {
+  return `web-${Date.now()}-${++tabCount}`;
 }
 
 /** Opens a web link in a browser tab of the open thread's preview panel, or in the system browser. */
@@ -1710,17 +1719,49 @@ export function openUrl(url: string): void {
   try {
     title = new URL(url).hostname.replace(/^www\./, '');
   } catch {}
-  openAsPreview(view.threadId, { id: `web-${Date.now()}`, title, format: 'web', content: url, from: '', ts: Date.now() });
+  openAsPreview(view.threadId, { id: newTabId(), title, format: 'web', content: url, from: '', ts: Date.now() });
 }
 
 /** A browser tab moved to another page or got its title; keeps its place in the tab order. */
-export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string }): void {
+export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string; icon?: string }): void {
   set((s) => ({
     extraPreviews: {
       ...s.extraPreviews,
       [threadId]: (s.extraPreviews[threadId] ?? []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     },
   }));
+}
+
+/** An empty browser tab, its address field waiting for a URL or a search. */
+export function openBlankTab(threadId: string): void {
+  openAsPreview(threadId, { id: newTabId(), title: 'New tab', format: 'web', content: '', from: '', ts: Date.now() });
+}
+
+/** ⌘T: a new browser tab in the thread on screen (the Mac app only: the web app has no browser tab). */
+export function newTabHere(): void {
+  if (!window.crewHost) return;
+  if (state.view.name === 'thread') openBlankTab(state.view.threadId);
+}
+
+/**
+ * Closes a tab of the doc page. A browser tab is gone for good; a doc from the thread comes back
+ * when it is opened again from the chat. `shown`: it was on screen, and `next` is shown instead;
+ * with no tab left the chat comes back.
+ */
+export function closePreview(threadId: string, id: string, shown: boolean, next?: string): void {
+  // The lead's chat may have been left on this tab (closed now from a specialist's): it reopens on the neighbour.
+  const kept = docPlaces[threadId];
+  if (kept?.doc === id) saveDocPlace(threadId, next ? { ...kept, doc: next } : undefined);
+  set((s) => {
+    const web = (s.extraPreviews[threadId] ?? []).some((d) => d.id === id && d.format === 'web');
+    return {
+      ...(web
+        ? { extraPreviews: { ...s.extraPreviews, [threadId]: (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== id) } }
+        : { closedPreviews: { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true as const } } }),
+      ...(shown ? { preview: { ...s.preview, [threadId]: next } } : {}),
+      ...(shown && !next ? { previewOpen: false, chatBeside: false } : {}),
+    };
+  });
 }
 
 /**
@@ -1741,17 +1782,7 @@ export function closeOpenTab(): boolean {
   const at = open.indexOf(id);
   const rest = open.filter((x) => x !== id);
   const next = rest[Math.min(at, rest.length - 1)];
-  set((s) => {
-    const extra = s.extraPreviews[threadId] ?? [];
-    // A browser tab goes for good (its page with it); a doc from the thread can open again from its card.
-    const web = extra.some((d) => d.id === id && d.format === 'web');
-    return {
-      extraPreviews: web ? { ...s.extraPreviews, [threadId]: extra.filter((d) => d.id !== id) } : s.extraPreviews,
-      closedPreviews: web ? s.closedPreviews : { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true } },
-      preview: { ...s.preview, [threadId]: next },
-      ...(next ? {} : { previewOpen: false, chatBeside: false }),
-    };
-  });
+  closePreview(threadId, id, true, next);
   return true;
 }
 

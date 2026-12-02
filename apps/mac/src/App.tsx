@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
-import { closeOpenTab, getState, isPhone, navigate, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
+import { closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo, reopen } from './components/common';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
@@ -27,8 +27,19 @@ export function App() {
   const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
+  // ⌘T (File → New Tab) opens a browser tab in the open thread.
+  useEffect(() => window.crewHost?.onNewTab?.(newTabHere), []);
   // ⌘W closes the open doc or browser tab; with none open, the window.
-  useEffect(() => window.crewHost?.onCloseTab?.(() => closeOpenTab() || void window.crewHost?.closeWindow?.()), []);
+  useEffect(
+    () =>
+      window.crewHost?.onCloseTab?.(() => {
+        // Focus on a tab: it moves to the tab that takes its place.
+        const inTabs = !!document.activeElement?.closest('.doc-tabs__strip');
+        if (!closeOpenTab()) return void window.crewHost?.closeWindow?.();
+        if (inTabs) requestAnimationFrame(() => document.querySelector<HTMLElement>('.doc-tab.is-active .doc-tab__main')?.focus());
+      }),
+    [],
+  );
   // Search closes when the page changes under it (back/forward, a link, a notification).
   const viewKey = JSON.stringify(view);
   useEffect(() => setSearching(false), [viewKey]);

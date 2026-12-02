@@ -36,6 +36,12 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:page-notes-event', listener);
     return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
   },
+  /** ⌘T (File → New Tab); returns an unsubscribe. */
+  onNewTab: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:new-tab', listener);
+    return () => ipcRenderer.removeListener('crew:new-tab', listener);
+  },
   /** Web links clicked anywhere in the app; returns an unsubscribe. */
   onOpenUrl: (cb) => {
     const listener = (_e, url) => cb(url);
