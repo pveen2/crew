@@ -525,7 +525,7 @@ export class Runtime {
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
         : 'Done';
     }
-    return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id) };
+    return { ...t, roles, statusText, usage: this.store.usageOfThread(t.id), people: this.store.peopleOfThread(t.id), left: this.store.leftOfThread(t.id) };
   }
 
   // -------------------------------------------------------------------------
@@ -1058,6 +1058,15 @@ export class Runtime {
     return this.withMeta(this.store.thread(threadId)!);
   }
 
+  /** Leave a thread: it is no longer in your threads, even one you started. Writing or Join brings it back. */
+  leaveThread(threadId: string, by: string): Thread {
+    if (!this.store.thread(threadId)) throw new Error(`No thread ${threadId}`);
+    this.store.removeThreadPerson(threadId, by);
+    const thread = this.withMeta(this.store.thread(threadId)!);
+    this.broadcast({ kind: 'thread', thread });
+    return thread;
+  }
+
   sendMessage(
     threadId: string,
     text: string,
@@ -1078,16 +1087,19 @@ export class Runtime {
     const mentions = [...new Set((opts.mentions ?? []).map((m) => String(m).toLowerCase().trim()))].filter(
       (m) => /^[^@\s]+@[^@\s]+$/.test(m) && m !== by,
     );
-    if (by) {
+    // Writing joins the thread (you and whoever you tagged), and answers whoever tagged you here.
+    // Only once the message is accepted: a refused one changes nobody's threads.
+    const takePart = () => {
+      if (!by) return;
       this.joinThread(threadId, [by, ...mentions]);
-      // Writing in the thread answers whoever tagged you here.
       for (const item of this.store.openMentions(threadId, by)) this.resolveInbox(item.id);
-    }
+    };
 
     // A message to people only (@Juliette, is this OK?): the agent holds off until
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
       const attachmentsHeld = saveAttachments(threadId, uploads);
+      takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
@@ -1116,6 +1128,7 @@ export class Runtime {
     }
     // Saved first: a refused upload must leave the question open for a retry.
     const attachments = saveAttachments(threadId, uploads);
+    takePart();
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
     const answered = Boolean(question);
@@ -2159,6 +2172,7 @@ export class Runtime {
       threadTitle: thread?.title ?? '',
       threadCreatedBy: thread?.createdBy ?? null,
       threadPeople: thread ? this.store.peopleOfThread(a.threadId) : [],
+      threadLeft: thread ? this.store.leftOfThread(a.threadId) : [],
       agent: a.agent,
       title: a.title,
       format: a.format,

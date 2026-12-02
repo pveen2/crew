@@ -34,6 +34,8 @@ export interface Thread {
   createdBy?: string | null;
   /** Team server: everyone in the thread (started it, wrote in it, or was tagged), by email. */
   people?: string[];
+  /** Team server: who left the thread. Not in their threads, even if they started it. */
+  left?: string[];
 }
 
 /**
@@ -550,6 +552,7 @@ export interface DocSummary {
   /** Who started the doc's thread, and who else is in it (team server), for Docs' Mine / Team. Missing from older conductors. */
   threadCreatedBy?: string | null;
   threadPeople?: string[];
+  threadLeft?: string[];
 }
 
 export interface DocResponse extends DocSummary {

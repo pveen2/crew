@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo, reopen } from './components/common';
+import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { LinkPrompt } from './components/LinkPrompt';
@@ -26,7 +27,23 @@ export function App() {
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const [searching, setSearching] = useState(false);
   // A tool the team uses that is not signed in: its agents cannot work until it is.
-  const broken = useApp((s) => s.connections.find((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0));
+  const connections = useApp((s) => s.connections);
+  const brokenAll = useMemo(() => connections.filter((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0), [connections]);
+  // "Not now" on that warning: that connection stays quiet until Crew opens again or it works again
+  // (a later break warns anew). Another connection that breaks still shows.
+  const [snoozed, setSnoozed] = useState<ReadonlySet<string>>(new Set());
+  const keyOf = (c: { id: string; status: string }) => `${c.id}:${c.status}`;
+  useEffect(() => {
+    // Forgotten once that connection is seen working (or broken another way); a check that could not tell ('unknown') keeps it.
+    const status = new Map(connections.map((c) => [c.id, c.status]));
+    const keep = [...snoozed].filter((k) => {
+      const [id, was] = k.split(':');
+      const now = status.get(id as ConnectionStatus['id']);
+      return now === undefined || now === 'unknown' || now === was;
+    });
+    if (keep.length !== snoozed.size) setSnoozed(new Set(keep));
+  }, [connections]); // eslint-disable-line react-hooks/exhaustive-deps
+  const broken = brokenAll.find((c) => !snoozed.has(keyOf(c)));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
   useEffect(() => window.crewHost?.onAskUrl?.(askOpenUrl), []);
@@ -152,6 +169,9 @@ export function App() {
             {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {broken.usedBy.join(', ')} can’t work.{' '}
             <Button size="slim" onClick={() => navigate({ name: 'settings' })}>
               Open Settings
+            </Button>{' '}
+            <Button size="slim" variant="plain" className="banner-dismiss" onClick={() => setSnoozed(new Set([...snoozed, keyOf(broken)]))}>
+              Not now
             </Button>
           </Banner>
         )}

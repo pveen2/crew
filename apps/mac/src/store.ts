@@ -404,6 +404,7 @@ export function setDocsScope(docsScope: DocsScope): void {
  */
 export function isMyDoc(doc: DocSummary, me: string | null): boolean {
   if (!me || doc.threadCreatedBy === undefined) return true;
+  if (doc.threadLeft?.includes(me)) return false;
   return doc.threadCreatedBy === me || Boolean(doc.threadPeople?.includes(me));
 }
 
@@ -425,7 +426,7 @@ function loadDmSeen(): Record<string, number> {
   }
 }
 
-/** Mine: I started it, wrote in it or was tagged. Without people (a Mac) everything is mine. */
+/** Mine: I started it, wrote in it or was tagged, and did not leave it. Without people (a Mac) everything is mine. */
 /** The row selected (focused) in All threads or Done, for ⌘K to act on, like the open thread. Null when none. */
 let selectedListRow: string | null = null;
 export function setSelectedListRow(threadId: string | null): void {
@@ -437,6 +438,8 @@ export function getSelectedListRow(): string | null {
 
 export function isMine(thread: Thread | undefined, me: string | null): boolean {
   if (!me || !thread) return true;
+  // Left: not yours any more, even if you started it.
+  if (thread.left?.includes(me)) return false;
   return thread.createdBy === me || Boolean(thread.people?.includes(me));
 }
 
@@ -772,7 +775,19 @@ function onMessage(msg: ServerMessage): void {
           threads[msg.thread.id] = msg.thread;
           delete done[msg.thread.id];
         }
-        return { threads, done };
+        // An older done thread lives only in its details: keep who is in it current there too.
+        const d = s.details[msg.thread.id];
+        const details = d ? { ...s.details, [msg.thread.id]: { ...d, thread: msg.thread } } : s.details;
+        // Docs' Mine reads who is in a doc's thread from the doc: someone joined or left.
+        let docs = s.docs;
+        if (docs && Object.values(docs).some((doc) => doc.threadId === msg.thread.id)) {
+          docs = { ...docs };
+          for (const doc of Object.values(docs)) {
+            if (doc.threadId !== msg.thread.id || doc.threadCreatedBy === undefined) continue;
+            docs[doc.id] = { ...doc, threadCreatedBy: msg.thread.createdBy ?? null, threadPeople: msg.thread.people ?? [], threadLeft: msg.thread.left ?? [] };
+          }
+        }
+        return { threads, done, details, docs };
       });
       scheduleStateRefresh();
       break;
@@ -1533,7 +1548,6 @@ export function sendTyping(): void {
   sendPresence(true);
 }
 
-/** Go ahead: the agent stops waiting for the people it held off for. */
 /** Follow a thread: it shows in your threads. */
 export async function followThread(threadId: string): Promise<void> {
   const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/follow`);
@@ -1541,6 +1555,13 @@ export async function followThread(threadId: string): Promise<void> {
   onMessage({ kind: 'thread', thread });
 }
 
+/** Leave a thread: it goes out of your threads (even one you started) until you write in it or join again. */
+export async function leaveThread(threadId: string): Promise<void> {
+  const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/leave`);
+  onMessage({ kind: 'thread', thread });
+}
+
+/** Go ahead: the agent stops waiting for the people it held off for. */
 export async function releaseThread(threadId: string): Promise<void> {
   await api('POST', `/api/threads/${threadId}/release`);
 }
@@ -1725,6 +1746,9 @@ export function closeThread(
     window.clearTimeout(earlier.timer);
     earlier.onSent?.();
   }
+  // Where Mark done from inside it lands: the thread under it in the sidebar as you see it (Needs you
+  // first, held order and all), else the one above; your top thread when it was not in your list.
+  const next = nextThreadAfter(threadId);
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -1734,9 +1758,15 @@ export function closeThread(
     }
     return { threads, done, closing: { ...s.closing, [threadId]: true } };
   });
-  // Marked done from inside it: off to New thread. Undo brings you back, if you are still there.
+  // Marked done from inside it: on to the next thread in your list, as in a mail inbox; New thread when
+  // it was the last one. Undo brings you back, if you are still there.
   const leftView = state.view.name === 'thread' && state.view.threadId === threadId ? state.view : null;
-  if (leftView) navigate({ name: 'new' });
+  if (leftView) {
+    // One that waits on you opens on its chat, where the question is (as its Needs you row does).
+    const waits = next && Object.values(state.inbox).some((i) => i.threadId === next && forMe(i, state.me));
+    navigate(next ? { name: 'thread', threadId: next } : { name: 'new' });
+    if (waits) togglePreview(false);
+  }
   const landed = leftView ? state.view : null;
 
   const mine: PendingClose = { timer: 0, onSent: opts.onSent };
@@ -1767,11 +1797,31 @@ export function closeThread(
     if (!take()) return;
     const now = state.done[threadId] ?? thread;
     if (now) set((s) => ({ threads: { ...s.threads, [threadId]: { ...now, archived: false } }, done: omit(s.done, threadId) }));
-    if (leftView && state.view === landed) navigate(leftView);
+    // Still where it landed (clicking that same row again counts): back to the closed thread.
+    if (leftView && sameView(state.view, landed)) navigate(leftView);
   };
   mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
   pendingCloses.set(threadId, mine);
   return { undo, commit };
+}
+
+function sameView(a: View | null, b: View | null): boolean {
+  return !!a && !!b && hashOf(a) === hashOf(b);
+}
+
+/** The open thread after `threadId` in the sidebar's list as shown, else the one before; the top one when it is not listed. */
+function nextThreadAfter(threadId: string): string | undefined {
+  const usable = (id: string) => id !== threadId && Boolean(state.threads[id]) && !state.closing[id];
+  // The rows as shown, then your open threads not shown (a folded group, the sidebar not rendered), newest first.
+  const shown = [...document.querySelectorAll<HTMLElement>('.sidebar-panel [data-thread-id]')].map((el) => el.dataset.threadId!);
+  const rest = Object.values(state.threads)
+    .filter((t) => isMine(t, state.me))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((t) => t.id);
+  const order = [...new Set([...shown, ...rest])];
+  const at = order.indexOf(threadId);
+  if (at < 0) return order.find(usable);
+  return order.slice(at + 1).find(usable) ?? order.slice(0, at).reverse().find(usable);
 }
 
 /** Closes sent and not answered yet: a Reopen waits for its thread's, so the close cannot land after it. */

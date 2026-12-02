@@ -4,8 +4,8 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/reac
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
-import { dmName, getSelectedListRow, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
-import { RoleFace, age, closeWithUndo, reopen, roleLabel, useRoleLabels } from './common';
+import { dmName, getSelectedListRow, isMine, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
+import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, docs: 4, done: 0 };
@@ -279,6 +279,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                   run: () => closeWithUndo(here.id),
                 },
               ]),
+          // Team server, a thread you are in: leave it (out of your threads, even one you started).
+          ...(me && !closing[here.id] && isMine(here, me)
+            ? [{ value: `here:leave:${here.id}`, label: 'Leave thread', snippet: inList, keywords: ['leave', 'unfollow', 'mute', 'remove me', 'exit'], icon: icon('leave'), run: () => leave(here.id) }]
+            : []),
           ...(canShare
             ? [{ value: `here:share:${here.id}`, label: shares[here.id] ? 'Sharing…' : 'Share…', keywords: ['share', 'link', 'public', 'copy link', 'stop sharing'], icon: icon('link'), run: () => openShareDialog(here.id) }]
             : []),

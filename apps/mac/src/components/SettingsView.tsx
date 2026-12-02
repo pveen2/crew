@@ -26,8 +26,10 @@ function NotificationsCard() {
   };
   const where = window.crewHost ? 'the Dock icon' : 'the tab';
   let help = `When Crew is not in front: an approval, a question, a tag, a message, or a thread of yours that finished. The number on ${where} counts what waits on you.`;
-  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings; the count on the tab still works.';
-  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications. The count on the tab still works.';
+  // On, but the browser has not said yes yet: say why the button is there next to a switch that is on.
+  if (notify && permission === 'default') help = 'They are on here, but your browser still has to allow them for this site.';
+  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings.';
+  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications.';
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">
@@ -41,7 +43,7 @@ function NotificationsCard() {
         </BlockStack>
         {notify && permission === 'default' ? (
           <Button size="slim" onClick={() => void ask()}>
-            Allow
+            Allow in browser
           </Button>
         ) : null}
         <Switch checked={notify} onChange={toggle} labelledBy="setting-notify" describedBy="setting-notify-help" />
@@ -189,7 +191,7 @@ function AccountCard() {
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">
-        <PersonFace email={me} size={32} />
+        <PersonFace email={me} size={32} decorative />
         <BlockStack className="settings-row__text">
           <Text variant="bodyLg" weight="medium">
             {name}

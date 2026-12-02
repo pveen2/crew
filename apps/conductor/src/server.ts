@@ -349,6 +349,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (!email) return send(res, 400, { error: 'Following needs a team server.' });
           return send(res, 200, { thread: runtime.followThread(id, email) });
         }
+        // Leave a thread: out of your threads until you write in it or join again.
+        if (req.method === 'POST' && id && action === 'leave') {
+          if (!email) return send(res, 400, { error: 'Leaving needs a team server.' });
+          return send(res, 200, { thread: runtime.leaveThread(id, email) });
+        }
         if (req.method === 'POST' && id && action === 'resume') {
           runtime.resumeThread(id);
           return send(res, 200, { ok: true });

@@ -32,6 +32,7 @@ import {
   openExternal,
   personName,
   followThread,
+  isMine,
   releaseThread,
   sendTyping,
   removeQueuedMessage,
@@ -56,6 +57,7 @@ import { AttachmentTray, MessageImages, afterSend, useAttachments } from './atta
 import { PaneResizer } from './PaneResizer';
 import {
   closeWithUndo,
+  leave,
   reopen,
   Elapsed,
   Markdown,
@@ -737,7 +739,7 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
     <div className={colleague ? 'person-message' : 'owner-message'}>
       {colleague ? (
         <span className="person-message__who">
-          <PersonFace email={colleague} size={16} />
+          <PersonFace email={colleague} size={16} decorative />
           <Text as="span" variant="caption" weight="medium" tone="secondary">
             {name} · {clock(event.ts)}
           </Text>
@@ -1056,8 +1058,19 @@ function ThreadComposer({
   const [joinedHere, setJoinedHere] = useState(false);
   const joined = useApp((s) => {
     const t = s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread;
-    return !me || !t || t.archived || t.createdBy === me || Boolean(t.people?.includes(me));
+    if (!me || !t) return true;
+    // Left: Join thread again, also on a done thread (so writing there does not quietly rejoin).
+    if (t.left?.includes(me)) return false;
+    return t.archived || t.createdBy === me || Boolean(t.people?.includes(me));
   });
+  // Leaving (here, or in another window) undoes a Join from earlier in this view.
+  const leftNow = useApp((s) => {
+    const t = s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread;
+    return Boolean(me && t?.left?.includes(me));
+  });
+  useEffect(() => {
+    if (leftNow) setJoinedHere(false);
+  }, [leftNow]);
   const mentions = useMemo<MentionOption[]>(
     () => [
       ...(leadOwns
@@ -1067,7 +1080,7 @@ function ThreadComposer({
       ...(me
         ? people
             .filter((p) => p.email !== me)
-            .map((p) => ({ value: p.name, label: p.name, description: p.email, prefix: <PersonFace email={p.email} size={20} /> }))
+            .map((p) => ({ value: p.name, label: p.name, description: p.email, prefix: <PersonFace email={p.email} size={20} decorative /> }))
         : []),
     ],
     [leadOwns, team, options, me, people],
@@ -1839,6 +1852,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           <IconButton icon="check" tone="outline" size="md" label="Mark done" shortcut="mod+shift+d" onClick={() => closeWithUndo(threadId)} />
         )}
         <ShareButton threadId={threadId} canShare={session.depth === 0} />
+        {/* Team server, a thread you are in: Leave takes it out of your threads. Join brings it back. */}
+        {me && !closing && isMine(thread, me) ? (
+          <IconButton icon="leave" tone="outline" size="md" label="Leave thread" onClick={() => leave(threadId)} />
+        ) : null}
         {/* The thread's doc, one click (or ⌘J) away: the one last open, else the newest. Outlined, like Share. */}
         {docs.length ? <IconButton icon="document" tone="outline" size="md" label="Open the document" shortcut="mod+j" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>
