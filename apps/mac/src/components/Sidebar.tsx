@@ -562,6 +562,7 @@ function ThreadRow({
     <ListItem
       surface={surface}
       className={strong ? 'sidebar-waiting' : undefined}
+      data-thread-id={thread?.id}
       title={title}
       tooltip={title}
       unread={unread}

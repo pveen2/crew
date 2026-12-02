@@ -1746,12 +1746,9 @@ export function closeThread(
     window.clearTimeout(earlier.timer);
     earlier.onSent?.();
   }
-  // The thread under it in your list (newest first), else the one above: where Mark done from inside it lands.
-  const mineOpen = Object.values(state.threads)
-    .filter((t) => isMine(t, state.me) && !state.closing[t.id])
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  const at = mineOpen.findIndex((t) => t.id === threadId);
-  const next = at < 0 ? undefined : (mineOpen[at + 1] ?? mineOpen[at - 1]);
+  // Where Mark done from inside it lands: the thread under it in the sidebar as you see it (Needs you
+  // first, held order and all), else the one above; your top thread when it was not in your list.
+  const next = nextThreadAfter(threadId);
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -1764,7 +1761,12 @@ export function closeThread(
   // Marked done from inside it: on to the next thread in your list, as in a mail inbox; New thread when
   // it was the last one. Undo brings you back, if you are still there.
   const leftView = state.view.name === 'thread' && state.view.threadId === threadId ? state.view : null;
-  if (leftView) navigate(next ? { name: 'thread', threadId: next.id } : { name: 'new' });
+  if (leftView) {
+    // One that waits on you opens on its chat, where the question is (as its Needs you row does).
+    const waits = next && Object.values(state.inbox).some((i) => i.threadId === next);
+    navigate(next ? { name: 'thread', threadId: next } : { name: 'new' });
+    if (waits) togglePreview(false);
+  }
   const landed = leftView ? state.view : null;
 
   const mine: PendingClose = { timer: 0, onSent: opts.onSent };
@@ -1795,11 +1797,31 @@ export function closeThread(
     if (!take()) return;
     const now = state.done[threadId] ?? thread;
     if (now) set((s) => ({ threads: { ...s.threads, [threadId]: { ...now, archived: false } }, done: omit(s.done, threadId) }));
-    if (leftView && state.view === landed) navigate(leftView);
+    // Still where it landed (clicking that same row again counts): back to the closed thread.
+    if (leftView && sameView(state.view, landed)) navigate(leftView);
   };
   mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
   pendingCloses.set(threadId, mine);
   return { undo, commit };
+}
+
+function sameView(a: View | null, b: View | null): boolean {
+  return !!a && !!b && hashOf(a) === hashOf(b);
+}
+
+/** The open thread after `threadId` in the sidebar's list as shown, else the one before; the top one when it is not listed. */
+function nextThreadAfter(threadId: string): string | undefined {
+  const usable = (id: string) => id !== threadId && Boolean(state.threads[id]) && !state.closing[id];
+  let order = [...new Set([...document.querySelectorAll<HTMLElement>('.sidebar-panel [data-thread-id]')].map((el) => el.dataset.threadId!))];
+  // No sidebar to read (not rendered yet): your open threads, newest first.
+  if (!order.length)
+    order = Object.values(state.threads)
+      .filter((t) => isMine(t, state.me))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((t) => t.id);
+  const at = order.indexOf(threadId);
+  if (at < 0) return order.find(usable);
+  return order.slice(at + 1).find(usable) ?? order.slice(0, at).reverse().find(usable);
 }
 
 /** Closes sent and not answered yet: a Reopen waits for its thread's, so the close cannot land after it. */
