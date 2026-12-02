@@ -1746,6 +1746,12 @@ export function closeThread(
     window.clearTimeout(earlier.timer);
     earlier.onSent?.();
   }
+  // The thread under it in your list (newest first), else the one above: where Mark done from inside it lands.
+  const mineOpen = Object.values(state.threads)
+    .filter((t) => isMine(t, state.me) && !state.closing[t.id])
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const at = mineOpen.findIndex((t) => t.id === threadId);
+  const next = at < 0 ? undefined : (mineOpen[at + 1] ?? mineOpen[at - 1]);
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -1755,9 +1761,10 @@ export function closeThread(
     }
     return { threads, done, closing: { ...s.closing, [threadId]: true } };
   });
-  // Marked done from inside it: off to New thread. Undo brings you back, if you are still there.
+  // Marked done from inside it: on to the next thread in your list, as in a mail inbox; New thread when
+  // it was the last one. Undo brings you back, if you are still there.
   const leftView = state.view.name === 'thread' && state.view.threadId === threadId ? state.view : null;
-  if (leftView) navigate({ name: 'new' });
+  if (leftView) navigate(next ? { name: 'thread', threadId: next.id } : { name: 'new' });
   const landed = leftView ? state.view : null;
 
   const mine: PendingClose = { timer: 0, onSent: opts.onSent };
