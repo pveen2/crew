@@ -177,6 +177,12 @@ export function useAttachments(initial?: File[]) {
       current.current = list;
       setFiles(list);
     },
+    /** Take out the files a message just sent; files picked while it was sending stay. */
+    clearSent: (sent: File[]) => {
+      current.current = current.current.filter((f) => !sent.includes(f));
+      setFiles(current.current);
+      setError('');
+    },
     clear: () => {
       current.current = [];
       setFiles([]);
@@ -295,4 +301,9 @@ export function LocalMessageImages({ files }: { files: File[] }) {
       )}
     </div>
   );
+}
+
+/** What stays in a composer once its message is sent: what was typed after the sent text, else all of it. */
+export function afterSend(now: string, sent: string): string {
+  return now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
 }

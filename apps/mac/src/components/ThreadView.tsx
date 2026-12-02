@@ -51,7 +51,7 @@ import {
   type ThreadData,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
-import { AttachmentTray, MessageImages, useAttachments } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
 import { PaneResizer } from './PaneResizer';
 import {
   closeWithUndo,
@@ -1102,14 +1102,18 @@ function ThreadComposer({
       toAgent = true;
     }
     onSending?.();
+    const sentText = text;
+    const sentFiles = images.files;
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, images.files, { mentions: tagged, toAgent });
+      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent });
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
-      if (composerDrafts.get(session.id)?.text === text) composerDrafts.delete(session.id);
-      setText('');
-      images.clear();
+      const kept = composerDrafts.get(session.id);
+      if (kept?.text === sentText && kept.files.every((f) => sentFiles.includes(f))) composerDrafts.delete(session.id);
+      // Only what was sent goes: anything typed or attached while it was sending stays.
+      setText((t) => afterSend(t, sentText));
+      images.clearSent(sentFiles);
       if (target.id !== session.id) go(target.id);
     } catch (err) {
       setError((err as Error).message);

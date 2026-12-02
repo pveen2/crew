@@ -18,7 +18,7 @@ import {
   ComboboxList,
   ComboboxValue,
 } from '@ui-sdk/react/combobox';
-import { AttachmentTray, MessageImages, useAttachments } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
 import { Markdown, OnlineFace, PersonFace, clock } from './common';
 import { TypingLine } from './ThreadView';
 
@@ -390,8 +390,8 @@ const DmComposer = forwardRef<
       await onSend(sentText.trim(), sentFiles, clientId.current);
       clientId.current = newClientId();
       // Only what was sent goes: anything written while it was sending stays.
-      setText((t) => (t === sentText ? '' : t));
-      if (images.files === sentFiles) images.clear();
+      setText((t) => afterSend(t, sentText));
+      images.clearSent(sentFiles);
     } catch (err) {
       setError((err as Error).message);
     } finally {
