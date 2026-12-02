@@ -111,6 +111,10 @@ declare global {
       /** Catches a server sign-in's return to 127.0.0.1:<port> on this Mac and passes it to the server. */
       loginRelay?: (port: number, loginId: string) => Promise<string | null>;
       onOpenUrl?: (cb: (url: string) => void) => () => void;
+      /** A web link clicked in a thread: ask where it opens (no choice saved yet). */
+      onAskUrl?: (cb: (url: string) => void) => () => void;
+      /** Saves where thread links open from now on; null asks again. */
+      setLinkTarget?: (target: 'crew' | 'browser' | null) => Promise<void>;
       onNewTab?: (cb: () => void) => () => void;
       /** ⌘W (File → Close Tab); returns an unsubscribe. */
       onCloseTab?: (cb: () => void) => () => void;
@@ -201,6 +205,8 @@ export interface AppState {
   signingIn: Record<string, true>;
   /** A sign-in running on the server (the app shows its link and code). */
   serverLogin: ServerLogin | null;
+  /** A web link clicked in a thread, waiting for "Open in Browser" or "Open in Crew" (LinkPrompt). */
+  askUrl: { url: string; threadId: string } | null;
   serverLoginError: string | null;
   threads: Record<string, Thread>;
   /** Closed threads, shown under Done. */
@@ -474,6 +480,7 @@ let state: AppState = {
   connections: [],
   signingIn: {},
   serverLogin: null,
+  askUrl: null,
   serverLoginError: null,
   threads: {},
   done: {},
@@ -1720,6 +1727,21 @@ export function openUrl(url: string): void {
     title = new URL(url).hostname.replace(/^www\./, '');
   } catch {}
   openAsPreview(view.threadId, { id: newTabId(), title, format: 'web', content: url, from: '', ts: Date.now() });
+}
+
+/** A web link clicked in a thread: asks where it opens. Outside a thread there is no browser tab. */
+export function askOpenUrl(url: string): void {
+  if (state.view.name !== 'thread') openExternal(url);
+  else set({ askUrl: { url, threadId: state.view.threadId } });
+}
+
+/** The answer to the link prompt (null: not opened). LinkPrompt saves "Always" itself. */
+export function answerAskUrl(target: 'crew' | 'browser' | null): void {
+  const ask = state.askUrl;
+  set({ askUrl: null });
+  if (!ask || !target) return;
+  if (target === 'browser') openExternal(ask.url);
+  else openUrl(ask.url);
 }
 
 /** A browser tab moved to another page or got its title; keeps its place in the tab order. */

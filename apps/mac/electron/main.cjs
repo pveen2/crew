@@ -7,7 +7,7 @@
 // - Installed from the DMG (app.isPackaged): updates come from GitHub Releases
 //   through electron-updater, see releaseUpdates below.
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
 const { setupPageNotes } = require('./page-notes.cjs');
 // Comments on a page in the browser tab (page-notes.cjs).
 const pageNotes = setupPageNotes({ ipcMain, webContents });
@@ -37,6 +37,8 @@ const PRELOAD = join(__dirname, 'preload.cjs');
  *                 (+ lastServerToken: its token, if it had one)
  *   defaultModel  the lead's model for new threads, e.g. "codex/gpt-6.2-sol@high" (Settings);
  *                 sent with each new thread, so it also works with a conductor elsewhere
+ *   linkTarget    where a web link clicked in a thread opens: "crew" (the browser tab), "browser"
+ *                 (the system browser), or unset to ask each time
  */
 const SETTINGS_FILE = join(CREW_HOME, 'app.json');
 
@@ -462,6 +464,68 @@ function hardenBrowserSession() {
   ses.setPermissionCheckHandler(() => false);
 }
 
+/**
+ * Where a web link clicked in a thread opens: the saved choice, or the app asks (LinkPrompt.tsx),
+ * which then opens it itself. `openInCrew` opens it in the browser tab.
+ */
+function chooseLinkTarget(win, url, openInCrew) {
+  const saved = readSettings().linkTarget;
+  if (saved === 'browser') return shell.openExternal(url);
+  if (saved === 'crew') return openInCrew(url);
+  win.webContents.send('crew:ask-url', url);
+}
+/** "Always do this" in the link prompt: 'crew', 'browser', or null to ask again. */
+ipcMain.handle('crew:link-target-set', (event, target) => {
+  if (!fromAppFrame(event)) return;
+  const settings = readSettings();
+  if (target === 'crew' || target === 'browser') settings.linkTarget = target;
+  else delete settings.linkTarget;
+  writeSettings(settings);
+});
+
+/**
+ * Right-click: a web link opens in the system browser or the browser tab, or is copied; the browser
+ * tab (`inBrowserTab`) can also hand its page to the system browser. Text gets copy and paste.
+ */
+function showContextMenu(win, contents, params, openInCrew, inBrowserTab = false) {
+  const items = [];
+  const link = params.linkURL;
+  if (link && isWebUrl(link)) {
+    items.push(
+      { label: 'Open Link in Browser', click: () => shell.openExternal(link) },
+      // Sign-in pages always go to the system browser (needsOwnBrowser).
+      ...(needsOwnBrowser(link) ? [] : [{ label: 'Open Link in Crew', click: () => openInCrew(link) }]),
+      { label: 'Copy Link', click: () => clipboard.writeText(link) },
+      { type: 'separator' },
+    );
+  }
+  const { editFlags } = params;
+  if (params.isEditable) {
+    items.push(
+      { role: 'cut', enabled: editFlags.canCut },
+      { role: 'copy', enabled: editFlags.canCopy },
+      { role: 'paste', enabled: editFlags.canPaste },
+      { role: 'selectAll' },
+      { type: 'separator' },
+    );
+  } else if (params.selectionText) {
+    items.push({ role: 'copy' }, { type: 'separator' });
+  }
+  if (inBrowserTab) {
+    const page = contents.getURL();
+    if (isWebUrl(page)) {
+      items.push(
+        { label: 'Back', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() },
+        { label: 'Reload', click: () => contents.reload() },
+        { label: 'Open Page in Browser', click: () => shell.openExternal(page) },
+        { label: 'Copy Page Link', click: () => clipboard.writeText(page) },
+      );
+    }
+  }
+  while (items.length && items[items.length - 1].type === 'separator') items.pop();
+  if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+}
+
 /** `openHash`: the route to open (a replaced window keeps its own). */
 function createWindow(openHash) {
   const win = new BrowserWindow({
@@ -496,10 +560,15 @@ function createWindow(openHash) {
   // Web links open in the browser tab of the preview panel, as in T3 Code. Cmd-click (a background
   // tab) still opens the system browser, and so does a link when no thread is on screen.
   const openUrl = (url) => (needsOwnBrowser(url) ? shell.openExternal(url) : win.webContents.send('crew:open-url', url));
-  win.webContents.setWindowOpenHandler(({ url, disposition }) => {
+  // A link clicked in the app itself (a message, not a preview) asks where to open, unless the owner
+  // chose for good: the browser tab has no password manager (1Password) or passkeys.
+  const askUrl = (url) => (needsOwnBrowser(url) ? shell.openExternal(url) : chooseLinkTarget(win, url, openUrl));
+  win.webContents.setWindowOpenHandler(({ url, disposition, frameName }) => {
     if (/^https?:/.test(url)) {
       if (disposition === 'background-tab') shell.openExternal(url);
-      else openUrl(url);
+      // A link in a preview (PreviewPanel.tsx prepareHtml) opens in the browser tab as before.
+      else if (frameName === 'crew-preview') openUrl(url);
+      else askUrl(url);
     } else if (/^mailto:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
@@ -507,8 +576,9 @@ function createWindow(openHash) {
   const guard = (e, url) => {
     if (isAppUrl(url)) return;
     e.preventDefault();
-    if (/^https?:/.test(url)) openUrl(url);
+    if (/^https?:/.test(url)) askUrl(url);
   };
+  win.webContents.on('context-menu', (_e, params) => showContextMenu(win, win.webContents, params, openUrl));
   win.webContents.on('will-navigate', guard);
   win.webContents.on('will-redirect', guard);
   win.webContents.on('will-frame-navigate', (e) => {
@@ -544,6 +614,7 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
+    guest.on('context-menu', (_ev, params) => showContextMenu(win, guest, params, openUrl, true));
     // ⌘T and ⌘W in a browser tab: a page could take the keys before the menu sees them, so they are caught here.
     guest.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control) return;

@@ -36,6 +36,13 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:page-notes-event', listener);
     return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
   },
+  /** A web link clicked in a thread, to ask where it opens (LinkPrompt.tsx); returns an unsubscribe. */
+  onAskUrl: (cb) => {
+    const listener = (_e, url) => cb(url);
+    ipcRenderer.on('crew:ask-url', listener);
+    return () => ipcRenderer.removeListener('crew:ask-url', listener);
+  },
+  setLinkTarget: (target) => ipcRenderer.invoke('crew:link-target-set', target),
   /** ⌘T (File → New Tab); returns an unsubscribe. */
   onNewTab: (cb) => {
     const listener = () => cb();

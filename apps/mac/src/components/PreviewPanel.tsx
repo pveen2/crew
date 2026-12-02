@@ -3,7 +3,7 @@ import type { DocSummary } from '@crew/protocol';
 import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, openBlankTab, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, openBlankTab, openExternal, openUrl, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
@@ -268,8 +268,25 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
     csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:");
     parsed.head.prepend(csp);
   }
+  // In the Mac app a named target (not _blank) lets main.cjs open preview links in the browser tab
+  // without asking. Elsewhere (the web app, shared pages) they stay new tabs. noopener either way:
+  // a named target would otherwise give the page a window.opener and reuse one tab for every link.
+  // The URL is resolved as the browser would (URL parsing), against the page's <base> if any;
+  // getAttribute also covers SVG links.
+  const baseHref = parsed.querySelector('base[href]')?.getAttribute('href') ?? undefined;
+  const resolve = (raw: string) => {
+    try {
+      return new URL(raw, baseHref && /^https?:/i.test(baseHref.trim()) ? baseHref.trim() : undefined).protocol;
+    } catch {
+      return '';
+    }
+  };
   for (const a of parsed.querySelectorAll('a[href], area[href]')) {
-    if (/^https?:\/\//i.test(a.getAttribute('href') ?? '')) a.setAttribute('target', '_blank');
+    if (!/^https?:$/.test(resolve(a.getAttribute('href') ?? ''))) continue;
+    a.setAttribute('target', window.crewHost ? 'crew-preview' : '_blank');
+    const rel = new Set((a.getAttribute('rel') ?? '').split(/\s+/).filter(Boolean));
+    rel.add('noopener');
+    a.setAttribute('rel', [...rel].join(' '));
   }
   const style = parsed.createElement('style');
   style.setAttribute('data-crew', '');
@@ -390,7 +407,18 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
         // Rendered once its images are in, so the frame loads one time.
         html?.id === doc.id && html.source === doc.content ? <iframe title={doc.title} sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={html.ready} /> : null
       ) : (
-        <div className="doc-scroll">
+        // A doc's web links open in the browser tab without the link prompt (as an HTML preview's do);
+        // ⌘-click goes to the system browser.
+        <div
+          className="doc-scroll"
+          onClick={(e) => {
+            const a = (e.target as Element).closest?.('a[href]');
+            if (!(a instanceof HTMLAnchorElement) || !/^https?:$/.test(a.protocol) || !window.crewHost) return;
+            e.preventDefault();
+            if (e.metaKey) openExternal(a.href);
+            else openUrl(a.href);
+          }}
+        >
           <Markdown text={doc.content} className="md--doc doc-page" />
         </div>
       )}
