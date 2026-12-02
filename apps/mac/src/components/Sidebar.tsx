@@ -297,8 +297,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </button>
         <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" pressed={view.name === 'new'} onClick={() => navigate({ name: 'new' })} />
         <IconButton tone="dark" size="md" icon="search" label="Search" shortcut="mod+k" onClick={onSearch} />
-        {/* Docs are something you look at when you want to: the button has no unread dot (the cards do). */}
-        <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
         <span className="sidebar-rail-sep" aria-hidden />
         {/* Threads: picks the panel's list; folded, hover shows the same rows in a card beside the rail. */}
         <HoverPeek
@@ -349,6 +347,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           ) : null}
         </HoverPeek>
         {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
+        {/* A place, like Threads and Chats, so below the line; last, as you look at it when you want to. The button has no unread dot (the cards do). */}
+        <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
         {canStart ? (
