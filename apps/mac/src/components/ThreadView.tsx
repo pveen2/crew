@@ -78,7 +78,7 @@ import {
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
-import { QuestionAnswer } from './QuestionAnswer';
+import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { modelLabel } from '../models';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
@@ -1062,6 +1062,14 @@ function ThreadComposer({
   useEffect(() => {
     if (!isPhone()) ref.current?.focus();
   }, [session.id]);
+  // A question answered in a card above: typing goes on here.
+  useEffect(() => {
+    const onFocus = () => {
+      if (!isPhone()) ref.current?.focus();
+    };
+    window.addEventListener(FOCUS_COMPOSER, onFocus);
+    return () => window.removeEventListener(FOCUS_COMPOSER, onFocus);
+  }, []);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 

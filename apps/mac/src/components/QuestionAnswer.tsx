@@ -1,7 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import type { QuestionOption } from '@crew/protocol';
 import { Button, Icon, Text, TextField, cx } from '@crew/ui';
 import { sendMessage, useApp } from '../store';
+
+/** Asks the thread's message box to take focus (it listens for this on window). */
+export const FOCUS_COMPOSER = 'crew:focus-composer';
 
 /**
  * The answer an owner sends for a multiple-choice question: each picked option
@@ -45,12 +48,20 @@ export function QuestionAnswer({
   const [picked, setPicked] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const stack = useRef<HTMLDivElement>(null);
+  // Sending disables the field or button you were on, which drops focus on the page: hand it on.
+  const focusLost = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || Boolean(stack.current?.contains(at));
+  };
   const send = async (answer: string) => {
     if (!answer.trim() || busy) return;
     setBusy(true);
     setError('');
+    let sent = false;
     try {
       await sendMessage(threadId, answer.trim(), sessionId, inboxId);
+      sent = true;
       setText('');
       setPicked([]);
     } catch (err) {
@@ -58,13 +69,17 @@ export function QuestionAnswer({
     } finally {
       setBusy(false);
     }
+    if (!focusLost()) return;
+    // Answered: on to the chat's message box, for what comes next. Not sent: back to the answer.
+    if (sent) window.dispatchEvent(new Event(FOCUS_COMPOSER));
+    else setTimeout(() => stack.current?.querySelector<HTMLElement>('.answer-form input, .answer-form textarea')?.focus());
   };
   const hasOptions = Boolean(options?.length);
   const multi = hasOptions && Boolean(multiSelect);
   const answer = multi ? composeAnswer(picked.map((i) => options![i]!.label), text) : text.trim();
   const toggle = (i: number) => setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i].sort((a, b) => a - b)));
   return (
-    <div className="answer-stack">
+    <div className="answer-stack" ref={stack}>
       {hasOptions ? (
         <div className="answer-options" role="group" aria-label={multi ? 'Pick one or more' : 'Answers'}>
           {multi ? (
