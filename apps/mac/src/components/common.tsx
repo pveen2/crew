@@ -239,9 +239,57 @@ export function useRoleLabel(role: string): string {
   return useApp((s) => s.roles.find((r) => r.name === role)?.label ?? humanize(role));
 }
 
+/**
+ * Every agent's label by name. An agent no longer on the team (an old thread's Copywriter) reads
+ * as its name in words ("Store manager"), never as its id ("store-manager").
+ */
 export function useRoleLabels(): Record<string, string> {
   const roles = useApp((s) => s.roles);
-  return useMemo(() => Object.fromEntries(roles.map((r) => [r.name, r.label])), [roles]);
+  return useMemo(() => {
+    const known: Record<string, string> = Object.fromEntries(roles.map((r) => [r.name, r.label]));
+    return new Proxy(known, {
+      get: (target, key) => (typeof key !== 'string' || key in target || !key ? Reflect.get(target, key) : humanize(key)),
+    });
+  }, [roles]);
+}
+
+/** What a tool call is doing, in plain words for a status line: "Looking through files", not "Using Glob". */
+export function plainToolStatus(tool: string): string {
+  const name = tool.replace(/^mcp__\w+?__/, '');
+  const n = name.toLowerCase();
+  if (/^(read|notebookread|view_image)$/.test(n)) return 'Reading';
+  if (/^(glob|grep|ls|list_dir|find)$/.test(n)) return 'Looking through files';
+  if (/^(bash|bashoutput|shell|exec_command|local_shell|killshell)$/.test(n)) return 'Running a command';
+  if (/^(edit|write|multiedit|notebookedit|apply_patch)$/.test(n)) return 'Writing';
+  if (/^(websearch|web_search|x_search|search)$/.test(n)) return 'Searching the web';
+  if (/^(webfetch|web_fetch|fetch)$/.test(n)) return 'Reading a web page';
+  if (n === 'ask_owner') return 'Asking you a question';
+  if (/^(task|agent)$/.test(n)) return 'Asking a colleague';
+  if (/^(todowrite|update_plan)$/.test(n)) return 'Planning';
+  if (n === 'skill') return 'Using a skill';
+  if (n === 'save_artifact') return 'Saving the work';
+  if (n === 'show_preview') return 'Putting a draft in the preview';
+  if (/browser/.test(n)) return 'Using the browser';
+  return `Using ${name.replace(/[_-]+/g, ' ')}`;
+}
+
+/**
+ * A thread's status line in plain words, from the server's: "Working", "Needs you", "Waiting for
+ * Web researcher", "Reading". A thread that is only resting (the agent answered, nothing waits)
+ * says nothing: "Done" is what a closed thread is.
+ */
+export function threadStatus(t: Thread, labels: Record<string, string>): string {
+  const text = t.statusText ?? '';
+  if (text === 'Done') return '';
+  const using = /^Using (.+)$/.exec(text);
+  if (using) {
+    // The lead asks a specialist through a tool named after it (web_researcher).
+    const role = Object.keys(labels).find((r) => r.replace(/-/g, '_') === using[1]);
+    return role ? `Asking ${labels[role]}` : plainToolStatus(using[1]!);
+  }
+  const waiting = /^Waiting for (.+)$/.exec(text);
+  if (waiting && !waiting[1]!.includes(' ')) return `Waiting for ${labels[waiting[1]!]}`;
+  return text;
 }
 
 export function humanize(role: string): string {
