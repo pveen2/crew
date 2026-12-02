@@ -18,7 +18,7 @@
 set -euo pipefail
 
 REPO="${0:A:h:h:h:h}"
-KEYS="${CREW_SIGNING_DIR:-$HOME/.config/crew-signing}"
+KEYS="${${CREW_SIGNING_DIR:-$HOME/.config/crew-signing}:A}"
 
 die() { echo "$*" >&2; exit 1; }
 
@@ -29,8 +29,21 @@ p8=("$KEYS"/AuthKey_*.p8(N))
 (( ${#p8} == 1 )) || die "Expected one AuthKey_<KEYID>.p8 in $KEYS."
 key_id="${${p8[1]:t:r}#AuthKey_}"
 
+# One release at a time from this Mac.
+LOCK="$KEYS/.release.lock"
+mkdir "$LOCK" 2>/dev/null || die "Another release is running (if not, remove $LOCK)."
+WORK=$(mktemp -d)
+cleanup() {
+  git -C "$REPO" worktree remove --force "$WORK/src" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+  rmdir "$LOCK" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 cd "$REPO"
-git fetch --quiet --tags origin main
+# Release tags follow GitHub: --force drops stale local ones.
+git fetch --quiet --force --tags origin main
 sha=$(git rev-parse origin/main)
 versions() { git tag --list 'v[0-9]*.[0-9]*.[0-9]*' "$@" --sort=-v:refname; }
 
@@ -55,7 +68,7 @@ version="${tag#v}"
 cancel_runs() {
   local id ids tries
   for tries in {1..30}; do
-    ids=$(gh run list --workflow release-mac.yml --commit "$sha" --json databaseId,status \
+    ids=$(gh run list --workflow release-mac.yml --commit "$sha" --limit 200 --json databaseId,status \
       -q '.[] | select(.status != "completed") | .databaseId')
     [[ -z "$ids" ]] && return 0
     for id in ${(f)ids}; do
@@ -70,10 +83,6 @@ cancel_runs() {
 echo "Releasing Crew $version from ${sha:0:7}…"
 cancel_runs
 
-WORK=$(mktemp -d)
-cleanup() { git -C "$REPO" worktree remove --force "$WORK/src" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
-trap cleanup EXIT
-trap 'exit 130' INT TERM
 git worktree add --quiet --detach "$WORK/src" "$sha"
 cd "$WORK/src"
 pnpm install --frozen-lockfile
@@ -85,12 +94,15 @@ pnpm build
 pnpm bundle:main
 pnpm build:runtime
 
-# Pushed every time: a rerun after a failed push still gets it to GitHub.
-git tag -f "$tag" "$sha" >/dev/null
-git push origin "refs/tags/$tag"
-# The tag push starts the release workflow; stop it before it builds anything.
-for i in {1..20}; do
-  [[ -n "$(gh run list --workflow release-mac.yml --branch "$tag" --json databaseId -q '.[].databaseId')" ]] && break
+# Tags the commit on GitHub directly, so no local tag can point elsewhere.
+# Pushed every time: a rerun after a failed push still gets it there.
+git push origin "$sha:refs/tags/$tag" || die "Could not push $tag for ${sha:0:7} (taken by another commit?)."
+# The tag push starts the release workflow. Wait until GitHub shows that run,
+# then stop it, so only this Mac uploads to the release.
+tag_runs() { gh run list --workflow release-mac.yml --branch "$tag" --limit 50 --json "$1" -q "$2"; }
+for i in {1..60}; do
+  [[ -n "$(tag_runs databaseId '.[].databaseId')" ]] && break
+  (( i < 60 )) || die "GitHub hasn't shown the release run for $tag yet. Run this again: it picks up $tag."
   sleep 3
 done
 cancel_runs
@@ -106,13 +118,16 @@ APPLE_API_ISSUER="$(<"$KEYS/issuer.txt")" \
 
 # Nothing else may have touched the draft while this built.
 cancel_runs
+[[ -z "$(tag_runs conclusion '.[] | select(.conclusion == "success") | .conclusion')" ]] \
+  || die "GitHub's release run for $tag also finished; check the release by hand."
 for app in release/mac-arm64/Crew.app release/mac/Crew.app; do
   spctl -a -t exec "$app" || die "Gatekeeper rejects $app; $tag stays a draft."
 done
 
 # A newer merge may have been released meanwhile; then this one isn't the latest.
-git fetch --quiet --tags origin
-if [[ "$(versions | head -n1)" == "$tag" ]]; then
+newest=$( { gh release list --exclude-drafts --limit 200 --json tagName -q '.[].tagName'; echo "$tag"; } \
+  | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+if [[ "$newest" == "$tag" ]]; then
   gh release edit "$tag" --draft=false --latest
 else
   gh release edit "$tag" --draft=false --latest=false
