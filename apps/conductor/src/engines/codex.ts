@@ -51,7 +51,10 @@ function inputOf(text: string, images: string[] = []): UserInput[] {
 function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir'>): Record<string, unknown> {
   // Real paths: on Linux, bubblewrap mounts over each denied path and cannot follow a symlink in it
   // (a server's team folder under team-snapshots/current: "bwrap: Can't mkdir parents … Read-only file system").
-  const deny = [...new Set(opts.denyPaths.map(real))];
+  // And no denied path inside another: bubblewrap masks the outer one first and then cannot create
+  // the inner mount point in it (team-snapshots and team-snapshots/<sha>/crew).
+  const all = [...new Set(opts.denyPaths.map(real))];
+  const deny = all.filter((p) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
   const workdir = real(opts.workdir);
   const filesystem: Record<string, string> = Object.fromEntries(deny.map((p) => [p, 'deny']));
   if (deny.some((p) => workdir === p || workdir.startsWith(`${p}/`))) filesystem[workdir] = 'read';

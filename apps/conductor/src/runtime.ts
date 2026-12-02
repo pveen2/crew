@@ -1658,14 +1658,16 @@ export class Runtime {
       ].filter(Boolean).join('\n');
     }
     if (tool === 'code_review') {
-      const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal);
+      // One tree for the diff, the snapshot and the record below: an edit meanwhile is not reviewed and does not count.
+      const tree = await stagedTree(session.workdir, session.id, signal);
+      const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal, tree);
       if (!stat) return `There are no changes against ${settings.base} to review.`;
       const max = 150_000;
       const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; read the rest of the files yourself)` : diff;
       // The reviewer works in a snapshot of the branch: no symlinks, hooks or tool settings the agent could have planted.
-      const tree = await stagedTree(session.workdir, session.id, signal);
-      const dir = await snapshot(session.workdir, session.id, undefined, signal);
-      const runDir = `${dir}-run`;
+      const dir = await snapshot(session.workdir, session.id, undefined, signal, { tree, root: paths.reviews });
+      // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
+      const runDir = join(paths.run, session.id, `review-${Date.now()}`);
       try {
         const rules = ['AGENTS.md', settings.themePath ? join(settings.themePath, 'AGENTS.md') : '']
           .filter(Boolean)
@@ -1712,9 +1714,6 @@ export class Runtime {
     if (!reviewedTree) {
       throw new Error('No code review in this thread yet: run code_review, fix what it finds, then open the pull request. If code_review fails, tell the owner its error.');
     }
-    if (reviewedTree !== (await stagedTree(session.workdir, session.id, signal))) {
-      throw new Error('The changes differ from what the last code_review saw: run code_review again on exactly these changes, then open the pull request.');
-    }
     const pr = await openPullRequest(
       settings,
       session.workdir,
@@ -1725,6 +1724,7 @@ export class Runtime {
         commitMessage: typeof args.commitMessage === 'string' ? args.commitMessage : undefined,
       },
       signal,
+      reviewedTree,
     );
     if (pr.created) {
       // The owner merges: the pull request waits for them in the Inbox.

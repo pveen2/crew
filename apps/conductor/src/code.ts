@@ -287,13 +287,17 @@ async function branchOf(c: Checkout, s: CodeSettings): Promise<string> {
   return branch;
 }
 
-/** Stages everything in repo/ and returns the change against the base branch, untracked files included. */
-export async function branchDiff(s: CodeSettings, workdir: string, sessionId: string, signal?: AbortSignal): Promise<{ stat: string; diff: string }> {
+/**
+ * Stages everything in repo/ and returns the change against the base branch, untracked files included.
+ * With `tree` (from stagedTree), the change in exactly that tree, whatever the checkout holds now.
+ */
+export async function branchDiff(s: CodeSettings, workdir: string, sessionId: string, signal?: AbortSignal, tree?: string): Promise<{ stat: string; diff: string }> {
   const c = checkoutOf(workdir, sessionId);
-  await cg(c, ['add', '-A'], { signal });
+  if (!tree) await cg(c, ['add', '-A'], { signal });
   const mergeBase = (await cg(c, ['merge-base', 'HEAD', s.base], { signal })).trim();
-  const stat = (await cg(c, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--stat', mergeBase], { signal })).trim();
-  const diff = await cg(c, ['diff', '--cached', '--no-ext-diff', '--no-textconv', mergeBase], { signal });
+  const against = tree ? [mergeBase, tree] : ['--cached', mergeBase];
+  const stat = (await cg(c, ['diff', '--no-ext-diff', '--no-textconv', '--stat', ...against], { signal })).trim();
+  const diff = await cg(c, ['diff', '--no-ext-diff', '--no-textconv', ...against], { signal });
   return { stat, diff };
 }
 
@@ -317,15 +321,21 @@ function scrub(dir: string): void {
 
 /**
  * Writes the staged tree (all of it, or one folder) into a fresh folder under
- * paths.run, without symlinks or tool config. Returns the folder; the caller removes it.
+ * `root` (paths.run unless given), without symlinks or tool config. With `given`, that tree
+ * (from stagedTree) instead of the checkout now. Returns the folder; the caller removes it.
  */
-export async function snapshot(workdir: string, sessionId: string, only?: string, signal?: AbortSignal): Promise<string> {
+export async function snapshot(
+  workdir: string,
+  sessionId: string,
+  only?: string,
+  signal?: AbortSignal,
+  opts: { tree?: string; root?: string } = {},
+): Promise<string> {
   const c = checkoutOf(workdir, sessionId);
-  await cg(c, ['add', '-A'], { signal });
-  const dir = join(paths.run, sessionId, `snapshot-${Date.now()}`);
+  const dir = join(opts.root ?? paths.run, sessionId, `snapshot-${Date.now()}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   // A tree read from the index into a temporary index, checked out with the snapshot as the work tree.
-  const tree = (await cg(c, ['write-tree'], { signal })).trim();
+  const tree = opts.tree ?? (await stagedTree(workdir, sessionId, signal));
   const index = join(dir, '..', `snapshot-index-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: index };
@@ -356,14 +366,24 @@ export async function snapshot(workdir: string, sessionId: string, only?: string
 export function previewLinks(store: string, themeId: string, previewUrl: string, editorUrl: string, path?: string): { previewUrl: string; editorUrl: string } {
   let preview = previewUrl;
   if (path) {
-    const u = new URL(path, new URL(previewUrl).origin);
+    const origin = new URL(previewUrl).origin;
+    const u = new URL(path, origin);
+    if (u.origin !== origin) throw new Error(`path must stay on the store: ${path}`);
     if (themeId) u.searchParams.set('preview_theme_id', themeId);
     preview = u.toString();
   }
-  if (!themeId) return { previewUrl: preview, editorUrl };
-  const handle = /^([a-z0-9][a-z0-9-]*)\.myshopify\.com$/i.exec(store)?.[1];
-  let editor = !path && editorUrl ? editorUrl : handle ? `https://admin.shopify.com/store/${handle}/themes/${themeId}/editor` : `https://${store}/admin/themes/${themeId}/editor`;
-  if (path) editor += `?previewPath=${encodeURIComponent(path)}`;
+  // The store as the CLI takes it: "acme", "acme.myshopify.com" or with https://.
+  const domain = store.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const handle = /^([a-z0-9][a-z0-9-]*)(\.myshopify\.com)?$/i.exec(domain)?.[1];
+  let editor = editorUrl;
+  if (!editor && themeId) {
+    editor = handle ? `https://admin.shopify.com/store/${handle}/themes/${themeId}/editor` : `https://${domain}/admin/themes/${themeId}/editor`;
+  }
+  if (editor && path) {
+    const u = new URL(editor);
+    u.searchParams.set('previewPath', path);
+    editor = u.toString();
+  }
   return { previewUrl: preview, editorUrl: editor };
 }
 
@@ -392,7 +412,7 @@ export async function themePreview(
   signal?: AbortSignal,
 ): Promise<PreviewResult> {
   const path = page?.trim() || undefined;
-  if (path && (!path.startsWith('/') || path.startsWith('//') || /\s/.test(path) || path.length > 500)) {
+  if (path && (!path.startsWith('/') || path.startsWith('//') || /[\s\\\x00-\x1f\x7f]/.test(path) || path.length > 500)) {
     throw new Error('path is a storefront path that starts with one /, for example /pages/contact?view=landing.');
   }
   if (!s.themePath) throw new Error('This team has no theme: set code.theme.path in crew.config.ts.');
@@ -454,10 +474,15 @@ export async function openPullRequest(
   sessionId: string,
   input: { title: string; body: string; commitMessage?: string },
   signal?: AbortSignal,
+  reviewedTree?: string,
 ): Promise<PullRequestResult> {
   const c = checkoutOf(workdir, sessionId);
   const { stat } = await branchDiff(s, workdir, sessionId, signal);
   if (!stat) throw new Error(`There are no changes against ${s.base}: nothing to open a pull request for.`);
+  // Checked on the index that is committed next: nothing the review did not see gets in.
+  if (reviewedTree !== undefined && (await cg(c, ['write-tree'], { signal })).trim() !== reviewedTree) {
+    throw new Error('The changes differ from what the last code_review saw: run code_review again on exactly these changes, then open the pull request.');
+  }
   const pending = (await cg(c, ['diff', '--cached', '--name-only'], { signal })).trim();
   if (pending) await cg(c, ['commit', '-q', '--no-verify', '-m', input.commitMessage?.trim() || input.title], { signal });
   const branch = await branchOf(c, s);
