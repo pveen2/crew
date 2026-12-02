@@ -10,7 +10,7 @@ import { ThreadView } from './components/ThreadView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
 import { SettingsView } from './components/SettingsView';
-import { DoneView, NewThreadView, StartingThreadView } from './components/Screens';
+import { AllThreadsView, DoneView, NewThreadView, StartingThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
 import { ShareDialog } from './components/ShareDialog';
 import { DmView, NewMessageView } from './components/MessagesView';
@@ -160,6 +160,7 @@ export function App() {
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
           {view.name === 'starting' && <StartingThreadView />}
           {view.name === 'done' && <DoneView />}
+          {view.name === 'all' && <AllThreadsView />}
           {view.name === 'team' && <TeamView />}
           {view.name === 'settings' && <SettingsView />}
           {view.name === 'thread' && <ThreadView key={view.threadId} threadId={view.threadId} sessionId={view.sessionId} />}

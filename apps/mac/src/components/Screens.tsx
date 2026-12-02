@@ -1,6 +1,7 @@
 // New thread and Threads: no v5 design, composed from the system in the same style.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { Thread } from '@crew/protocol';
 import {
   BlockStack,
   Composer,
@@ -16,10 +17,10 @@ import {
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { clearFailedStart, createThread, getState, isMine, navigate, useApp } from '../store';
+import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { Markdown, PersonFace, RoleFace, age, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -223,51 +224,165 @@ function TeamMenu({
 
 /** The closed threads. Open ones are the sidebar's list. */
 export function DoneView() {
-  const threads = useApp((s) => s.done);
+  return <ThreadListView which="done" />;
+}
+
+/** Every thread on the server, the team's too, open and done, newest first (⌘K → All threads). */
+export function AllThreadsView() {
+  return <ThreadListView which="all" />;
+}
+
+/** Arrow keys (or J/K) move between rows, Enter opens one, ⌘⇧D marks the row done or reopens it. */
+function ThreadListView({ which }: { which: 'done' | 'all' }) {
+  const open = useApp((s) => s.threads);
+  const done = useApp((s) => s.done);
+  const closing = useApp((s) => s.closing);
   const me = useApp((s) => s.me);
   const showSpend = useApp((s) => s.showSpend);
   const now = useNow(30_000);
-  const list = useMemo(
-    () => Object.values(threads).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt),
-    [threads, me],
-  );
+  const listRef = useRef<HTMLDivElement>(null);
+  /** The row keys last went to: when it leaves the list (reopened from Done), the next one takes its place. */
+  const lastRow = useRef(-1);
+  const list = useMemo(() => {
+    if (which === 'done') return Object.values(done).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt);
+    // A thread in both maps for a moment (a late load of it after it closed): once, the newer copy, else the done one.
+    const byId = new Map<string, Thread>();
+    for (const t of [...Object.values(done), ...Object.values(open)]) {
+      const seen = byId.get(t.id);
+      if (!seen || t.updatedAt > seen.updatedAt) byId.set(t.id, t);
+    }
+    return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [which, open, done, me]);
+  const rows = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('.thread-row > .cr-list-item') ?? [])];
+  const focusRow = (i: number) => {
+    const all = rows();
+    const row = all[Math.max(0, Math.min(i, all.length - 1))];
+    row?.focus();
+    row?.scrollIntoView({ block: 'nearest' });
+  };
+  // Leaving the screen: no row is selected any more (⌘K then acts on nothing here).
+  useEffect(() => {
+    const i = rows().indexOf(document.activeElement as HTMLButtonElement);
+    if (i >= 0 && list[i]) setSelectedListRow(list[i].id); // mounted again with a row focused (Strict Mode)
+    return () => setSelectedListRow(null);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Whether the first row got focus yet: once, when the list first has rows (they can arrive after it opens). */
+  const focusedOnce = useRef(false);
+  useEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const nothingFocused = !active || active === document.body;
+    // The row that was selected left the list (reopened from Done): ⌘K must not act on it any more.
+    if (!list.some((t) => t.id === getSelectedListRow())) setSelectedListRow(null);
+    // Keys work at once: the first row has focus when the list opens (also when the button that opened
+    // it, like Show done, kept focus), unless you are typing somewhere or a dialog is open.
+    const typing = Boolean(active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)));
+    if (!focusedOnce.current && list.length) {
+      focusedOnce.current = true;
+      if (!typing && !document.querySelector('[role="dialog"]')) focusRow(0);
+    } else if (lastRow.current >= 0 && nothingFocused) {
+      // A row that left (reopened from Done) took focus with it: the one now in its place gets it.
+      focusRow(lastRow.current);
+    }
+  }, [list]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Being closed: its Undo is the way back, or the close is on its way (in Done, not archived yet). */
+  const settling = (t: Thread) => Boolean(closing[t.id]) || (Boolean(done[t.id]) && !t.archived);
+  const toggleDone = (t: Thread) => {
+    if (settling(t)) return;
+    if (t.archived) reopen(t.id);
+    else closeWithUndo(t.id);
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    const all = rows();
+    const i = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (i < 0) return;
+    lastRow.current = i;
+    const key = e.key.toLowerCase();
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      if (e.metaKey && e.shiftKey && key === 'd' && list[i]) {
+        e.preventDefault();
+        if (!e.repeat) toggleDone(list[i]);
+      }
+      return;
+    }
+    const step = key === 'arrowdown' || key === 'j' ? 1 : key === 'arrowup' || key === 'k' ? -1 : 0;
+    if (step) {
+      e.preventDefault();
+      focusRow(i + step);
+      lastRow.current = Math.max(0, Math.min(i + step, all.length - 1));
+    } else if (key === 'home' || key === 'end') {
+      e.preventDefault();
+      focusRow(key === 'home' ? 0 : all.length - 1);
+    }
+  };
+
+  const empty =
+    which === 'all' ? 'No threads yet.' : Object.keys(done).length ? 'None of yours. Search (⌘K) finds the team’s.' : 'No closed threads yet.';
   return (
     <Panel as="main" className="pane-main">
       <PanelHeader>
         <Text as="h1" variant="headingSm" className="list-title">
-          Done
+          {which === 'all' ? 'All threads' : 'Done'}
         </Text>
       </PanelHeader>
       <div className="pane-scroll">
+        <div ref={listRef} onKeyDown={onKeyDown}>
         <BlockStack gap="025" className="threads-list">
           {list.length === 0 && (
             <Text tone="secondary" className="list-empty">
-              {Object.keys(threads).length ? 'None of yours. Search (⌘K) finds the team’s.' : 'No closed threads yet.'}
+              {empty}
             </Text>
           )}
-          {list.map((t) => (
-            <ListItem
-              key={t.id}
-              title={t.title}
-              tooltip={t.title}
-              onClick={() => navigate({ name: 'thread', threadId: t.id })}
-              meta={age(t.updatedAt, now)}
-              // As in the sidebar: the status, else what it cost, so the faces keep their place on line two.
-              subtitle={<ThreadSubtitle text={t.statusText || (showSpend ? usageLabel(t.usage) : '') || 'Closed'} createdBy={me && t.createdBy !== me ? t.createdBy : null} />}
-              trailing={
-                // The same pile as the thread's header: who started it first, then the agents (up to four), overlapping.
-                (me && t.createdBy && t.createdBy !== me) || t.roles.length ? (
-                  <span className="list-trailing face-pile row-faces">
-                    {me && t.createdBy && t.createdBy !== me ? <PersonFace email={t.createdBy} size={20} /> : null}
-                    {t.roles.slice(0, 4).map((r) => (
-                      <RoleFace key={r} role={r} size="sm" />
-                    ))}
-                  </span>
-                ) : undefined
-              }
-            />
-          ))}
+          {list.map((t, i) => {
+            const theirs = me && t.createdBy && t.createdBy !== me ? t.createdBy : null;
+            const detail = t.statusText || (showSpend ? usageLabel(t.usage) : '');
+            // In All threads a closed one says so first, once ("Done", or "Done · $2.10").
+            const status =
+              which === 'all' && t.archived ? (detail && detail !== 'Done' ? `Done · ${detail}` : 'Done') : detail || (t.archived ? 'Closed' : 'Open');
+            return (
+              <div key={t.id} className="thread-row">
+                <ListItem
+                  title={t.title}
+                  tooltip={t.title}
+                  onClick={() => navigate({ name: 'thread', threadId: t.id })}
+                  onFocus={() => {
+                    lastRow.current = i;
+                    setSelectedListRow(t.id);
+                  }}
+                  meta={age(t.updatedAt, now)}
+                  subtitle={<ThreadSubtitle text={status} createdBy={theirs} />}
+                  trailing={
+                    // The same pile as the thread's header: who started it first, then the agents (up to four), overlapping.
+                    theirs || t.roles.length ? (
+                      <span className="list-trailing face-pile row-faces">
+                        {theirs ? <PersonFace email={theirs} size={20} /> : null}
+                        {t.roles.slice(0, 4).map((r) => (
+                          <RoleFace key={r} role={r} size="sm" />
+                        ))}
+                      </span>
+                    ) : undefined
+                  }
+                />
+                {/* On hover or focus, over the row's date: done, or back open. Out of the Tab order: ⌘⇧D does it from the keys. */}
+                {settling(t) ? null : (
+                  <IconButton
+                    className="thread-row__action"
+                    icon={t.archived ? 'reload' : 'check'}
+                    label={t.archived ? 'Reopen' : 'Mark done'}
+                    shortcut="mod+shift+d"
+                    tabIndex={-1}
+                    onClick={() => {
+                      // Its row becomes the selected one (⌘K, the keys and focus follow it).
+                      rows()[i]?.focus();
+                      toggleDone(t);
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
         </BlockStack>
+        </div>
       </div>
     </Panel>
   );
