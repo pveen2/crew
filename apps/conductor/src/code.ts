@@ -287,14 +287,25 @@ async function branchOf(c: Checkout, s: CodeSettings): Promise<string> {
   return branch;
 }
 
-/** Stages everything in repo/ and returns the change against the base branch, untracked files included. */
-export async function branchDiff(s: CodeSettings, workdir: string, sessionId: string, signal?: AbortSignal): Promise<{ stat: string; diff: string }> {
+/**
+ * Stages everything in repo/ and returns the change against the base branch, untracked files included.
+ * With `tree` (from stagedTree), the change in exactly that tree, whatever the checkout holds now.
+ */
+export async function branchDiff(s: CodeSettings, workdir: string, sessionId: string, signal?: AbortSignal, tree?: string): Promise<{ stat: string; diff: string }> {
+  const c = checkoutOf(workdir, sessionId);
+  if (!tree) await cg(c, ['add', '-A'], { signal });
+  const mergeBase = (await cg(c, ['merge-base', 'HEAD', s.base], { signal })).trim();
+  const against = tree ? [mergeBase, tree] : ['--cached', mergeBase];
+  const stat = (await cg(c, ['diff', '--no-ext-diff', '--no-textconv', '--stat', ...against], { signal })).trim();
+  const diff = await cg(c, ['diff', '--no-ext-diff', '--no-textconv', ...against], { signal });
+  return { stat, diff };
+}
+
+/** The tree of everything in the checkout now, uncommitted changes included: what a review saw, or a pull request would carry. */
+export async function stagedTree(workdir: string, sessionId: string, signal?: AbortSignal): Promise<string> {
   const c = checkoutOf(workdir, sessionId);
   await cg(c, ['add', '-A'], { signal });
-  const mergeBase = (await cg(c, ['merge-base', 'HEAD', s.base], { signal })).trim();
-  const stat = (await cg(c, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--stat', mergeBase], { signal })).trim();
-  const diff = await cg(c, ['diff', '--cached', '--no-ext-diff', '--no-textconv', mergeBase], { signal });
-  return { stat, diff };
+  return (await cg(c, ['write-tree'], { signal })).trim();
 }
 
 /** Files that make tools run code or change where they write. Left out of every snapshot. */
@@ -310,15 +321,39 @@ function scrub(dir: string): void {
 
 /**
  * Writes the staged tree (all of it, or one folder) into a fresh folder under
- * paths.run, without symlinks or tool config. Returns the folder; the caller removes it.
+ * `root` (paths.run unless given), without symlinks or tool config. With `given`, that tree
+ * (from stagedTree) instead of the checkout now. Returns the folder; the caller removes it.
  */
-export async function snapshot(workdir: string, sessionId: string, only?: string, signal?: AbortSignal): Promise<string> {
+export async function snapshot(
+  workdir: string,
+  sessionId: string,
+  only?: string,
+  signal?: AbortSignal,
+  opts: { tree?: string; root?: string } = {},
+): Promise<string> {
   const c = checkoutOf(workdir, sessionId);
-  await cg(c, ['add', '-A'], { signal });
-  const dir = join(paths.run, sessionId, `snapshot-${Date.now()}`);
+  const dir = join(opts.root ?? paths.run, sessionId, `snapshot-${Date.now()}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    await fillSnapshot(c, dir, workdir, sessionId, only, signal, opts.tree);
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+  return dir;
+}
+
+async function fillSnapshot(
+  c: ReturnType<typeof checkoutOf>,
+  dir: string,
+  workdir: string,
+  sessionId: string,
+  only: string | undefined,
+  signal: AbortSignal | undefined,
+  given: string | undefined,
+): Promise<void> {
   // A tree read from the index into a temporary index, checked out with the snapshot as the work tree.
-  const tree = (await cg(c, ['write-tree'], { signal })).trim();
+  const tree = given ?? (await stagedTree(workdir, sessionId, signal));
   const index = join(dir, '..', `snapshot-index-${Date.now()}`);
   try {
     const env = { GIT_INDEX_FILE: index };
@@ -335,11 +370,39 @@ export async function snapshot(workdir: string, sessionId: string, only?: string
     rmSync(index, { force: true });
   }
   scrub(dir);
-  return dir;
 }
 
 // ---------------------------------------------------------------------------
 // theme_preview
+
+/**
+ * The preview and theme editor links, both on `path` when given (a storefront path such as
+ * /pages/contact?view=landing, so the editor opens on that template). The editor link is built
+ * from the store and theme id when the CLI gives none (Shopify CLI 3 and 5 often leave it out).
+ */
+export function previewLinks(store: string, themeId: string, previewUrl: string, editorUrl: string, path?: string): { previewUrl: string; editorUrl: string } {
+  let preview = previewUrl;
+  if (path) {
+    const origin = new URL(previewUrl).origin;
+    const u = new URL(path, origin);
+    if (u.origin !== origin) throw new Error(`path must stay on the store: ${path}`);
+    if (themeId) u.searchParams.set('preview_theme_id', themeId);
+    preview = u.toString();
+  }
+  // The store as the CLI takes it: "acme", "acme.myshopify.com" or with https://.
+  const domain = store.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const handle = /^([a-z0-9][a-z0-9-]*)(\.myshopify\.com)?$/i.exec(domain)?.[1];
+  let editor = editorUrl;
+  if (!editor && themeId) {
+    editor = handle ? `https://admin.shopify.com/store/${handle}/themes/${themeId}/editor` : `https://${domain}/admin/themes/${themeId}/editor`;
+  }
+  if (editor && path) {
+    const u = new URL(editor);
+    u.searchParams.set('previewPath', path);
+    editor = u.toString();
+  }
+  return { previewUrl: preview, editorUrl: editor };
+}
 
 let previewLock: Promise<unknown> = Promise.resolve();
 
@@ -357,7 +420,18 @@ export interface PreviewResult {
  * It pushes a snapshot, so the repo's shopify.theme.toml cannot change the target.
  * Auth: SHOPIFY_CLI_THEME_TOKEN (a Theme Access password) when set, else the CLI's own sign-in.
  */
-export async function themePreview(s: CodeSettings, workdir: string, sessionId: string, store: string | undefined, signal?: AbortSignal): Promise<PreviewResult> {
+export async function themePreview(
+  s: CodeSettings,
+  workdir: string,
+  sessionId: string,
+  store: string | undefined,
+  page: string | undefined,
+  signal?: AbortSignal,
+): Promise<PreviewResult> {
+  const path = page?.trim() || undefined;
+  if (path && (!path.startsWith('/') || path.startsWith('//') || /[\s\\\x00-\x1f\x7f]/.test(path) || path.length > 500)) {
+    throw new Error('path is a storefront path that starts with one /, for example /pages/contact?view=landing.');
+  }
   if (!s.themePath) throw new Error('This team has no theme: set code.theme.path in crew.config.ts.');
   if (!store) throw new Error('This team has no store: set shopify.store in crew.config.ts.');
   const c = checkoutOf(workdir, sessionId);
@@ -380,7 +454,8 @@ export async function themePreview(s: CodeSettings, workdir: string, sessionId: 
       // Shopify CLI 3 writes snake_case, CLI 5 camelCase.
       const previewUrl = t?.previewUrl ?? t?.preview_url;
       if (!previewUrl) throw new Error(`Unexpected output from shopify theme push: ${stdout.slice(0, 400)}`);
-      return { previewUrl, editorUrl: t?.editorUrl ?? t?.editor_url ?? '', themeId: String(t?.id ?? ''), branch };
+      const themeId = String(t?.id ?? new URL(previewUrl).searchParams.get('preview_theme_id') ?? '');
+      return { ...previewLinks(store, themeId, previewUrl, t?.editorUrl ?? t?.editor_url ?? '', path), themeId, branch };
     } catch (err) {
       const e = err as Error & { stderr?: string; stdout?: string; code?: string };
       if (signal?.aborted) throw new Error('Stopped.');
@@ -416,12 +491,26 @@ export async function openPullRequest(
   sessionId: string,
   input: { title: string; body: string; commitMessage?: string },
   signal?: AbortSignal,
+  reviewedTree?: string,
 ): Promise<PullRequestResult> {
   const c = checkoutOf(workdir, sessionId);
   const { stat } = await branchDiff(s, workdir, sessionId, signal);
   if (!stat) throw new Error(`There are no changes against ${s.base}: nothing to open a pull request for.`);
-  const pending = (await cg(c, ['diff', '--cached', '--name-only'], { signal })).trim();
-  if (pending) await cg(c, ['commit', '-q', '--no-verify', '-m', input.commitMessage?.trim() || input.title], { signal });
+  const message = input.commitMessage?.trim() || input.title;
+  if (reviewedTree !== undefined) {
+    if ((await cg(c, ['write-tree'], { signal })).trim() !== reviewedTree) {
+      throw new Error('The changes differ from what the last code_review saw: run code_review again on exactly these changes, then open the pull request.');
+    }
+    // The reviewed tree itself is committed, not the index: an edit staged meanwhile stays out.
+    const head = (await cg(c, ['rev-parse', 'HEAD'], { signal })).trim();
+    if ((await cg(c, ['rev-parse', 'HEAD^{tree}'], { signal })).trim() !== reviewedTree) {
+      const commit = (await cg(c, ['commit-tree', reviewedTree, '-p', head, '-m', message], { signal })).trim();
+      await cg(c, ['update-ref', 'HEAD', commit, head], { signal });
+    }
+  } else {
+    const pending = (await cg(c, ['diff', '--cached', '--name-only'], { signal })).trim();
+    if (pending) await cg(c, ['commit', '-q', '--no-verify', '-m', message], { signal });
+  }
   const branch = await branchOf(c, s);
   const token = await githubToken(s);
   if (signal?.aborted) throw new Error('Stopped.');

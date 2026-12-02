@@ -9,7 +9,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate, type StdinHandle } from './process.ts';
@@ -49,10 +49,26 @@ function inputOf(text: string, images: string[] = []): UserInput[] {
  * readable: the more specific entry wins.
  */
 function profile(opts: Pick<EngineRunOptions, 'permissions' | 'denyPaths' | 'workdir'>): Record<string, unknown> {
-  const filesystem: Record<string, string> = Object.fromEntries(opts.denyPaths.map((p) => [p, 'deny']));
-  if (opts.denyPaths.some((p) => opts.workdir === p || opts.workdir.startsWith(`${p}/`))) filesystem[opts.workdir] = 'read';
-  if (opts.permissions === 'draft') filesystem[join(opts.workdir, 'drafts')] = 'write';
+  // Real paths: on Linux, bubblewrap mounts over each denied path and cannot follow a symlink in it
+  // (a server's team folder under team-snapshots/current: "bwrap: Can't mkdir parents … Read-only file system").
+  // And no denied path inside another: bubblewrap masks the outer one first and then cannot create
+  // the inner mount point in it (team-snapshots and team-snapshots/<sha>/crew).
+  const all = [...new Set(opts.denyPaths.map(real))];
+  const deny = all.filter((p) => !all.some((q) => q !== p && p.startsWith(`${q}/`)));
+  const workdir = real(opts.workdir);
+  const filesystem: Record<string, string> = Object.fromEntries(deny.map((p) => [p, 'deny']));
+  if (deny.some((p) => workdir === p || workdir.startsWith(`${p}/`))) filesystem[workdir] = 'read';
+  if (opts.permissions === 'draft') filesystem[join(workdir, 'drafts')] = 'write';
   return { extends: ':read-only', filesystem, network: { enabled: false } };
+}
+
+/** The path with every symlink resolved; as given when it does not exist. */
+function real(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
 }
 
 /**

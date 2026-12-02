@@ -52,7 +52,7 @@ export function crewTools(crew: LoadedCrew, agent: LoadedAgent, canDelegate: boo
   tools.push({ name: 'read_artifact', description: 'Read an artifact by id.' });
   tools.push({ name: 'list_docs', description: "List this thread's docs shown to the owner, with ids and which are approved." });
   if (agent.permissions === 'code') {
-    if (crew.config.code?.theme) tools.push({ name: 'theme_preview', description: "Push your checkout's theme to the store's development theme and get the preview and editor links." });
+    if (crew.config.code?.theme) tools.push({ name: 'theme_preview', description: "Push your checkout's theme to the store's development theme and get the preview and theme editor links, on the page you name." });
     tools.push({ name: 'code_review', description: 'Have a reviewer from another vendor check your changes before you open a pull request.' });
     tools.push({ name: 'open_pull_request', description: 'Commit your changes, push your branch and open (or update) its pull request. The owner reviews and merges it.' });
   }
@@ -149,7 +149,8 @@ export function instructionsMarkdown(opts: TranslateOptions): string {
       '- You do not commit, push or merge yourself. `open_pull_request` commits your work, pushes the branch and opens or updates the pull request; ' +
         'the owner reviews and merges it. Never try to change the live theme or the base branch another way.',
       '- Before `open_pull_request`: run the repo\'s checks, look at your change with `theme_preview` when it shows on the store, and run `code_review`; fix what it finds or say why not. ' +
-        'Put the preview link, what you checked and what the owner should test in the pull request body.',
+        '`open_pull_request` refuses changes `code_review` has not seen, so review last. If `code_review` fails, stop and give the owner its error. ' +
+        'Put the preview link and theme editor link (both on the page you changed), what you checked and what the owner should test in the pull request body, and in your reply.',
     );
   }
   // The tools themselves (Crew's and the connections') reach the agent with their own descriptions; not listed again here.

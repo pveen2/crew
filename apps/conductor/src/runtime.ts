@@ -49,7 +49,7 @@ import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } f
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
-import { REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, themePreview } from './code.ts';
+import { REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, snapshot, stagedTree, themePreview } from './code.ts';
 
 type AbortReason = 'stop' | 'timeout' | 'shutdown';
 
@@ -282,6 +282,8 @@ function alwaysAskGrant(key: string): string {
 
 export class Runtime {
   private readonly running = new Map<string, RunningTurn>();
+  /** Per session, the checkout's tree the last code_review that finished saw: open_pull_request opens nothing else. */
+  private readonly reviewed = new Map<string, string>();
   /** Background title runs, by thread. */
   private readonly titleJobs = new Map<string, AbortController>();
   /** Owner messages still waiting for their turn, by message event id. */
@@ -1644,23 +1646,31 @@ export class Runtime {
     const settings = codeSettings(crew.config.code);
     const turnId = this.running.get(session.id)?.turnId ?? null;
     if (tool === 'theme_preview') {
-      const p = await themePreview(settings, session.workdir, session.id, crew.config.shopify?.store, signal);
+      const page = typeof args.path === 'string' ? args.path : undefined;
+      const p = await themePreview(settings, session.workdir, session.id, crew.config.shopify?.store, page, signal);
       this.emit(session, turnId, { type: 'status', text: `Theme preview of ${p.branch}: ${p.previewUrl}` });
       return [
         `Pushed ${p.branch} to the development theme ${p.themeId}.`,
         `Preview: ${p.previewUrl}`,
         p.editorUrl ? `Theme editor: ${p.editorUrl}` : '',
-        'The link shows whichever branch was pushed last; push again right before sharing it. The storefront may ask for its password.',
+        'The links show whichever branch was pushed last; push again right before sharing them. The storefront may ask for its password. ' +
+          'Share the preview and the theme editor link together, every time.',
       ].filter(Boolean).join('\n');
     }
     if (tool === 'code_review') {
-      const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal);
+      // One tree for the diff, the snapshot and the record below: an edit meanwhile is not reviewed and does not count.
+      const tree = await stagedTree(session.workdir, session.id, signal);
+      const { stat, diff } = await branchDiff(settings, session.workdir, session.id, signal, tree);
       if (!stat) return `There are no changes against ${settings.base} to review.`;
       const max = 150_000;
-      const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; read the rest of the files yourself)` : diff;
       // The reviewer works in a snapshot of the branch: no symlinks, hooks or tool settings the agent could have planted.
-      const dir = await snapshot(session.workdir, session.id, undefined, signal);
-      const runDir = `${dir}-run`;
+      const dir = await snapshot(session.workdir, session.id, undefined, signal, { tree, root: paths.reviews });
+      // A long diff is cut in the prompt; the whole of it waits beside the snapshot, where the reviewer can read it.
+      const diffFile = `${dir}.diff`;
+      if (diff.length > max) writeFileSync(diffFile, diff, { mode: 0o600 });
+      const shown = diff.length > max ? `${diff.slice(0, max)}\n… (diff cut at ${max} characters; the whole diff is in ${diffFile})` : diff;
+      // The engine's own files (settings, MCP config) stay in run/, which the reviewer cannot read.
+      const runDir = join(paths.run, session.id, `review-${Date.now()}`);
       try {
         const rules = ['AGENTS.md', settings.themePath ? join(settings.themePath, 'AGENTS.md') : '']
           .filter(Boolean)
@@ -1686,17 +1696,28 @@ export class Runtime {
           signal,
           onEvent: () => {},
         });
-        if (!result.ok) throw new Error(`The review failed: ${result.error ?? 'no answer'}`);
+        if (!result.ok || !result.finalText.trim()) {
+          throw new Error(
+            `The review failed: ${result.error ?? 'no answer'}. Without a review you cannot open a pull request. ` +
+              'Try once more; if it fails again, stop and tell the owner this error word for word.',
+          );
+        }
+        this.reviewed.set(session.id, tree);
         return `Review by ${model}:\n\n${result.finalText.trim()}`;
       } finally {
         rmSync(dir, { recursive: true, force: true });
         rmSync(runDir, { recursive: true, force: true });
+        rmSync(diffFile, { force: true });
       }
     }
     // open_pull_request
     const title = String(args.title ?? '').trim();
     const body = String(args.body ?? '').trim();
     if (!title || !body) throw new Error('open_pull_request needs a title and a body.');
+    const reviewedTree = this.reviewed.get(session.id);
+    if (!reviewedTree) {
+      throw new Error('No code review in this thread yet: run code_review, fix what it finds, then open the pull request. If code_review fails, tell the owner its error.');
+    }
     const pr = await openPullRequest(
       settings,
       session.workdir,
@@ -1707,6 +1728,7 @@ export class Runtime {
         commitMessage: typeof args.commitMessage === 'string' ? args.commitMessage : undefined,
       },
       signal,
+      reviewedTree,
     );
     if (pr.created) {
       // The owner merges: the pull request waits for them in the Inbox.

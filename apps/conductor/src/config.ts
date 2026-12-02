@@ -26,6 +26,11 @@ export const paths = {
   sessions: join(CREW_HOME, 'sessions'),
   /** Conductor-owned files per session (MCP config, settings). Agents do not get these as context. */
   run: join(CREW_HOME, 'run'),
+  /**
+   * Scrubbed snapshots of a branch for the code reviewer. Outside run/ on purpose: Codex's Linux
+   * sandbox cannot reopen a folder for reading inside a denied one.
+   */
+  reviews: join(CREW_HOME, 'reviews'),
   /** Bare copies of team code repos; agents with permissions 'code' clone from them. */
   repos: join(CREW_HOME, 'repos'),
   /** Images the owner attached, per thread. Agents get copies in their own attachments/ folder. */
