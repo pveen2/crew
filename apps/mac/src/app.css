@@ -3699,3 +3699,11 @@ body,
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* Pointer on another row: the keyboard's row keeps its date and hides its action, so one row offers it. */
+.threads-list:hover .thread-row:not(:hover):focus-within .thread-row__action {
+  opacity: 0;
+  pointer-events: none;
+}
+.threads-list:hover .thread-row:not(:hover):focus-within .cr-list-item__meta {
+  visibility: visible;
+}
