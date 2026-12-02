@@ -20,7 +20,7 @@ import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } f
 import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
 import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
 import { isPhoneTouch } from '../swipe';
-import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels } from './common';
+import { Markdown, PersonFace, RoleFace, age, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
@@ -337,6 +337,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
           )}
           {list.map((t, i) => {
             const theirs = me && t.createdBy && t.createdBy !== me ? t.createdBy : null;
+            const others = otherPeople(t, me);
             const detail = t.statusText || (showSpend ? usageLabel(t.usage) : '');
             // In All threads a closed one says so first, once ("Done", or "Done · $2.10").
             const status =
@@ -354,10 +355,12 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
                   meta={age(t.updatedAt, now)}
                   subtitle={<ThreadSubtitle text={status} createdBy={theirs} />}
                   trailing={
-                    // The same pile as the thread's header: who started it first, then the agents (up to four), overlapping.
-                    theirs || t.roles.length ? (
+                    // The same pile as the thread's header: the other people in it (up to three), then the agents (up to four), overlapping.
+                    others.length || t.roles.length ? (
                       <span className="list-trailing face-pile row-faces">
-                        {theirs ? <PersonFace email={theirs} size={20} /> : null}
+                        {others.slice(0, 3).map((p) => (
+                          <PersonFace key={p} email={p} size={20} />
+                        ))}
                         {t.roles.slice(0, 4).map((r) => (
                           <RoleFace key={r} role={r} size="sm" />
                         ))}

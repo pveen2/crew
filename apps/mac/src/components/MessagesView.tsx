@@ -268,6 +268,7 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
   const stick = useRef(true);
   const hasMore = useApp((s) => s.dmHasMore[dmId]);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState('');
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -296,11 +297,14 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
     const el = scroller.current;
     const before = el?.scrollHeight ?? 0;
     setLoadingOlder(true);
+    setOlderError('');
     try {
       await loadOlderDm(dmId);
       requestAnimationFrame(() => {
         if (el) el.scrollTop += el.scrollHeight - before;
       });
+    } catch (err) {
+      setOlderError((err as Error).message || 'Could not load earlier messages.');
     } finally {
       setLoadingOlder(false);
     }
@@ -323,8 +327,13 @@ function Conversation({ dmId, messages, sent = 0 }: { dmId: string; messages: Dm
         <div className="chat dm-chat">
           {hasMore ? (
             <Button variant="plain" size="slim" className="dm-older" disabled={loadingOlder} onClick={() => void older()}>
-              {loadingOlder ? 'Loading…' : 'Load earlier messages'}
+              {loadingOlder ? 'Loading…' : olderError ? 'Try again' : 'Load earlier messages'}
             </Button>
+          ) : null}
+          {olderError ? (
+            <Text as="p" variant="bodySm" tone="critical" role="alert" className="dm-older">
+              Earlier messages could not be loaded: {olderError}
+            </Text>
           ) : null}
           {messages.map((m, i) => {
             const prev = messages[i - 1];
