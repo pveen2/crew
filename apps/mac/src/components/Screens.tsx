@@ -18,7 +18,7 @@ import {
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
 import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, navigate, setSelectedListRow, useApp } from '../store';
-import { AttachmentTray, LocalMessageImages, useAttachments } from './attachments';
+import { AttachmentTray, LocalMessageImages, useDraft } from './attachments';
 import { isPhoneTouch } from '../swipe';
 import { Markdown, PersonFace, RoleFace, age, closeWithUndo, reopen, usageLabel, useNow, usePersonName, useRoleLabels } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
@@ -26,8 +26,8 @@ import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
 export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
   const online = useApp((s) => s.connection === 'online');
-  const [text, setText] = useState('');
-  const images = useAttachments();
+  // Kept while you look elsewhere: back on New thread (or the same "Ask the …"), it is still there.
+  const { text, setText, images, forget } = useDraft(`new:${initialRole ?? ''}`);
   const lead = roles.find((r) => r.isLead)?.name ?? 'gm';
   // Every new thread goes to the lead, who brings in the specialists (or @ one). From search,
   // "Ask the Developer" starts it with that agent instead.
@@ -63,6 +63,8 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const submit = () => {
     if ((!text.trim() && !images.files.length) || blocked || !online || images.processing || getState().view.name !== 'new') return;
     setError('');
+    // Sent: a failed start comes back through startFailed, not as a draft.
+    forget();
     void createThread({
       text: text.trim(),
       files: images.files,

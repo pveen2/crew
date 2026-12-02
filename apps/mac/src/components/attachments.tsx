@@ -296,3 +296,19 @@ export function LocalMessageImages({ files }: { files: File[] }) {
     </div>
   );
 }
+
+// What was being written in a composer that is not on screen, by composer: back on it, it is still there.
+const drafts = new Map<string, { text: string; files: File[] }>();
+
+/** A composer's text and attachments, kept under `key` while you are elsewhere in the app. */
+export function useDraft(key: string) {
+  const [text, setText] = useState(() => drafts.get(key)?.text ?? '');
+  const images = useAttachments(drafts.get(key)?.files);
+  useEffect(() => {
+    if (text || images.files.length) drafts.set(key, { text, files: images.files });
+    else drafts.delete(key);
+  }, [key, text, images.files]);
+  /** Sent, and the composer is left at once: nothing to bring back. */
+  const forget = () => drafts.delete(key);
+  return { text, setText, images, forget };
+}
