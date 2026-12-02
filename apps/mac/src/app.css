@@ -381,6 +381,38 @@ body,
   padding-top: var(--cr-space-150);
   margin-top: var(--cr-space-150);
 }
+.sidebar-mac-note {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  margin-top: var(--cr-space-150);
+  padding: var(--cr-space-100) var(--cr-space-100) var(--cr-space-100) var(--cr-space-250);
+  border: 1px solid var(--cr-color-border-sidebar-divider);
+  border-radius: var(--cr-radius-200);
+  color: var(--cr-color-text-sidebar-secondary);
+}
+.sidebar-mac-note__open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--cr-font-size-325);
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-mac-note__open strong {
+  color: var(--cr-color-text-sidebar);
+  font-weight: 500;
+}
+.sidebar-mac-note__open:hover span {
+  text-decoration: underline;
+}
 .sidebar-conn {
   display: flex;
   align-items: center;
