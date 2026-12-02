@@ -205,12 +205,11 @@ export function App() {
  * Folding, the page rides the sidebar's edge; opening, it stays put and the sidebar moves in.
  */
 function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: boolean) {
-  const first = useRef(true);
+  // The fold state last laid out: only a change animates (not the first render, nor Strict Mode's replay).
+  const was = useRef(collapsed);
   useLayoutEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (was.current === collapsed) return;
+    was.current = collapsed;
     const el = ref.current;
     // On a phone the sidebar is a drawer over the page; with reduced motion nothing animates.
     if (!el || isPhone() || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -229,6 +228,7 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
     const done = () => {
       clearTimeout(timer);
       sidebar.removeEventListener('transitionend', onEnd);
+      window.removeEventListener('resize', done);
       el.classList.remove('workspace--pinned', 'workspace--pinned-open');
       el.style.removeProperty('--workspace-pinned-width');
     };
@@ -236,6 +236,8 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
       if (e.target === sidebar && (e.propertyName === 'flex-basis' || e.propertyName === 'width')) done();
     };
     sidebar.addEventListener('transitionend', onEnd);
+    // The window resized mid-way: the final width is no longer known, so the page just follows again.
+    window.addEventListener('resize', done);
     // In case the transition never ends (interrupted, or the window was hidden): its longest duration, and a bit.
     const ms = Math.max(0, ...getComputedStyle(sidebar).transitionDuration.split(',').map((d) => parseFloat(d) * (d.trim().endsWith('ms') ? 1 : 1000)));
     timer = window.setTimeout(done, ms + 200);
