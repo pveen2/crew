@@ -43,10 +43,23 @@ contextBridge.exposeInMainWorld('crewHost', {
     return () => ipcRenderer.removeListener('crew:ask-url', listener);
   },
   setLinkTarget: (target) => ipcRenderer.invoke('crew:link-target-set', target),
+  /** ⌘T (File → New Tab); returns an unsubscribe. */
+  onNewTab: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:new-tab', listener);
+    return () => ipcRenderer.removeListener('crew:new-tab', listener);
+  },
   /** Web links clicked anywhere in the app; returns an unsubscribe. */
   onOpenUrl: (cb) => {
     const listener = (_e, url) => cb(url);
     ipcRenderer.on('crew:open-url', listener);
     return () => ipcRenderer.removeListener('crew:open-url', listener);
   },
+  /** ⌘W (File → Close Tab); returns an unsubscribe. */
+  onCloseTab: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:close-tab', listener);
+    return () => ipcRenderer.removeListener('crew:close-tab', listener);
+  },
+  closeWindow: () => ipcRenderer.invoke('crew:close-window'),
 });

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { Button, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
+import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, ensureDoc, sendMessage, loadDocs, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
-import { Markdown, MoreMenu, RoleFace, ago, useRoleLabel } from './common';
+import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, openBlankTab, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
 import { DocNotes } from './DocNotes';
@@ -81,8 +81,16 @@ interface WebviewElement extends HTMLWebViewElement {
 /** "ads.meta.com", "https://…" or "glossier ads" → a URL to load. */
 function toUrl(input: string): string {
   const text = input.trim();
-  if (/^https?:\/\//i.test(text)) return text;
-  if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(text)) return `https://${text}`;
+  const valid = (url: string) => {
+    try {
+      return Boolean(new URL(url).hostname);
+    } catch {
+      return false;
+    }
+  };
+  if (/^https?:\/\//i.test(text) && valid(text)) return text;
+  if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(text) && valid(`https://${text}`)) return `https://${text}`;
+  // Anything else (also a half-typed "https://") is a search.
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
 }
 
@@ -119,18 +127,29 @@ function WebDoc({
       setNav((n) => ({ ...n, back: view.canGoBack(), forward: view.canGoForward() }));
       if (/^https?:/.test(url)) updateWebPreview(threadId, doc.id, { content: url });
     };
+    // A new page: the old page's favicon goes until this one reports its own.
+    const navigated = (e: Event) => {
+      sync();
+      if ((e as Event & { isMainFrame?: boolean }).isMainFrame !== false) updateWebPreview(threadId, doc.id, { icon: undefined });
+    };
     const title = (e: Event) => updateWebPreview(threadId, doc.id, { title: (e as Event & { title: string }).title });
+    const icon = (e: Event) => {
+      const url = (e as Event & { favicons: string[] }).favicons.find((f) => /^https:/i.test(f));
+      if (url) updateWebPreview(threadId, doc.id, { icon: url });
+    };
     const start = () => setNav((n) => ({ ...n, loading: true }));
     const stop = () => setNav((n) => ({ ...n, loading: false }));
-    view.addEventListener('did-navigate', sync);
+    view.addEventListener('did-navigate', navigated);
     view.addEventListener('did-navigate-in-page', sync);
     view.addEventListener('page-title-updated', title);
+    view.addEventListener('page-favicon-updated', icon);
     view.addEventListener('did-start-loading', start);
     view.addEventListener('did-stop-loading', stop);
     return () => {
-      view.removeEventListener('did-navigate', sync);
+      view.removeEventListener('did-navigate', navigated);
       view.removeEventListener('did-navigate-in-page', sync);
       view.removeEventListener('page-title-updated', title);
+      view.removeEventListener('page-favicon-updated', icon);
       view.removeEventListener('did-start-loading', start);
       view.removeEventListener('did-stop-loading', stop);
     };
@@ -151,7 +170,13 @@ function WebDoc({
             void ref.current?.loadURL(url);
           }}
         >
-          <input aria-label="Address" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} />
+          <input
+            aria-label="Address"
+            value={address}
+            spellCheck={false}
+            onChange={(e) => setAddress(e.target.value)}
+            onFocus={(e) => e.target.select()}
+          />
         </form>
         {notes.button}
         <IconButton
@@ -166,6 +191,37 @@ function WebDoc({
         <webview ref={ref} src={src} partition="persist:crew-browser" {...({ allowpopups: 'true' } as object)} />
         {notes.layer}
       </div>
+    </div>
+  );
+}
+
+/** A new browser tab: just the address field. Once a URL is in, the tab becomes a WebDoc. */
+function BlankTab({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId: string; hidden?: boolean }) {
+  const [address, setAddress] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!hidden) input.current?.focus();
+  }, [hidden]);
+  return (
+    <div className="web-tab" hidden={hidden}>
+      <InlineStack gap="100" paddingBlock="200" paddingInline="400" className="preview-bar">
+        <form
+          className="web-address"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!address.trim()) return;
+            const url = toUrl(address);
+            let title = url;
+            try {
+              title = new URL(url).hostname.replace(/^www\./, '');
+            } catch {}
+            updateWebPreview(threadId, doc.id, { content: url, title });
+          }}
+        >
+          <input ref={input} aria-label="Address" placeholder="Search or type a URL" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
+        </form>
+      </InlineStack>
+      <div className="doc-frame web-frame web-frame--blank" />
     </div>
   );
 }
@@ -212,9 +268,18 @@ async function prepareHtml(html: string, threadId: string | undefined, offline =
     csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:");
     parsed.head.prepend(csp);
   }
-  for (const a of parsed.querySelectorAll('a[href], area[href]')) {
-    // A named target (not _blank): main.cjs opens preview links in the browser tab without asking.
-    if (/^https?:\/\//i.test(a.getAttribute('href') ?? '')) a.setAttribute('target', 'crew-preview');
+  // In the Mac app a named target (not _blank) lets main.cjs open preview links in the browser tab
+  // without asking. Elsewhere (the web app, shared pages) they stay new tabs. noopener either way:
+  // a named target would otherwise give the page a window.opener and reuse one tab for every link.
+  // The URL is read as the browser follows it: spaces and tabs dropped, relative to a <base>.
+  const hasBase = !!parsed.querySelector('base[href]');
+  for (const a of parsed.querySelectorAll<HTMLAnchorElement | HTMLAreaElement>('a[href], area[href]')) {
+    const url = hasBase ? a.href : (a.getAttribute('href') ?? '').replace(/[\t\n\r]/g, '').trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+    a.setAttribute('target', window.crewHost ? 'crew-preview' : '_blank');
+    const rel = new Set((a.getAttribute('rel') ?? '').split(/\s+/).filter(Boolean));
+    rel.add('noopener');
+    a.setAttribute('rel', [...rel].join(' '));
   }
   const style = parsed.createElement('style');
   style.setAttribute('data-crew', '');
@@ -344,9 +409,8 @@ export function DocView({ doc, device = 'desktop', threadId, offline = false }: 
 }
 
 /**
- * A document from the thread, read as a page in place of the chat: back to the thread, the
- * thread's name and the doc's, its source and Approve. With several docs, a menu next to the
- * doc's name switches. ⌘J slides the chat out on its left.
+ * A document from the thread, read as a page in place of the chat: back to the thread, its name,
+ * then a tab for every doc and browser page open in it, and Share. ⌘J slides the chat out on its left.
  */
 export function DocPage({
   threadId,
@@ -395,33 +459,22 @@ export function DocPage({
           </Tip>
         )}
         <IconButton icon="chevronLeft" label="Back to the thread (Esc)" onClick={() => togglePreview(false)} />
-        <nav className="doc-crumbs" aria-label="Breadcrumb">
-          <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
-            {threadTitle}
-          </button>
-          <span className="doc-crumbs__sep" aria-hidden="true">
-            /
-          </span>
-          <span className="doc-crumbs__doc" aria-current="page">
-            {doc?.title}
-          </span>
-        </nav>
-        {docs.length > 1 ? (
-          <MoreMenu
-            label="Other documents in this thread"
-            icon="chevronDown"
-            items={[...docs].reverse().map((d) => ({ label: d.title, onSelect: () => selectPreview(threadId, d.id) }))}
-          />
-        ) : null}
-        <span className="cr-spacer" />
+        <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
+          {threadTitle}
+        </button>
+        <DocTabs threadId={threadId} docs={docs} shownId={doc?.id} />
         {doc ? <DocShare doc={doc} /> : null}
       </PanelHeader>
       {/* Every browser tab stays mounted, hidden when another doc is shown, so its page and history survive. */}
       {docs
         .filter((d) => d.format === 'web')
-        .map((d) => (
-          <WebDoc key={d.id} doc={d} threadId={threadId} hidden={d.id !== doc?.id} askSessionId={askSessionId} onAsked={onAsked} />
-        ))}
+        .map((d) =>
+          d.content ? (
+            <WebDoc key={d.id} doc={d} threadId={threadId} hidden={d.id !== doc?.id} askSessionId={askSessionId} onAsked={onAsked} />
+          ) : (
+            <BlankTab key={d.id} doc={d} threadId={threadId} hidden={d.id !== doc?.id} />
+          ),
+        )}
       {doc && doc.format !== 'web' ? (
         <>
           {/* A Markdown doc's source line sits in the page column, above the title. */}
@@ -452,6 +505,79 @@ export function DocPage({
         </>
       ) : null}
     </Panel>
+  );
+}
+
+/** A tab's icon: the page's favicon, a link for a browser tab without one, else a document. */
+function TabIcon({ doc }: { doc: PreviewDoc }) {
+  // The icon that failed to load, not the tab: the next page's icon still shows.
+  const [broken, setBroken] = useState<string | null>(null);
+  // A new page (the icon cleared first) tries again, also an icon that failed before.
+  if (!doc.icon && broken) setBroken(null);
+  if (doc.icon && doc.icon !== broken) return <img className="doc-tab__favicon" src={doc.icon} alt="" referrerPolicy="no-referrer" onError={() => setBroken(doc.icon ?? null)} />;
+  return <Icon name={doc.format === 'web' ? 'link' : 'document'} size={13} />;
+}
+
+/**
+ * The doc page's tabs, oldest on the left like a browser: every doc and browser tab open in the
+ * thread. Click shows one, × (or a middle click) closes it, + opens an empty browser tab.
+ */
+function DocTabs({ threadId, docs, shownId }: { threadId: string; docs: PreviewDoc[]; shownId?: string }) {
+  const strip = useRef<HTMLDivElement>(null);
+  // The tab on screen is never scrolled out of sight.
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>('.doc-tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [shownId, docs.length]);
+  const tabButtons = () => [...(strip.current?.querySelectorAll<HTMLButtonElement>('.doc-tab__main') ?? [])];
+  const close = (id: string, byKeyboard = false) => {
+    const at = docs.findIndex((d) => d.id === id);
+    const next = docs[at + 1] ?? docs[at - 1];
+    closePreview(threadId, id, id === shownId, next?.id);
+    // Closed from the keyboard: focus goes to the tab that took its place, not to the page.
+    if (byKeyboard && next) requestAnimationFrame(() => tabButtons()[docs.indexOf(next) - (docs.indexOf(next) > at ? 1 : 0)]?.focus());
+  };
+  // ← and → move between tabs, Home and End to the ends.
+  const onKeyDown = (e: KeyboardEvent) => {
+    const list = tabButtons();
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const to = e.key === 'ArrowRight' ? at + 1 : e.key === 'ArrowLeft' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : null;
+    if (to == null || !list[to]) return;
+    e.preventDefault();
+    list[to].focus();
+  };
+  return (
+    <div className="doc-tabs">
+      <div ref={strip} className="doc-tabs__strip" role="tablist" aria-label="Open tabs" onKeyDown={onKeyDown}>
+        {docs.map((d) => {
+          const active = d.id === shownId;
+          return (
+            <div key={d.id} className={`doc-tab${active ? ' is-active' : ''}`} title={d.format === 'web' && d.content ? `${d.title}\n${d.content}` : d.title}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className="doc-tab__main cr-focusable"
+                onClick={() => selectPreview(threadId, d.id)}
+                onAuxClick={(e) => {
+                  if (e.button === 1) close(d.id);
+                }}
+              >
+                <TabIcon doc={d} />
+                <span className="doc-tab__title">{d.title}</span>
+              </button>
+              <button type="button" className="doc-tab__close cr-focusable" aria-label={`Close ${d.title}`} onClick={(e) => close(d.id, e.detail === 0)}>
+                <Icon name="close" size={11} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {/* Browser tabs are the Mac app's (Electron's <webview>). */}
+      {window.crewHost ? (
+        <IconButton icon="plus" label="New browser tab" shortcut="mod+t" iconSize={14} className="doc-tabs__new" onClick={() => openBlankTab(threadId)} />
+      ) : null}
+    </div>
   );
 }
 

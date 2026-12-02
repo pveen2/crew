@@ -6,13 +6,13 @@
 // popover, the tray and the keys. Notes live here, per browser tab, until they are sent.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { Button, Icon, Text, Tip } from '@crew/ui';
+import { Button, Icon, Text, Tip, toast } from '@crew/ui';
 import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 import { Toggle } from '@ui-sdk/react/toggle';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { Keys, NoteBar, NotesTray } from './NoteBar';
 import { flightOf, startFlight, takeError, type Flight } from './notesFlight';
-import { sendMessage, type PageNoteEvent } from '../store';
+import { getState, sendMessage, type PageNoteEvent } from '../store';
 
 type Pick = Extract<PageNoteEvent, { type: 'pick' }>;
 type Rect = { x: number; y: number; width: number; height: number };
@@ -39,6 +39,21 @@ interface Draft {
 }
 
 /** A tab's notes while the app is open, also when the doc page is left and opened again. */
+/** A send that failed after its browser tab was closed: says so, with Retry. */
+function reportLostSend(key: string, flight: Flight): void {
+  toast.error({
+    title: 'Page notes not sent',
+    description: takeError(key) ?? 'Could not send. Try again.',
+    action: {
+      label: 'Retry',
+      onAction: () => {
+        const again = flight.retry();
+        void again.done.then((ok) => (ok ? undefined : reportLostSend(key, again)));
+      },
+    },
+  });
+}
+
 const keptNotes = new Map<string, { notes: PageNote[]; message: string }>();
 
 /** Where to crop around a pick: a small thing with some of its surroundings, a large one around the click. */
@@ -238,7 +253,12 @@ export function usePageNotes({
       setBusy(true);
       setError('');
       void flight.done.then((ok) => {
-        if (!mounted.current) return;
+        if (!mounted.current) {
+          // The tab was closed meanwhile: nowhere to show the error, and no way back to it but this.
+          const gone = !getState().extraPreviews[threadId]?.some((d) => d.id === tabId);
+          if (!ok && gone) reportLostSend(key, flight);
+          return;
+        }
         if (ok) {
           for (const id of flight.ids) crops.current.delete(id);
           setNotes((list) => list.filter((n) => !flight.ids.has(n.id)).map((n, i) => ({ ...n, n: i + 1 })));
@@ -251,7 +271,7 @@ export function usePageNotes({
         setBusy(false);
       });
     },
-    [key, setNotes],
+    [key, setNotes, threadId, tabId],
   );
 
   // Opened again while its notes were being sent: the same send, not a second one. A send that
@@ -371,8 +391,9 @@ export function usePageNotes({
   // out of text fields, and a dialog (⌘K) pauses them. The page reports its own keys (above).
   const on = () => active && supported;
   const toggle = () => setCommenting((v) => !v);
+  // ⌘⇧C is the one to show: it also works from the page and from a text field. C is a quick extra.
+  useShortcut('mod+shift+c', toggle, { when: on, allowInInput: true, description: 'Comment on the page' });
   useShortcut('c', toggle, { when: on, description: 'Comment on the page' });
-  useShortcut('mod+shift+c', toggle, { when: on, description: 'Comment on the page' });
   useShortcut('mod+shift+enter', () => latest.current.send(), { when: () => on() && notesRef.current.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut('escape', () => setCommenting(false), { when: () => on() && commenting && !draftRef.current, description: 'Stop commenting' });
   useShortcut(']', () => latest.current.step(1), { when: () => on() && commenting, description: 'Next note' });
@@ -399,7 +420,7 @@ export function usePageNotes({
   }, [draft?.id, draft?.editing, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const button = supported ? (
-    <Tip content={commenting ? 'Stop commenting' : 'Comment on the page'} shortcut="c">
+    <Tip content={commenting ? 'Stop commenting' : 'Comment on the page'} shortcut="mod+shift+c">
       <Toggle pressed={commenting} onPressedChange={setCommenting} className="cr-button cr-button--secondary cr-button--slim page-notes-toggle">
         <Icon name="comment" size={13} />
         Comment

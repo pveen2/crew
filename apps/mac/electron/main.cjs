@@ -416,6 +416,47 @@ ipcMain.handle('crew:open-external', (event, url) => {
   if (typeof url === 'string' && isWebUrl(url)) return shell.openExternal(url);
 });
 
+/**
+ * The menu bar: Electron's own, plus ⌘T (File → New Tab: a browser tab in the open thread) and ⌘W. That is File → Close Tab, which closes the doc or
+ * browser tab open in the window (the app decides); with none open, the window closes.
+ */
+function setMenu() {
+  const isMac = process.platform === 'darwin';
+  const newTab = {
+    label: 'New Tab',
+    accelerator: 'CmdOrCtrl+T',
+    click: (_item, win) => {
+      if (win && !win.isDestroyed() && isAppUrl(win.webContents.getURL())) win.webContents.send('crew:new-tab');
+    },
+  };
+  const closeTab = {
+    label: 'Close Tab',
+    accelerator: 'CmdOrCtrl+W',
+    click: (_item, win) => {
+      if (!win || win.isDestroyed()) return;
+      // A page that is not the app (it failed to load): no tabs to close, so the window.
+      if (isAppUrl(win.webContents.getURL())) win.webContents.send('crew:close-tab');
+      else win.close();
+    },
+  };
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(isMac ? [{ role: 'appMenu' }] : []),
+      { label: 'File', submenu: [newTab, closeTab, { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', role: 'close' }] },
+      { role: 'editMenu' },
+      { role: 'viewMenu' },
+      { role: 'windowMenu' },
+      // macOS puts its menu search here.
+      { role: 'help', submenu: [{ label: 'Crew on GitHub', click: () => shell.openExternal('https://github.com/pveen2/crew') }] },
+    ]),
+  );
+}
+
+ipcMain.handle('crew:close-window', (event) => {
+  if (!fromAppFrame(event)) return;
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
+
 /** The browser tab's session: pages get no permissions (camera, notifications, location, …). */
 function hardenBrowserSession() {
   const ses = session.fromPartition(BROWSER_PARTITION);
@@ -452,7 +493,8 @@ function showContextMenu(win, contents, params, openInCrew, inBrowserTab = false
   if (link && isWebUrl(link)) {
     items.push(
       { label: 'Open Link in Browser', click: () => shell.openExternal(link) },
-      { label: 'Open Link in Crew', click: () => openInCrew(link) },
+      // Sign-in pages always go to the system browser (needsOwnBrowser).
+      ...(needsOwnBrowser(link) ? [] : [{ label: 'Open Link in Crew', click: () => openInCrew(link) }]),
       { label: 'Copy Link', click: () => clipboard.writeText(link) },
       { type: 'separator' },
     );
@@ -573,6 +615,14 @@ function createWindow(openHash) {
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
     guest.on('context-menu', (_ev, params) => showContextMenu(win, guest, params, openUrl, true));
+    // ⌘T and ⌘W in a browser tab: a page could take the keys before the menu sees them, so they are caught here.
+    guest.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control) return;
+      const channel = { t: 'crew:new-tab', w: 'crew:close-tab' }[input.key.toLowerCase()];
+      if (!channel) return;
+      e.preventDefault();
+      if (!input.isAutoRepeat && !win.isDestroyed()) win.webContents.send(channel);
+    });
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.
     guest.setWindowOpenHandler(({ url, disposition }) => {
@@ -839,6 +889,7 @@ app.whenReady().then(() => {
   }
   if (process.platform === 'darwin') app.dock?.setIcon(ICON);
   hardenBrowserSession();
+  setMenu();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

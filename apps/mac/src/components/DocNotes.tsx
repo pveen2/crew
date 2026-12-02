@@ -163,13 +163,20 @@ export function DocNotes({
     CSS.highlights?.delete('crew-quote');
   };
 
-  const pick = () => {
+  /** The selected text in this doc, if any. */
+  const selection = () => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
     const range = sel.getRangeAt(0);
-    if (!area.current?.contains(range.commonAncestorContainer)) return;
+    if (!area.current?.contains(range.commonAncestorContainer)) return null;
     const passage = sel.toString().trim();
-    if (!passage) return;
+    return passage ? { range, passage } : null;
+  };
+
+  const pick = () => {
+    const found = selection();
+    if (!found) return;
+    const { range, passage } = found;
     setPicked({ passage: passage.slice(0, 1200), range: range.cloneRange() });
     setNote('');
     setError('');
@@ -299,6 +306,8 @@ export function DocNotes({
   const latest = useRef({ notes, picked, selected, send, step, remove });
   latest.current = { notes, picked, selected, send, step, remove };
   const has = () => latest.current.notes.length > 0;
+  // ⌘⇧C comments, as on pages: here it opens the note bar for the text selected with the keyboard.
+  useShortcut('mod+shift+c', () => pick(), { when: () => !latest.current.picked && !!selection(), description: 'Comment on the selected text' });
   useShortcut('mod+shift+enter', () => latest.current.send(), { when: has, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut(']', () => latest.current.step(1), { when: has, description: 'Next note' });
   useShortcut('[', () => latest.current.step(-1), { when: has, description: 'Previous note' });

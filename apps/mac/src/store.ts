@@ -115,6 +115,10 @@ declare global {
       onAskUrl?: (cb: (url: string) => void) => () => void;
       /** Saves where thread links open from now on; null asks again. */
       setLinkTarget?: (target: 'crew' | 'browser' | null) => Promise<void>;
+      onNewTab?: (cb: () => void) => () => void;
+      /** ⌘W (File → Close Tab); returns an unsubscribe. */
+      onCloseTab?: (cb: () => void) => () => void;
+      closeWindow?: () => Promise<void>;
       /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
       pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
       onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
@@ -187,6 +191,8 @@ export interface PreviewDoc {
   artifactId?: string;
   from: string;
   ts: number;
+  /** A browser tab's favicon, once the page has one. */
+  icon?: string;
 }
 
 export interface AppState {
@@ -199,8 +205,8 @@ export interface AppState {
   signingIn: Record<string, true>;
   /** A sign-in running on the server (the app shows its link and code). */
   serverLogin: ServerLogin | null;
-  /** A clicked web link waiting for "Open in Browser" or "Open in Crew" (LinkPrompt). */
-  askUrl: string | null;
+  /** A web link clicked in a thread, waiting for "Open in Browser" or "Open in Crew" (LinkPrompt). */
+  askUrl: { url: string; threadId: string } | null;
   serverLoginError: string | null;
   threads: Record<string, Thread>;
   /** Closed threads, shown under Done. */
@@ -1690,12 +1696,22 @@ export async function openLinkedDoc(hash = location.hash, since = place()): Prom
 export function openAsPreview(threadId: string, doc: PreviewDoc): void {
   set((s) => {
     const list = (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== doc.id);
+    // Opened again after its tab was closed: it is back.
+    const closed = { ...(s.closedPreviews[threadId] ?? {}) };
+    delete closed[doc.id];
     return {
       extraPreviews: { ...s.extraPreviews, [threadId]: [...list, doc] },
+      closedPreviews: { ...s.closedPreviews, [threadId]: closed },
       preview: { ...s.preview, [threadId]: doc.id },
       previewOpen: true,
     };
   });
+}
+
+let tabCount = 0;
+/** A browser tab's id: unique also for two tabs opened in the same millisecond. */
+function newTabId(): string {
+  return `web-${Date.now()}-${++tabCount}`;
 }
 
 /** Opens a web link in a browser tab of the open thread's preview panel, or in the system browser. */
@@ -1710,33 +1726,86 @@ export function openUrl(url: string): void {
   try {
     title = new URL(url).hostname.replace(/^www\./, '');
   } catch {}
-  openAsPreview(view.threadId, { id: `web-${Date.now()}`, title, format: 'web', content: url, from: '', ts: Date.now() });
+  openAsPreview(view.threadId, { id: newTabId(), title, format: 'web', content: url, from: '', ts: Date.now() });
 }
 
 /** A web link clicked in a thread: asks where it opens. Outside a thread there is no browser tab. */
 export function askOpenUrl(url: string): void {
   if (state.view.name !== 'thread') openExternal(url);
-  else set({ askUrl: url });
+  else set({ askUrl: { url, threadId: state.view.threadId } });
 }
 
-/** The answer to the link prompt; `always` keeps it for the next links. */
-export function answerAskUrl(target: 'crew' | 'browser' | null, always = false): void {
-  const url = state.askUrl;
+/** The answer to the link prompt (null: not opened). LinkPrompt saves "Always" itself. */
+export function answerAskUrl(target: 'crew' | 'browser' | null): void {
+  const ask = state.askUrl;
   set({ askUrl: null });
-  if (!url || !target) return;
-  if (always) void window.crewHost?.setLinkTarget?.(target);
-  if (target === 'browser') openExternal(url);
-  else openUrl(url);
+  if (!ask || !target) return;
+  if (target === 'browser') openExternal(ask.url);
+  else openUrl(ask.url);
 }
 
 /** A browser tab moved to another page or got its title; keeps its place in the tab order. */
-export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string }): void {
+export function updateWebPreview(threadId: string, id: string, patch: { title?: string; content?: string; icon?: string }): void {
   set((s) => ({
     extraPreviews: {
       ...s.extraPreviews,
       [threadId]: (s.extraPreviews[threadId] ?? []).map((d) => (d.id === id ? { ...d, ...patch } : d)),
     },
   }));
+}
+
+/** An empty browser tab, its address field waiting for a URL or a search. */
+export function openBlankTab(threadId: string): void {
+  openAsPreview(threadId, { id: newTabId(), title: 'New tab', format: 'web', content: '', from: '', ts: Date.now() });
+}
+
+/** ⌘T: a new browser tab in the thread on screen (the Mac app only: the web app has no browser tab). */
+export function newTabHere(): void {
+  if (!window.crewHost) return;
+  if (state.view.name === 'thread') openBlankTab(state.view.threadId);
+}
+
+/**
+ * Closes a tab of the doc page. A browser tab is gone for good; a doc from the thread comes back
+ * when it is opened again from the chat. `shown`: it was on screen, and `next` is shown instead;
+ * with no tab left the chat comes back.
+ */
+export function closePreview(threadId: string, id: string, shown: boolean, next?: string): void {
+  // The lead's chat may have been left on this tab (closed now from a specialist's): it reopens on the neighbour.
+  const kept = docPlaces[threadId];
+  if (kept?.doc === id) saveDocPlace(threadId, next ? { ...kept, doc: next } : undefined);
+  set((s) => {
+    const web = (s.extraPreviews[threadId] ?? []).some((d) => d.id === id && d.format === 'web');
+    return {
+      ...(web
+        ? { extraPreviews: { ...s.extraPreviews, [threadId]: (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== id) } }
+        : { closedPreviews: { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true as const } } }),
+      ...(shown ? { preview: { ...s.preview, [threadId]: next } } : {}),
+      ...(shown && !next ? { previewOpen: false, chatBeside: false } : {}),
+    };
+  });
+}
+
+/**
+ * ⌘W: closes the doc or browser tab open in the thread on screen, as a browser closes a tab. The
+ * next tab shows, or the chat when it was the last. False when none is open (the window closes).
+ */
+export function closeOpenTab(): boolean {
+  const view = state.view;
+  if (view.name !== 'thread' || !state.previewOpen) return false;
+  const threadId = view.threadId;
+  // The same tabs, in the same order, as usePreviewDocs(threadId, true).
+  const closed = state.closedPreviews[threadId] ?? {};
+  const fromEvents = (state.details[threadId]?.events ?? []).flatMap((e) => (e.type === 'preview' ? [{ id: e.previewId, ts: e.ts }] : []));
+  const open = [...fromEvents, ...(state.extraPreviews[threadId] ?? [])].filter((d) => !closed[d.id]).sort((a, b) => a.ts - b.ts).map((d) => d.id);
+  if (open.length === 0) return false;
+  const selected = state.preview[threadId];
+  const id = selected && open.includes(selected) ? selected : open[open.length - 1];
+  const at = open.indexOf(id);
+  const rest = open.filter((x) => x !== id);
+  const next = rest[Math.min(at, rest.length - 1)];
+  closePreview(threadId, id, true, next);
+  return true;
 }
 
 /** Opens the share dialog of a thread, or closes it (null). */

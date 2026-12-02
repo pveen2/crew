@@ -9,7 +9,7 @@
 // (loaded with --plugin-dir .agents); no CLAUDE.md or .claude/ folder.
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate, type StdinHandle } from './process.ts';
@@ -34,10 +34,43 @@ function claudeEnv(): Record<string, string> {
   env.MCP_TOOL_TIMEOUT = String(60 * 60 * 1000);
   env.MCP_TIMEOUT = String(30 * 1000);
   env.DISABLE_AUTOUPDATER = '1';
-  // No auto-memory: it writes under CLAUDE_CONFIG_DIR, which is a deny path, so every
+  // No auto-memory: it writes under CLAUDE_CONFIG_DIR, where agents may not write, so every
   // attempt is refused. Agents keep what they know in AGENTS.md and the team's docs.
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   return env;
+}
+
+// Folders Claude Code makes in its config folder, some only once they are first used.
+const CONFIG_DIRS = [
+  'backups', 'bridge-spawn', 'cache', 'chrome', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans',
+  'plugins', 'session-env', 'sessions', 'shell-snapshots', 'skills', 'state', 'tasks', 'telemetry', 'todos', 'usage-data',
+];
+
+/**
+ * Crew's Claude config folder (CLAUDE_CONFIG_DIR): no agent writes in it, and none reads it,
+ * except projects/<session>/tool-results/. Claude Code saves an answer too big to show there and
+ * has the agent Read or Grep it. The sign-in (.credentials.json), .claude.json and any other file
+ * with a dot in its name stay unreadable, including ones made later, as do Claude Code's folders
+ * and, in projects/, conversation logs, memory and task results. Saved answers come from every
+ * thread, so only agents without web access get this (they cannot send another thread's store
+ * data out). Not used with a shared engine home either: then the folder is the owner's own
+ * ~/.claude, denied as a whole.
+ */
+function configFolderDeny(dir: string): string[] {
+  // Edit rules cover every tool that writes files, Read rules every tool that reads them (Glob
+  // and Grep too); only these two kinds match paths (Claude Code 2.1).
+  const deny = [`Edit(/${dir})`, `Edit(/${dir}/**)`];
+  let present: string[] = [];
+  try {
+    present = readdirSync(dir).filter((f) => f !== 'projects');
+  } catch {
+    // Not made yet.
+  }
+  const hidden = ['*.*', ...new Set([...CONFIG_DIRS, ...present])].flatMap((e) => [`${dir}/${e}`, `${dir}/${e}/**`]);
+  // Conversation logs, also kept as <session>.jsonl.superseded-<time>.
+  hidden.push(...['**/*.jsonl*', '**/memory/**', '**/subagents/**', '**/mcp-tasks/**'].map((g) => `${dir}/projects/${g}`));
+  deny.push(...hidden.map((p) => `Read(/${p})`));
+  return deny;
 }
 
 function toolResultText(content: unknown): string {
@@ -81,7 +114,8 @@ export const claudeCode: EngineAdapter = {
     const deny: string[] = [];
     for (const p of opts.denyPaths) {
       // Claude Code writes absolute paths as //abs; cover the path itself and anything below it.
-      for (const tool of ['Read', 'Edit', 'Write', 'Glob', 'Grep']) deny.push(`${tool}(/${p})`, `${tool}(/${p}/**)`);
+      if (p === paths.engines.claude && !sharedEngineHome && !opts.webAccess) deny.push(...configFolderDeny(p));
+      else for (const tool of ['Read', 'Edit', 'Write', 'Glob', 'Grep']) deny.push(`${tool}(/${p})`, `${tool}(/${p}/**)`);
     }
     const settings: Record<string, unknown> = { permissions: { deny } };
     if (code) {
