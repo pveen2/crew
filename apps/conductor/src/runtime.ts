@@ -1087,16 +1087,19 @@ export class Runtime {
     const mentions = [...new Set((opts.mentions ?? []).map((m) => String(m).toLowerCase().trim()))].filter(
       (m) => /^[^@\s]+@[^@\s]+$/.test(m) && m !== by,
     );
-    if (by) {
+    // Writing joins the thread (you and whoever you tagged), and answers whoever tagged you here.
+    // Only once the message is accepted: a refused one changes nobody's threads.
+    const takePart = () => {
+      if (!by) return;
       this.joinThread(threadId, [by, ...mentions]);
-      // Writing in the thread answers whoever tagged you here.
       for (const item of this.store.openMentions(threadId, by)) this.resolveInbox(item.id);
-    }
+    };
 
     // A message to people only (@Juliette, is this OK?): the agent holds off until
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
       const attachmentsHeld = saveAttachments(threadId, uploads);
+      takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
@@ -1125,6 +1128,7 @@ export class Runtime {
     }
     // Saved first: a refused upload must leave the question open for a retry.
     const attachments = saveAttachments(threadId, uploads);
+    takePart();
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
     const answered = Boolean(question);

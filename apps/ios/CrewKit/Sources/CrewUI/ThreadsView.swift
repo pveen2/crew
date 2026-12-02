@@ -12,7 +12,12 @@ struct ThreadsView: View {
   @State private var action = Action()
 
   private var open: [CrewThread] {
-    model.sortedThreads.filter { !mineOnly || model.me == nil || $0.createdBy == model.me || ($0.people ?? []).contains(model.me!) }
+    model.sortedThreads.filter { t in
+      guard mineOnly, let me = model.me else { return true }
+      // Left: not mine any more, even if I started it.
+      if (t.left ?? []).contains(me) { return false }
+      return t.createdBy == me || (t.people ?? []).contains(me)
+    }
   }
 
   var body: some View {

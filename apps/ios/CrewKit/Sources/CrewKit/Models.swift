@@ -45,6 +45,8 @@ public struct CrewThread: Codable, Sendable, Hashable, Identifiable {
   public var usage: Usage?
   public var createdBy: String?
   public var people: [String]?
+  /// Team server: who left the thread. Not in their threads, even if they started it.
+  public var left: [String]?
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,6 +63,7 @@ public struct CrewThread: Codable, Sendable, Hashable, Identifiable {
     usage = try c.decodeIfPresent(Usage.self, forKey: .usage)
     createdBy = try c.decodeIfPresent(String.self, forKey: .createdBy)
     people = try c.decodeIfPresent([String].self, forKey: .people)
+    left = try c.decodeIfPresent([String].self, forKey: .left)
   }
 }
 

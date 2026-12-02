@@ -775,7 +775,19 @@ function onMessage(msg: ServerMessage): void {
           threads[msg.thread.id] = msg.thread;
           delete done[msg.thread.id];
         }
-        return { threads, done };
+        // An older done thread lives only in its details: keep who is in it current there too.
+        const d = s.details[msg.thread.id];
+        const details = d ? { ...s.details, [msg.thread.id]: { ...d, thread: msg.thread } } : s.details;
+        // Docs' Mine reads who is in a doc's thread from the doc: someone joined or left.
+        let docs = s.docs;
+        if (docs && Object.values(docs).some((doc) => doc.threadId === msg.thread.id)) {
+          docs = { ...docs };
+          for (const doc of Object.values(docs)) {
+            if (doc.threadId !== msg.thread.id || doc.threadCreatedBy === undefined) continue;
+            docs[doc.id] = { ...doc, threadCreatedBy: msg.thread.createdBy ?? null, threadPeople: msg.thread.people ?? [], threadLeft: msg.thread.left ?? [] };
+          }
+        }
+        return { threads, done, details, docs };
       });
       scheduleStateRefresh();
       break;
@@ -1543,14 +1555,10 @@ export async function followThread(threadId: string): Promise<void> {
   onMessage({ kind: 'thread', thread });
 }
 
-/** Sent when you leave a thread, so its composer turns back into Join thread. */
-export const LEFT_THREAD = 'crew:left-thread';
-
 /** Leave a thread: it goes out of your threads (even one you started) until you write in it or join again. */
 export async function leaveThread(threadId: string): Promise<void> {
   const { thread } = await api<{ thread: Thread }>('POST', `/api/threads/${threadId}/leave`);
   onMessage({ kind: 'thread', thread });
-  window.dispatchEvent(new CustomEvent(LEFT_THREAD, { detail: threadId }));
 }
 
 /** Go ahead: the agent stops waiting for the people it held off for. */

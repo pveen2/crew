@@ -33,7 +33,6 @@ import {
   personName,
   followThread,
   isMine,
-  LEFT_THREAD,
   releaseThread,
   sendTyping,
   removeQueuedMessage,
@@ -1058,14 +1057,14 @@ function ThreadComposer({
     if (t.left?.includes(me)) return false;
     return t.archived || t.createdBy === me || Boolean(t.people?.includes(me));
   });
-  // Leaving undoes a Join from earlier in this view.
+  // Leaving (here, or in another window) undoes a Join from earlier in this view.
+  const leftNow = useApp((s) => {
+    const t = s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread;
+    return Boolean(me && t?.left?.includes(me));
+  });
   useEffect(() => {
-    const onLeft = (e: Event) => {
-      if ((e as CustomEvent<string>).detail === threadId) setJoinedHere(false);
-    };
-    window.addEventListener(LEFT_THREAD, onLeft);
-    return () => window.removeEventListener(LEFT_THREAD, onLeft);
-  }, [threadId]);
+    if (leftNow) setJoinedHere(false);
+  }, [leftNow]);
   const mentions = useMemo<MentionOption[]>(
     () => [
       ...(leadOwns
