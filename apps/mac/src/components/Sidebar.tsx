@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
+import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
@@ -417,6 +418,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           )}
         </div>
 
+        {offerMacApp && <MacAppNote />}
+
         {/* Only shown when something is off; being connected is the normal state. */}
         {connection !== 'online' && (
           <div className="sidebar-footer">
@@ -433,6 +436,40 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         )}
       </div>
     </nav>
+  );
+}
+
+/** Closed "get the Mac app" note, kept on this device. */
+const MAC_NOTE_KEY = 'crew.sidebar.macNoteClosed';
+
+/** In a browser on a Mac: a small note that the app exists. Opens Settings, where the install is. */
+function MacAppNote() {
+  const [closed, setClosed] = useState(() => {
+    try {
+      return localStorage.getItem(MAC_NOTE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  if (closed) return null;
+  const close = () => {
+    setClosed(true);
+    try {
+      localStorage.setItem(MAC_NOTE_KEY, '1');
+    } catch {
+      // Not kept: it shows again next time.
+    }
+  };
+  return (
+    <div className="sidebar-mac-note">
+      <button type="button" className="sidebar-mac-note__open cr-focusable" onClick={() => navigate({ name: 'settings' })}>
+        <Icon name="download" size={14} />
+        <span>
+          <strong>On a Mac?</strong> Get the app
+        </span>
+      </button>
+      <IconButton tone="dark" icon="close" iconSize={12} label="Hide" onClick={close} />
+    </div>
   );
 }
 
