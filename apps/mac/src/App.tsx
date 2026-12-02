@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
@@ -27,6 +27,8 @@ export function App() {
   const phone = useIsPhone();
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const [searching, setSearching] = useState(false);
+  const workspace = useRef<HTMLDivElement>(null);
+  usePinWhileFolding(workspace, collapsed);
   // A tool the team uses that is not signed in: its agents cannot work until it is.
   const connections = useApp((s) => s.connections);
   const brokenAll = useMemo(() => connections.filter((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0), [connections]);
@@ -171,7 +173,7 @@ export function App() {
       />
       {/* Always there on a phone so it can fade in, and follow a swipe (swipe.ts). */}
       <div className={`nav-backdrop${navOpen ? ' nav-backdrop--open' : ''}`} aria-hidden onClick={() => toggleNav(false)} />
-      <div className="workspace" inert={navOpen && phone}>
+      <div ref={workspace} className="workspace" inert={navOpen && phone}>
         {connection === 'offline' && (
           <Banner tone="caution" icon="wifiOff">
             {startError ?? (window.crewHost?.startConductor
@@ -216,4 +218,51 @@ export function App() {
       </div>
     </div>
   );
+}
+
+/**
+ * Folding the sidebar (⌘B) animates its width. Left alone, the page beside it would re-lay itself
+ * out on every frame: text rewraps, the Docs grid changes its number of columns halfway and every
+ * card rescales. Instead the page takes its final width at once: one layout, then only motion.
+ * Folding, the page rides the sidebar's edge; opening, it stays put and the sidebar moves in.
+ */
+function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: boolean) {
+  // The fold state last laid out: only a change animates (not the first render, nor Strict Mode's replay).
+  const was = useRef(collapsed);
+  useLayoutEffect(() => {
+    if (was.current === collapsed) return;
+    was.current = collapsed;
+    const el = ref.current;
+    // On a phone the sidebar is a drawer over the page; with reduced motion nothing animates.
+    if (!el || isPhone() || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const sidebar = el.parentElement?.querySelector<HTMLElement>('.sidebar');
+    if (!sidebar) return;
+    // Where the sidebar is now (mid-way, if ⌘B came again before it finished) and where it ends.
+    const css = getComputedStyle(el);
+    const rail = parseFloat(css.getPropertyValue('--cr-width-sidebar-rail')) || 48;
+    const panel = parseFloat(css.getPropertyValue('--cr-width-sidebar')) || 256;
+    const end = rail + (collapsed ? 0 : panel);
+    const width = el.getBoundingClientRect().width + sidebar.getBoundingClientRect().width - end;
+    el.style.setProperty('--workspace-pinned-width', `${width}px`);
+    el.classList.add('workspace--pinned');
+    el.classList.toggle('workspace--pinned-open', !collapsed);
+    let timer = 0;
+    const done = () => {
+      clearTimeout(timer);
+      sidebar.removeEventListener('transitionend', onEnd);
+      window.removeEventListener('resize', done);
+      el.classList.remove('workspace--pinned', 'workspace--pinned-open');
+      el.style.removeProperty('--workspace-pinned-width');
+    };
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target === sidebar && (e.propertyName === 'flex-basis' || e.propertyName === 'width')) done();
+    };
+    sidebar.addEventListener('transitionend', onEnd);
+    // The window resized mid-way: the final width is no longer known, so the page just follows again.
+    window.addEventListener('resize', done);
+    // In case the transition never ends (interrupted, or the window was hidden): its longest duration, and a bit.
+    const ms = Math.max(0, ...getComputedStyle(sidebar).transitionDuration.split(',').map((d) => parseFloat(d) * (d.trim().endsWith('ms') ? 1 : 1000)));
+    timer = window.setTimeout(done, ms + 200);
+    return done;
+  }, [collapsed, ref]);
 }

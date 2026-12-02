@@ -450,6 +450,20 @@ body,
   flex-direction: column;
   gap: var(--cr-gap-window);
 }
+/* While the sidebar folds or opens: the page at its final width (see usePinWhileFolding in App.tsx).
+   Folding, it rides the sidebar's edge and comes in from the right; opening, it stays where it will
+   end and the sidebar moves in beside it. What doesn't fit yet is clipped. */
+/* clip, not hidden: no scroll container, so focusing a card past the edge can't scroll the page sideways. */
+.workspace--pinned {
+  overflow: clip;
+}
+.workspace--pinned-open {
+  align-items: flex-end;
+}
+.workspace--pinned > * {
+  width: var(--workspace-pinned-width);
+  min-width: var(--workspace-pinned-width);
+}
 .panes {
   flex: 1 1 auto;
   min-height: 0;
