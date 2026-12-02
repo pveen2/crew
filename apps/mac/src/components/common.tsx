@@ -273,7 +273,7 @@ function knownToolStatus(tool: string): string | undefined {
   if (n === 'skill') return 'Using a skill';
   if (n === 'save_artifact') return 'Saving the work';
   if (n === 'show_preview') return 'Putting a draft in the preview';
-  if (/browser/.test(n)) return 'Using the browser';
+  if (/^(browser|agent[_-]?browser)$/.test(n) || /^browser_(navigate|click|type|snapshot|screenshot|open)/.test(n)) return 'Using the browser';
   return undefined;
 }
 

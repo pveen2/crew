@@ -103,9 +103,10 @@ function isSubagentTool(name: string, agents: Record<string, string>): boolean {
 function buildItems(events: CrewEvent[], session: Session, team: Record<string, string>): Item[] {
   const items: Item[] = [];
   // Who the lead asked in this thread counts too: an agent since taken off the team is still a
-  // colleague here, not a raw "crew.store_manager" tool call next to its own row.
-  const agents: Record<string, string> = { ...team };
-  for (const e of events) if (e.type === 'subagent_started' && !(e.role in agents)) agents[e.role] = e.role;
+  // colleague here, not a raw "crew.store_manager" tool call next to its own row. Only through
+  // Crew's own tools (mcp__crew__…), so an engine's built-in web_search is never taken for one.
+  const pastAgents = new Set(events.flatMap((e) => (e.type === 'subagent_started' && !Object.hasOwn(team, e.role) ? [e.role.replace(/-/g, '_')] : [])));
+  const isAsk = (name: string) => isSubagentTool(name, team) || (name.startsWith('mcp__crew__') && pastAgents.has(name.slice('mcp__crew__'.length)));
   const chat = chatEvents(events, session);
   // A reply to a question card shows inside that card. Not when it carries
   // images or was never delivered: then it stays a bubble of its own.
@@ -137,7 +138,7 @@ function buildItems(events: CrewEvent[], session: Session, team: Record<string, 
     }
     if (e.type === 'tool_result' || e.type === 'subagent_done') continue; // shown inside their call / card
     if (e.type === 'message_delivery') continue; // shown as the owner message's label
-    if (e.type === 'tool_call' && (HIDDEN_TOOLS.test(e.name) || isSubagentTool(e.name, agents))) continue;
+    if (e.type === 'tool_call' && (HIDDEN_TOOLS.test(e.name) || isAsk(e.name))) continue;
     if (e.type === 'turn_done' && e.status === 'done') continue;
     if (e.type === 'turn_started' && !e.callerRole && !e.resumed) continue;
     const last = items.at(-1);
