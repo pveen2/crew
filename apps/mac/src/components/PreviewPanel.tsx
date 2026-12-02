@@ -116,6 +116,15 @@ function WebDoc({
   // Load the first URL once; later navigation is the page's own, and `content` only remembers it.
   const [src] = useState(doc.content);
   const [address, setAddress] = useState(doc.content);
+  // Typed in the address field and not gone yet: a page changing its own URL does not overwrite it.
+  const editing = useRef(false);
+  const pageUrl = () => {
+    try {
+      return ref.current?.getURL() || address;
+    } catch {
+      return address;
+    }
+  };
   const [nav, setNav] = useState({ back: false, forward: false, loading: true });
 
   useEffect(() => {
@@ -123,7 +132,7 @@ function WebDoc({
     if (!view) return;
     const sync = () => {
       const url = view.getURL();
-      setAddress(url);
+      if (!editing.current) setAddress(url);
       setNav((n) => ({ ...n, back: view.canGoBack(), forward: view.canGoForward() }));
       if (/^https?:/.test(url)) updateWebPreview(threadId, doc.id, { content: url });
     };
@@ -166,6 +175,7 @@ function WebDoc({
           onSubmit={(e) => {
             e.preventDefault();
             const url = toUrl(address);
+            editing.current = false;
             setAddress(url);
             void ref.current?.loadURL(url);
           }}
@@ -174,8 +184,24 @@ function WebDoc({
             aria-label="Address"
             value={address}
             spellCheck={false}
-            onChange={(e) => setAddress(e.target.value)}
+            onChange={(e) => {
+              editing.current = true;
+              setAddress(e.target.value);
+            }}
             onFocus={(e) => e.target.select()}
+            onKeyDown={(e) => {
+              // Esc: what was typed goes, the page's address comes back.
+              if (e.key !== 'Escape' || !editing.current) return;
+              e.preventDefault();
+              editing.current = false;
+              setAddress(pageUrl());
+            }}
+            onBlur={() => {
+              // Left without going: the field shows where the page is again.
+              if (!editing.current) return;
+              editing.current = false;
+              setAddress(pageUrl());
+            }}
           />
         </form>
         {notes.button}
