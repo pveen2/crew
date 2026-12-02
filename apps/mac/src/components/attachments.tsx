@@ -300,15 +300,26 @@ export function LocalMessageImages({ files }: { files: File[] }) {
 // What was being written in a composer that is not on screen, by composer: back on it, it is still there.
 const drafts = new Map<string, { text: string; files: File[] }>();
 
-/** A composer's text and attachments, kept under `key` while you are elsewhere in the app. */
-export function useDraft(key: string) {
-  const [text, setText] = useState(() => drafts.get(key)?.text ?? '');
-  const images = useAttachments(drafts.get(key)?.files);
+/** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
+export function useDraft(key: string | null) {
+  const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
+  const images = useAttachments(key ? drafts.get(key)?.files : undefined);
   useEffect(() => {
+    if (!key) return;
     if (text || images.files.length) drafts.set(key, { text, files: images.files });
     else drafts.delete(key);
   }, [key, text, images.files]);
   /** Sent, and the composer is left at once: nothing to bring back. */
-  const forget = () => drafts.delete(key);
-  return { text, setText, images, forget };
+  const forget = () => {
+    if (key) drafts.delete(key);
+  };
+  /** A message went out: out of the kept draft too, for a composer closed while it was sending. */
+  const sent = (sentText: string, sentFiles: File[]) => {
+    const kept = key ? drafts.get(key) : undefined;
+    if (!key || !kept) return;
+    const left = { text: kept.text === sentText ? '' : kept.text, files: kept.files.filter((f) => !sentFiles.includes(f)) };
+    if (left.text || left.files.length) drafts.set(key, left);
+    else drafts.delete(key);
+  };
+  return { text, setText, images, forget, sent };
 }

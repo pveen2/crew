@@ -222,7 +222,8 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
       <div className="composer-dock">
         <DmComposer
           ref={composer}
-          draftKey="dm:new"
+          // Not kept: a draft for one person must not turn up addressed to another.
+          draftKey={null}
           placeholder={to.length ? `Message ${to.map((e) => personName(e, people)).join(', ')}` : 'Start a new message'}
           disabled={!to.length}
           autoFocus={false}
@@ -366,8 +367,8 @@ function Bubble({ message: m, grouped }: { message: DmMessage; grouped: boolean 
 const DmComposer = forwardRef<
   HTMLTextAreaElement,
   {
-    /** Where the half-written message is kept while you are elsewhere. */
-    draftKey: string;
+    /** Where the half-written message is kept while you are elsewhere (null: not kept). */
+    draftKey: string | null;
     placeholder: string;
     disabled?: boolean;
     autoFocus?: boolean;
@@ -375,7 +376,7 @@ const DmComposer = forwardRef<
   }
 >(function DmComposer({ draftKey, placeholder, disabled, autoFocus = true, onSend }, outer) {
   const online = useApp((s) => s.connection === 'online');
-  const { text, setText, images } = useDraft(draftKey);
+  const { text, setText, images, sent } = useDraft(draftKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -397,6 +398,7 @@ const DmComposer = forwardRef<
     try {
       await onSend(sentText.trim(), sentFiles, clientId.current);
       clientId.current = newClientId();
+      sent(sentText, sentFiles);
       // Only what was sent goes: anything written while it was sending stays.
       setText((t) => (t === sentText ? '' : t));
       if (images.files === sentFiles) images.clear();
