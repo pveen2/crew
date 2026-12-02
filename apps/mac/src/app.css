@@ -2019,6 +2019,12 @@ body,
     padding: var(--cr-space-300) var(--cr-space-400);
   }
 }
+/* document.css gives a phone-sized page 16px of side padding. */
+@media (max-width: 480px) {
+  .share-header--slim .share-header__inner {
+    padding-inline: var(--cr-space-400);
+  }
+}
 
 /* ------------------------------------------------------------------ people (team server) */
 

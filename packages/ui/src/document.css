@@ -46,11 +46,6 @@
 :where(p, ul, ol, table, blockquote) {
   margin: 0 0 var(--cr-space-400);
 }
-/* The line under the title. */
-:where(h1 + p) {
-  font-size: 17px;
-  color: var(--cr-color-text-secondary);
-}
 :where(li + li) {
   margin-top: 0.6em;
 }
@@ -101,16 +96,15 @@
 }
 
 /* One reading column: text at about 70 characters, card grids and tables a step
-   wider, both centred. Only for what sits at the top of the page (or of one
-   <main>/<article> around it), so an agent's own layout keeps its widths. */
-:where(body, body > main, body > article) > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr, pre, figure, .crew-lede, .crew-note) {
-  max-width: var(--cr-width-content);
-  margin-inline: auto;
+   wider (1040px: four 240px cards a row), both centred. Only for what sits at the
+   top of the page or of its top-level wrappers, so an agent's own layout keeps its
+   widths. Centred with side margins, not max-width + auto margins: a child of an
+   agent's flex column still stretches to the column's width. */
+:where(body, body > header, body > main, body > article, body > section, body > footer, body > main > section, body > article > section) > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr, pre, figure, .crew-lede, .crew-note) {
+  margin-inline: max(0px, (100% - var(--cr-width-content)) / 2);
 }
-/* 1040px: four 240px cards in a row. */
-:where(body, body > main, body > article) > :where(.crew-grid, .crew-stats, table) {
-  max-width: 1040px;
-  margin-inline: auto;
+:where(body, body > header, body > main, body > article, body > section, body > footer, body > main > section, body > article > section) > :where(.crew-grid, .crew-stats, table) {
+  margin-inline: max(0px, (100% - 1040px) / 2);
 }
 
 /* ------------------------------------------------------------------ parts */
@@ -197,13 +191,13 @@
   line-height: var(--cr-line-height-normal);
   color: var(--cr-color-text-secondary);
 }
-.crew-card-body :where(h2, h3, h4) {
+:where(.crew-card-body h2, .crew-card-body h3, .crew-card-body h4) {
   font-size: var(--cr-font-size-375);
   letter-spacing: 0;
   line-height: var(--cr-line-height-snug);
   color: var(--cr-color-text);
 }
-.crew-card-body :where(a) {
+:where(.crew-card-body a) {
   overflow-wrap: anywhere;
 }
 .crew-card-body > * {

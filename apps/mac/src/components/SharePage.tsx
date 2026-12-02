@@ -63,10 +63,16 @@ export function SharePage({ token }: { token: string }) {
 
 const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
+/** A Markdown doc that starts with a top heading (`# Title`, or Title over a line of =), after any comments. */
+const opensWithTitle = (md: string) => /^(?:\s|<!--[\s\S]*?-->)*(?:#[ \t]|[^\n]+\n=+[ \t]*(?:\n|$))/.test(md);
+
+/** An HTML doc that shows an h1 (one inside a <template> is never shown). */
+const hasHeading = (html: string) => new DOMParser().parseFromString(html, 'text/html').body.querySelector('h1') !== null;
+
 /** A shared doc: the one version the link points at. */
 function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
   // Most docs open with their own title: then the header is one quiet line, not a second title.
-  const ownTitle = doc.format === 'markdown' ? /^\s*# /.test(doc.content) : /<h1[\s>]/i.test(doc.content);
+  const ownTitle = doc.format === 'markdown' ? opensWithTitle(doc.content) : hasHeading(doc.content);
   return (
     <div className="share-page share-page--doc cr-root">
       <header className={`share-header${ownTitle ? ' share-header--slim' : ''}`}>

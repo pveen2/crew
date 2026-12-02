@@ -272,9 +272,10 @@ async function prepareHtml(html: string, threadId: string | undefined, shareToke
   if (followApp) {
     // In the thread the page has no margin of its own and no background: the frame gives both.
     const fit = parsed.createElement('style');
-    // Chat-sized text: a page's reading size (document.css) is for the doc view.
+    // Chat-sized text: a page's reading size (document.css) is for the doc view. In :where(), so the
+    // page's own html rule still wins.
     fit.textContent =
-      'html{font-size:var(--cr-font-size-350);line-height:var(--cr-line-height-normal)}html,body{background:transparent!important;margin:0!important}body{padding:16px!important;max-width:none!important}';
+      ':where(html){font-size:var(--cr-font-size-350);line-height:var(--cr-line-height-normal)}html,body{background:transparent!important;margin:0!important}body{padding:16px!important;max-width:none!important}';
     parsed.head.append(fit);
   }
   if (offline) {
