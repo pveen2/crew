@@ -30,6 +30,7 @@ interface Entry {
 const SHORTCUTS: { keys: string; label: string; where?: string }[] = [
   { keys: '⌘K', label: 'Search, and what you can do here' },
   { keys: '⌘N', label: 'New thread' },
+  { keys: '⌘⇧N', label: 'New message', where: 'On a team server' },
   { keys: '⌘⇧D', label: 'Mark the thread done', where: 'In a thread' },
   { keys: '⌘J', label: 'Show or hide the chat beside a doc', where: 'With a doc open' },
   { keys: '⌘B', label: 'Show or hide the sidebar' },
@@ -249,6 +250,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       : [];
     const goEntries: Entry[] = [
       { value: 'go:new', label: 'New thread', icon: icon('plus'), keys: '⌘N', run: () => navigate({ name: 'new' }) },
+      ...(me ? [{ value: 'go:message', label: 'New message', keywords: ['dm', 'direct message', 'chat', 'person'], icon: icon('edit'), keys: '⌘⇧N', run: () => navigate({ name: 'message' }) }] : []),
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },

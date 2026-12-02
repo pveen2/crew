@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine } from '../store';
@@ -42,7 +42,6 @@ function SectionHeader({
   folded,
   first,
   onToggle,
-  action,
   unread,
 }: {
   label: string;
@@ -52,7 +51,6 @@ function SectionHeader({
   folded: boolean;
   first?: boolean;
   onToggle: () => void;
-  action?: ReactNode;
 }) {
   return (
     <div className={cx('sidebar-section', first && 'sidebar-section--first', folded && 'sidebar-section--folded')}>
@@ -64,7 +62,6 @@ function SectionHeader({
           <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} />
         </span>
       </button>
-      {action}
     </div>
   );
 }
@@ -485,9 +482,14 @@ function People({ folded, onToggle }: { folded: boolean; onToggle: () => void })
         unread={folded && unread > 0}
         folded={folded}
         onToggle={onToggle}
-        action={<IconButton tone="dark" size="sm" icon="edit" label="New message" pressed={view.name === 'message'} onClick={() => navigate({ name: 'message' })} />}
       />
       {!folded && list.map((d) => <DmRow key={d.id} dm={d} surface="dark" now={now} />)}
+      {/* No button on the heading: New message is ⇧⌘N and ⌘K. With no conversations yet, a quiet row starts one. */}
+      {!folded && list.length === 0 && (
+        <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'message' ? 'page' : undefined} onClick={() => navigate({ name: 'message' })}>
+          Message someone
+        </button>
+      )}
     </section>
   );
 }
@@ -576,22 +578,18 @@ function RailPeople({
         </button>
       }
     >
-      <div className="sidebar-peek__heading sidebar-peek__heading--action">
-        People
-        <IconButton
-          size="sm"
-          icon="edit"
-          label="New message"
+      <div className="sidebar-peek__heading">People</div>
+      {list.length === 0 && (
+        <button
+          type="button"
+          className="sidebar-peek__more cr-focusable"
           onClick={() => {
             close();
             navigate({ name: 'message' });
           }}
-        />
-      </div>
-      {list.length === 0 && (
-        <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
-          No messages yet.
-        </Text>
+        >
+          Message someone
+        </button>
       )}
       {list.slice(0, PEEK_DMS).map((d) => (
         <DmRow key={d.id} dm={d} surface="light" now={now} onOpen={close} />
