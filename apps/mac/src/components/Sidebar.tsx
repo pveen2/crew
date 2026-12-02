@@ -553,7 +553,8 @@ function ThreadRow({
   // The pile beside the title: the other people in it, then the agents, overlapping; two at most and a
   // count of the rest, so the title keeps its room.
   const everyone = [...others.map((p) => ({ person: p })), ...(thread?.roles ?? []).map((r) => ({ role: r }))];
-  const shown = everyone.slice(0, ROW_FACES);
+  // A "+1" would take the room of the face it hides: show that face instead.
+  const shown = everyone.slice(0, everyone.length === ROW_FACES + 1 ? ROW_FACES + 1 : ROW_FACES);
   const hidden = everyone.length - shown.length;
   const faces = shown.length ? (
     <span className="list-trailing face-pile row-faces">
@@ -561,7 +562,7 @@ function ThreadRow({
         'person' in f ? <PersonFace key={`p:${f.person}`} email={f.person} size={18} /> : <RoleFace key={`r:${f.role}`} role={f.role} size="xs" />,
       )}
       {hidden > 0 ? (
-        <span className="row-faces__more numeric" aria-label={`and ${hidden} more`}>
+        <span className="row-faces__more numeric" role="img" aria-label={`and ${hidden} more`}>
           +{hidden}
         </span>
       ) : null}
