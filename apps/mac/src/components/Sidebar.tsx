@@ -380,6 +380,19 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   );
 }
 
+/** One install at a time, shared by the full sidebar and the rail. */
+let installing = false;
+const installListeners = new Set<() => void>();
+const setInstalling = (on: boolean) => {
+  installing = on;
+  for (const l of installListeners) l();
+};
+const useInstalling = () =>
+  useSyncExternalStore(
+    (l) => (installListeners.add(l), () => installListeners.delete(l)),
+    () => installing,
+  );
+
 /**
  * Shows while a new Crew is waiting (new commits on main, or a new release of the installed app).
  * Plain sidebar gray; the red dot says it is new, as on the rail's inbox. Clicking installs it
@@ -387,15 +400,22 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
  */
 function UpdateButton({ info, rail }: { info: UpdateInfo; rail?: boolean }) {
   const working = useApp((s) => s.activity.filter((a) => a.status === 'running').length);
-  const [busy, setBusy] = useState(false);
+  const busy = useInstalling();
   const title = info.title;
   const install = async () => {
+    if (installing) return;
     if (info.stopsAgents && working && !window.confirm(`${working} agent${working === 1 ? ' is' : 's are'} working. Updating restarts the conductor and stops them. Update now?`)) return;
-    setBusy(true);
-    // On success Crew quits and opens the new version.
-    const error = await window.crewHost!.updateApply();
-    setBusy(false);
-    if (error) window.alert(`Could not update:\n${error}`);
+    setInstalling(true);
+    let error: string | null;
+    try {
+      error = await window.crewHost!.updateApply();
+    } catch (err) {
+      error = String(err);
+    }
+    // On success Crew quits and opens the new version: stay busy until it does.
+    if (!error) return;
+    setInstalling(false);
+    window.alert(`Could not update:\n${error}`);
   };
   if (rail) {
     return (

@@ -117,6 +117,8 @@ body,
 .sidebar-rail-item .cr-dot--notification {
   top: var(--cr-space-100);
   right: var(--cr-space-100);
+  /* A click on the dot goes to the button under it. */
+  pointer-events: none;
 }
 /* The threads and chats icons: hover shows them in a card beside the rail (HoverPeek). */
 .sidebar-rail-threads {
