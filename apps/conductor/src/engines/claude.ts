@@ -43,7 +43,7 @@ function claudeEnv(): Record<string, string> {
 // Folders Claude Code makes in its config folder, some only once they are first used.
 const CONFIG_DIRS = [
   'backups', 'bridge-spawn', 'cache', 'chrome', 'debug', 'downloads', 'file-history', 'ide', 'paste-cache', 'plans',
-  'plugins', 'session-env', 'sessions', 'shell-snapshots', 'skills', 'state', 'tasks', 'telemetry', 'todos',
+  'plugins', 'session-env', 'sessions', 'shell-snapshots', 'skills', 'state', 'tasks', 'telemetry', 'todos', 'usage-data',
 ];
 
 /**
@@ -51,8 +51,10 @@ const CONFIG_DIRS = [
  * except projects/<session>/tool-results/. Claude Code saves an answer too big to show there and
  * has the agent Read or Grep it. The sign-in (.credentials.json), .claude.json and any other file
  * with a dot in its name stay unreadable, including ones made later, as do Claude Code's folders
- * and, in projects/, conversation logs and memory. Not used with a shared engine home: then
- * the folder is the owner's own ~/.claude, denied as a whole.
+ * and, in projects/, conversation logs, memory and task results. Saved answers come from every
+ * thread, so only agents without web access get this (they cannot send another thread's store
+ * data out). Not used with a shared engine home either: then the folder is the owner's own
+ * ~/.claude, denied as a whole.
  */
 function configFolderDeny(dir: string): string[] {
   // Edit rules cover every tool that writes files, Read rules every tool that reads them (Glob
@@ -65,7 +67,8 @@ function configFolderDeny(dir: string): string[] {
     // Not made yet.
   }
   const hidden = ['*.*', ...new Set([...CONFIG_DIRS, ...present])].flatMap((e) => [`${dir}/${e}`, `${dir}/${e}/**`]);
-  hidden.push(...['**/*.jsonl', '**/memory/**', '**/subagents/**'].map((g) => `${dir}/projects/${g}`));
+  // Conversation logs, also kept as <session>.jsonl.superseded-<time>.
+  hidden.push(...['**/*.jsonl*', '**/memory/**', '**/subagents/**', '**/mcp-tasks/**'].map((g) => `${dir}/projects/${g}`));
   deny.push(...hidden.map((p) => `Read(/${p})`));
   return deny;
 }
@@ -111,7 +114,7 @@ export const claudeCode: EngineAdapter = {
     const deny: string[] = [];
     for (const p of opts.denyPaths) {
       // Claude Code writes absolute paths as //abs; cover the path itself and anything below it.
-      if (p === paths.engines.claude && !sharedEngineHome) deny.push(...configFolderDeny(p));
+      if (p === paths.engines.claude && !sharedEngineHome && !opts.webAccess) deny.push(...configFolderDeny(p));
       else for (const tool of ['Read', 'Edit', 'Write', 'Glob', 'Grep']) deny.push(`${tool}(/${p})`, `${tool}(/${p}/**)`);
     }
     const settings: Record<string, unknown> = { permissions: { deny } };
