@@ -127,11 +127,15 @@ export function NewMessageView({ initialTo }: { initialTo?: string }) {
   // Someone picked (or opened with them): on to the message. Clicking To: adds more people.
   const picked = useRef(0);
   useEffect(() => {
-    const more = to.length > picked.current;
-    picked.current = to.length;
-    if (!more || isPhone()) return;
-    // After the list has closed, which puts focus back in To: first.
-    const t = setTimeout(() => composer.current?.focus());
+    if (to.length <= picked.current || isPhone()) {
+      picked.current = to.length;
+      return;
+    }
+    // After the list has closed, which puts focus back in To: first. Counted once it ran (a cancelled one runs again).
+    const t = setTimeout(() => {
+      picked.current = to.length;
+      composer.current?.focus();
+    });
     return () => clearTimeout(t);
   }, [to.length]);
 
