@@ -737,6 +737,24 @@ body,
   margin: 0 auto;
   padding: var(--cr-space-250) var(--cr-space-500) var(--cr-space-450);
   background: linear-gradient(to top, var(--cr-color-bg-surface) calc(var(--dock-fill, var(--cr-space-450)) + 24px), transparent 0);
+  /* The see-through part passes clicks to the messages under it; the box and its controls still take them. */
+  pointer-events: none;
+}
+.composer-dock :is(.cr-composer, button, a, input, textarea, select, label, [role='button'], [contenteditable]) {
+  pointer-events: auto;
+}
+/* A short chat still has the box at the bottom of the pane, and a focused link scrolls clear of it. */
+.pane-scroll:has(> .composer-dock) {
+  display: flex;
+  flex-direction: column;
+  scroll-padding-bottom: 120px;
+}
+.pane-scroll:has(> .composer-dock) > .chat {
+  flex: 0 0 auto;
+}
+.pane-scroll > .composer-dock {
+  flex: 0 0 auto;
+  margin-top: auto;
 }
 /* Approvals a specialist in this thread waits on, above the composer. */
 .thread-approvals {
