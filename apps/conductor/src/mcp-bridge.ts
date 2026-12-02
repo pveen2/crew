@@ -216,8 +216,15 @@ if (CAN_CODE) {
         description:
           "Push the theme in your checkout (repo/, including changes you have not committed) to the store's development theme, and get its preview link and theme editor link. " +
           'It is never the live theme. There is one development theme, so the link shows whichever branch was pushed last: push again right before you share a link. ' +
-          'Takes a minute or two. Look at the result in the preview yourself before you report it.',
-        inputSchema: {},
+          'Takes a minute or two. Look at the result in the preview yourself before you report it. ' +
+          'Whenever you share the preview link, share the theme editor link with it.',
+        inputSchema: {
+          path: z
+            .string()
+            .max(500)
+            .optional()
+            .describe('The storefront page your change shows on, so both links open there, e.g. /products/wakey-mask or /pages/contact?view=landing (an alternate template).'),
+        },
       },
       forward('theme_preview'),
     );
@@ -227,7 +234,8 @@ if (CAN_CODE) {
     {
       description:
         'A reviewer model from another vendor reads your changes against the base branch (uncommitted ones included) and the repo, and reports real problems with file:line. ' +
-        'Run it before open_pull_request, fix what it finds, and run it again after large fixes. Takes a few minutes.',
+        'open_pull_request refuses changes this has not reviewed: run it on your final changes, fix what it finds, and again after every fix. Takes a few minutes. ' +
+        'If it fails, do not work around it: tell the owner its error.',
       inputSchema: { focus: z.string().max(1000).optional().describe('Anything the reviewer should look at closely: a risky part, an edge case.') },
     },
     forward('code_review'),

@@ -297,6 +297,13 @@ export async function branchDiff(s: CodeSettings, workdir: string, sessionId: st
   return { stat, diff };
 }
 
+/** The tree of everything in the checkout now, uncommitted changes included: what a review saw, or a pull request would carry. */
+export async function stagedTree(workdir: string, sessionId: string, signal?: AbortSignal): Promise<string> {
+  const c = checkoutOf(workdir, sessionId);
+  await cg(c, ['add', '-A'], { signal });
+  return (await cg(c, ['write-tree'], { signal })).trim();
+}
+
 /** Files that make tools run code or change where they write. Left out of every snapshot. */
 const UNSAFE_NAMES = new Set(['.claude', '.codex', '.gemini', '.grok', '.cursor', '.mcp.json', 'shopify.theme.toml', '.shopify']);
 
@@ -341,6 +348,25 @@ export async function snapshot(workdir: string, sessionId: string, only?: string
 // ---------------------------------------------------------------------------
 // theme_preview
 
+/**
+ * The preview and theme editor links, both on `path` when given (a storefront path such as
+ * /pages/contact?view=landing, so the editor opens on that template). The editor link is built
+ * from the store and theme id when the CLI gives none (Shopify CLI 3 and 5 often leave it out).
+ */
+export function previewLinks(store: string, themeId: string, previewUrl: string, editorUrl: string, path?: string): { previewUrl: string; editorUrl: string } {
+  let preview = previewUrl;
+  if (path) {
+    const u = new URL(path, new URL(previewUrl).origin);
+    if (themeId) u.searchParams.set('preview_theme_id', themeId);
+    preview = u.toString();
+  }
+  if (!themeId) return { previewUrl: preview, editorUrl };
+  const handle = /^([a-z0-9][a-z0-9-]*)\.myshopify\.com$/i.exec(store)?.[1];
+  let editor = !path && editorUrl ? editorUrl : handle ? `https://admin.shopify.com/store/${handle}/themes/${themeId}/editor` : `https://${store}/admin/themes/${themeId}/editor`;
+  if (path) editor += `?previewPath=${encodeURIComponent(path)}`;
+  return { previewUrl: preview, editorUrl: editor };
+}
+
 let previewLock: Promise<unknown> = Promise.resolve();
 
 export interface PreviewResult {
@@ -357,7 +383,18 @@ export interface PreviewResult {
  * It pushes a snapshot, so the repo's shopify.theme.toml cannot change the target.
  * Auth: SHOPIFY_CLI_THEME_TOKEN (a Theme Access password) when set, else the CLI's own sign-in.
  */
-export async function themePreview(s: CodeSettings, workdir: string, sessionId: string, store: string | undefined, signal?: AbortSignal): Promise<PreviewResult> {
+export async function themePreview(
+  s: CodeSettings,
+  workdir: string,
+  sessionId: string,
+  store: string | undefined,
+  page: string | undefined,
+  signal?: AbortSignal,
+): Promise<PreviewResult> {
+  const path = page?.trim() || undefined;
+  if (path && (!path.startsWith('/') || path.startsWith('//') || /\s/.test(path) || path.length > 500)) {
+    throw new Error('path is a storefront path that starts with one /, for example /pages/contact?view=landing.');
+  }
   if (!s.themePath) throw new Error('This team has no theme: set code.theme.path in crew.config.ts.');
   if (!store) throw new Error('This team has no store: set shopify.store in crew.config.ts.');
   const c = checkoutOf(workdir, sessionId);
@@ -380,7 +417,8 @@ export async function themePreview(s: CodeSettings, workdir: string, sessionId: 
       // Shopify CLI 3 writes snake_case, CLI 5 camelCase.
       const previewUrl = t?.previewUrl ?? t?.preview_url;
       if (!previewUrl) throw new Error(`Unexpected output from shopify theme push: ${stdout.slice(0, 400)}`);
-      return { previewUrl, editorUrl: t?.editorUrl ?? t?.editor_url ?? '', themeId: String(t?.id ?? ''), branch };
+      const themeId = String(t?.id ?? new URL(previewUrl).searchParams.get('preview_theme_id') ?? '');
+      return { ...previewLinks(store, themeId, previewUrl, t?.editorUrl ?? t?.editor_url ?? '', path), themeId, branch };
     } catch (err) {
       const e = err as Error & { stderr?: string; stdout?: string; code?: string };
       if (signal?.aborted) throw new Error('Stopped.');
