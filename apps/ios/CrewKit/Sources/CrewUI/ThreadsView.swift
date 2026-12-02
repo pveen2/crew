@@ -11,13 +11,15 @@ struct ThreadsView: View {
   @State private var mineOnly = UserDefaults.standard.bool(forKey: "crew.mineOnly")
   @State private var action = Action()
 
-  private var open: [CrewThread] {
-    model.sortedThreads.filter { t in
-      guard mineOnly, let me = model.me else { return true }
-      // Left: not mine any more, even if I started it.
-      if (t.left ?? []).contains(me) { return false }
-      return t.createdBy == me || (t.people ?? []).contains(me)
-    }
+  private var open: [CrewThread] { model.sortedThreads.filter(shown) }
+  private var closed: [CrewThread] { model.sortedDone.filter(shown) }
+
+  /// Mine: I started it, wrote in it or was tagged, and did not leave it.
+  private func shown(_ t: CrewThread) -> Bool {
+    guard mineOnly, let me = model.me else { return true }
+    // Left: not mine any more, even if I started it.
+    if (t.left ?? []).contains(me) { return false }
+    return t.createdBy == me || (t.people ?? []).contains(me)
   }
 
   var body: some View {
@@ -33,9 +35,9 @@ struct ThreadsView: View {
             }
         }
       }
-      if !model.done.isEmpty {
+      if !closed.isEmpty {
         Section(isExpanded: $showClosed) {
-          ForEach(model.sortedDone.prefix(50)) { t in
+          ForEach(closed.prefix(50)) { t in
             NavigationLink(value: Route.thread(t.id)) { ThreadRow(thread: t) }
               .swipeActions(edge: .trailing) {
                 Button("Reopen", systemImage: "arrow.uturn.backward.circle") {
