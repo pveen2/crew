@@ -299,6 +299,8 @@ export function DocNotes({
   const latest = useRef({ notes, picked, selected, send, step, remove });
   latest.current = { notes, picked, selected, send, step, remove };
   const has = () => latest.current.notes.length > 0;
+  // ⌘⇧C comments, as on pages: here it opens the note bar for the text selected with the keyboard.
+  useShortcut('mod+shift+c', () => pick(), { when: () => !latest.current.picked, description: 'Comment on the selected text' });
   useShortcut('mod+shift+enter', () => latest.current.send(), { when: has, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut(']', () => latest.current.step(1), { when: has, description: 'Next note' });
   useShortcut('[', () => latest.current.step(-1), { when: has, description: 'Previous note' });

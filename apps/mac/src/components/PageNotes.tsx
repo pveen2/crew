@@ -371,8 +371,9 @@ export function usePageNotes({
   // out of text fields, and a dialog (⌘K) pauses them. The page reports its own keys (above).
   const on = () => active && supported;
   const toggle = () => setCommenting((v) => !v);
+  // ⌘⇧C is the one to show: it also works from the page and from a text field. C is a quick extra.
+  useShortcut('mod+shift+c', toggle, { when: on, allowInInput: true, description: 'Comment on the page' });
   useShortcut('c', toggle, { when: on, description: 'Comment on the page' });
-  useShortcut('mod+shift+c', toggle, { when: on, description: 'Comment on the page' });
   useShortcut('mod+shift+enter', () => latest.current.send(), { when: () => on() && notesRef.current.length > 0, allowInInput: true, description: 'Send the notes to the chat' });
   useShortcut('escape', () => setCommenting(false), { when: () => on() && commenting && !draftRef.current, description: 'Stop commenting' });
   useShortcut(']', () => latest.current.step(1), { when: () => on() && commenting, description: 'Next note' });
@@ -399,7 +400,7 @@ export function usePageNotes({
   }, [draft?.id, draft?.editing, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const button = supported ? (
-    <Tip content={commenting ? 'Stop commenting' : 'Comment on the page'} shortcut="c">
+    <Tip content={commenting ? 'Stop commenting' : 'Comment on the page'} shortcut="mod+shift+c">
       <Toggle pressed={commenting} onPressedChange={setCommenting} className="cr-button cr-button--secondary cr-button--slim page-notes-toggle">
         <Icon name="comment" size={13} />
         Comment
