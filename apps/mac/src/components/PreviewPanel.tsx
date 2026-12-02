@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
 import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
@@ -405,9 +405,17 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
   );
 }
 
+// How far down each Markdown doc was read: back from the chat or another tab, it opens there again.
+const docScrolls = new Map<string, number>();
+
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */
 export function DocView({ doc, device = 'desktop', threadId, shareToken }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el) el.scrollTop = docScrolls.get(doc.id) ?? 0;
+  }, [doc.id]);
   useEffect(() => {
     if (doc.format !== 'html') return;
     let live = true;
@@ -430,6 +438,8 @@ export function DocView({ doc, device = 'desktop', threadId, shareToken }: { doc
         // ⌘-click goes to the system browser.
         <div
           className="doc-scroll"
+          ref={scroller}
+          onScroll={(e) => docScrolls.set(doc.id, e.currentTarget.scrollTop)}
           onClick={(e) => {
             const a = (e.target as Element).closest?.('a[href]');
             if (!(a instanceof HTMLAnchorElement) || !/^https?:$/.test(a.protocol) || !window.crewHost) return;
