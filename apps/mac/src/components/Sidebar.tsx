@@ -3,7 +3,7 @@ import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
-import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
+import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -159,13 +159,15 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     if (ids.length) ensureThreads(ids);
   }, [unknown.join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const rest = useMemo(
+  const sorted = useMemo(
     () =>
       Object.values(threads)
         .filter((t) => isMine(t, me) && !waitingIds.has(t.id))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [threads, me, waitingIds],
   );
+  // Not re-sorted under the pointer: a status change elsewhere would move another thread into the row you click.
+  const { list: rest, holdProps } = useHeldOrder(sorted);
 
   /** Earliest start of running work per thread, for the "↻ 40s" meta. */
   const runningSince = useMemo(() => {
@@ -384,7 +386,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           </Text>
         </div>
 
-        <div className="sidebar-threads">
+        <div className="sidebar-threads" {...holdProps}>
           {tab === 'people' ? (
             <People />
           ) : (
