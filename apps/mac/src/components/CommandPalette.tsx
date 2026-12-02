@@ -5,7 +5,7 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
 import { dmName, getSelectedListRow, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
-import { RoleFace, age, closeWithUndo, reopen, useRoleLabels } from './common';
+import { RoleFace, age, closeWithUndo, reopen, roleLabel, useRoleLabels } from './common';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, docs: 4, done: 0 };
@@ -297,7 +297,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     // What was said: the newest match in each thread or DM, under its title.
     const messageEntries: Entry[] = hits.flatMap((h): Entry[] => {
       // A person by email (you, or a teammate), "you" on a Mac, else an agent's role.
-      const who = h.by === 'you' || h.by === me ? 'You' : h.by.includes('@') ? personName(h.by, people) : (labels[h.by] ?? h.by);
+      const who = h.by === 'you' || h.by === me ? 'You' : h.by.includes('@') ? personName(h.by, people) : roleLabel(labels, h.by);
       if (h.kind === 'dm') {
         const dm = dms[h.id];
         if (!dm) return [];

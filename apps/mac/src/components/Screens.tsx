@@ -343,7 +343,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
             const others = otherPeople(t, me);
             const detail = threadStatus(t, labels) || (showSpend ? usageLabel(t.usage) : '');
             // In All threads a closed one says so first, once ("Done", or "Done · $2.10"). In Done, every row is done: no word for it.
-            const status = which === 'all' ? (t.archived ? (detail ? `Done · ${detail}` : 'Done') : detail || 'Open') : detail;
+            const status = which === 'all' && t.archived ? (detail ? `Done · ${detail}` : 'Done') : detail;
             return (
               <div key={t.id} className="thread-row">
                 <ListItem
