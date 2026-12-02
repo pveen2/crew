@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, Tip, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Thread, Usage } from '@crew/protocol';
-import { closeThread, CLOSE_UNDO_MS, followThread, getState, leaveThread, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { closeThread, CLOSE_UNDO_MS, isPhone, followThread, getState, leaveThread, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -539,14 +539,14 @@ export function leave(threadId: string): void {
 
 /** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */
 export function closeWithUndo(threadId: string): void {
-  const title = getState().threads[threadId]?.title;
   const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
   let toastId = '';
   // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
   const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
   toastId = toast({
     title: 'Marked done',
-    description: title,
+    // The sidebar shows open threads only: say where a done one is found again.
+    description: isPhone() ? 'Search finds it again' : '⌘K finds it again',
     duration: CLOSE_UNDO_MS,
     action: { label: 'Undo', onAction: undo },
     // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.

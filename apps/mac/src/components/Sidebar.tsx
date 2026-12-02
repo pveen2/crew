@@ -97,6 +97,8 @@ function loadTab(): Tab {
 
 /** Threads in the folded rail's peek; the rest are a click away in the panel. */
 const PEEK_ROWS = 8;
+/** Faces on a thread row, people first. */
+const ROW_FACES = 4;
 
 /** Threads the sidebar loaded once to learn their title and owner (see Sidebar). */
 const askedForThread = new Set<string>();
@@ -249,7 +251,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         strong
         unread={items.some((i) => !inboxRead[i.id])}
         since={runningSince.get(threadId)}
-        ts={first.createdAt}
         now={now}
         me={me}
         showSpend={showSpend}
@@ -269,7 +270,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       thread={t}
       status={threadStatus(t, labels)}
       since={runningSince.get(t.id)}
-      ts={t.updatedAt}
       now={now}
       me={me}
       showSpend={showSpend}
@@ -335,23 +335,16 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             {waiting.length > 0 && <div className="sidebar-peek__heading sidebar-peek__heading--divided">Other threads</div>}
             {rest.length === 0 && (
               <Text variant="caption" tone="secondary" className="sidebar-peek__empty">
-                {waiting.length ? 'Nothing else is open.' : 'No threads yet. Start one with +.'}
+                {waiting.length ? 'Nothing else is open.' : doneCount ? 'All done. Search (⌘K) finds them.' : 'No threads yet. Start one with +.'}
               </Text>
             )}
             {rest.slice(0, PEEK_ROWS).map((t) => threadRow(t, 'light'))}
           </section>
-          {rest.length > PEEK_ROWS || doneCount > 0 ? (
+          {rest.length > PEEK_ROWS ? (
             <div className="sidebar-peek__footer">
-              {rest.length > PEEK_ROWS ? (
-                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => showAll('threads')}>
-                  {rest.length - PEEK_ROWS} more
-                </button>
-              ) : null}
-              {doneCount > 0 ? (
-                <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => { setPeek(false); navigate({ name: 'done' }); }}>
-                  Show done · {doneCount}
-                </button>
-              ) : null}
+              <button type="button" className="sidebar-peek__more cr-focusable" onClick={() => showAll('threads')}>
+                {rest.length - PEEK_ROWS} more
+              </button>
             </div>
           ) : null}
         </HoverPeek>
@@ -410,15 +403,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                       ? 'Nothing else is open.'
                       : me && Object.keys(threads).length
                         ? 'None of yours. Search (⌘K) finds the team’s.'
-                        : 'No threads yet. Start one with +.'}
+                        : doneCount
+                          ? 'All done. Search (⌘K) finds them.'
+                          : 'No threads yet. Start one with +.'}
                   </Text>
                 )}
                 {!threadsFolded && rest.map((t) => threadRow(t, 'dark'))}
-                {!threadsFolded && doneCount > 0 && (
-                  <button type="button" className="sidebar-more cr-focusable" aria-current={view.name === 'done' ? 'page' : undefined} onClick={() => navigate({ name: 'done' })}>
-                    Show done · {doneCount}
-                  </button>
-                )}
               </section>
             </>
           )}
@@ -538,7 +528,6 @@ function ThreadRow({
   strong,
   unread,
   since,
-  ts,
   now,
   me,
   showSpend,
@@ -553,7 +542,6 @@ function ThreadRow({
   strong?: boolean;
   unread?: boolean;
   since?: number;
-  ts: number;
   now: number;
   me: string | null;
   showSpend: boolean;
@@ -562,6 +550,21 @@ function ThreadRow({
 }) {
   const others = thread ? otherPeople(thread, me) : [];
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
+  // The pile beside the title: the other people in it, then the agents, overlapping; four at most, so the
+  // title keeps its room (a narrow phone drawer included).
+  const shownPeople = others.slice(0, 3);
+  const shownRoles = thread ? thread.roles.slice(0, Math.max(0, ROW_FACES - shownPeople.length)) : [];
+  const faces =
+    shownPeople.length || shownRoles.length ? (
+      <span className="list-trailing face-pile row-faces">
+        {shownPeople.map((p) => (
+          <PersonFace key={p} email={p} size={18} />
+        ))}
+        {shownRoles.map((r) => (
+          <RoleFace key={r} role={r} size="xs" />
+        ))}
+      </span>
+    ) : null;
   return (
     <ListItem
       surface={surface}
@@ -572,42 +575,31 @@ function ThreadRow({
       unread={unread}
       selected={selected}
       onClick={onClick}
+      // The faces on the title's line, no date (the list is newest first); a second line only when there is
+      // something to say (it asks you, it is working, what it spent): a quiet thread is one line, so a taller
+      // row is one to look at.
       meta={
-        since !== undefined ? (
+        since !== undefined || faces ? (
           <>
-            <Spinner size={11} label="Working" />
-            <span>{age(since, now)}</span>
+            {since !== undefined ? <Spinner size={11} label={`Working ${age(since, now)}`} /> : null}
+            {faces}
           </>
-        ) : (
-          age(ts, now)
-        )
+        ) : undefined
       }
       subtitle={
-        <>
-          <span className={strong ? 'sidebar-status-strong' : undefined}>{status}</span>
-          {spent ? (
-            <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
-              {status ? ' · ' : ''}
-              {spent}
-            </span>
-          ) : null}
-        </>
-      }
-      trailing={
-        thread && (others.length || thread.roles.length) ? (
-          // The same pile as the thread's header: the other people in it (up to three), then the agents (up to four), overlapping.
-          <span className="list-trailing face-pile row-faces">
-            {others.slice(0, 3).map((p) => (
-              <PersonFace key={p} email={p} size={18} />
-            ))}
-            {thread.roles.slice(0, 4).map((r) => (
-              <RoleFace key={r} role={r} size="xs" />
-            ))}
-          </span>
+        status || spent ? (
+          <>
+            <span className={strong ? 'sidebar-status-strong' : undefined}>{status}</span>
+            {spent ? (
+              <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
+                {status ? ' · ' : ''}
+                {spent}
+              </span>
+            ) : null}
+          </>
         ) : undefined
       }
     />
-
   );
 }
 
