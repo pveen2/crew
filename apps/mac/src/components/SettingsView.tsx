@@ -28,8 +28,8 @@ function NotificationsCard() {
   let help = `When Crew is not in front: an approval, a question, a tag, a message, or a thread of yours that finished. The number on ${where} counts what waits on you.`;
   // On, but the browser has not said yes yet: say why the button is there next to a switch that is on.
   if (notify && permission === 'default') help = 'They are on here, but your browser still has to allow them for this site.';
-  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings; the count on the tab still works.';
-  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications. The count on the tab still works.';
+  if (notify && permission === 'denied') help = 'Your browser blocks notifications for this site. Allow them in its site settings.';
+  if (notify && permission === 'unsupported') help = 'This browser cannot show notifications.';
   return (
     <Card>
       <InlineStack gap="400" className="settings-row">

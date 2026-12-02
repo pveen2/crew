@@ -3,6 +3,7 @@ import { useNavSwipe } from './swipe';
 import { Banner, Button, IconButton, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, webApp } from './store';
 import { closeWithUndo, reopen } from './components/common';
+import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { LinkPrompt } from './components/LinkPrompt';
@@ -33,9 +34,15 @@ export function App() {
   const [snoozed, setSnoozed] = useState<ReadonlySet<string>>(new Set());
   const keyOf = (c: { id: string; status: string }) => `${c.id}:${c.status}`;
   useEffect(() => {
-    const now = new Set(brokenAll.map(keyOf));
-    if ([...snoozed].some((k) => !now.has(k))) setSnoozed(new Set([...snoozed].filter((k) => now.has(k))));
-  }, [brokenAll]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Forgotten once that connection is seen working (or broken another way); a check that could not tell ('unknown') keeps it.
+    const status = new Map(connections.map((c) => [c.id, c.status]));
+    const keep = [...snoozed].filter((k) => {
+      const [id, was] = k.split(':');
+      const now = status.get(id as ConnectionStatus['id']);
+      return now === undefined || now === 'unknown' || now === was;
+    });
+    if (keep.length !== snoozed.size) setSnoozed(new Set(keep));
+  }, [connections]); // eslint-disable-line react-hooks/exhaustive-deps
   const broken = brokenAll.find((c) => !snoozed.has(keyOf(c)));
 
   useEffect(() => window.crewHost?.onOpenUrl?.(openUrl), []);
