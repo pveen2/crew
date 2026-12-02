@@ -1,6 +1,6 @@
 import { cloneElement, useRef, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from '@ui-sdk/react/tooltip';
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
+import { Menu, MenuContent, MenuContextTrigger, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@ui-sdk/react/hover-card';
 import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle, toast } from '@ui-sdk/react/toast';
@@ -73,22 +73,43 @@ export function ActionMenu({
     <Menu onAction={(value) => items[Number(value)]?.onSelect()}>
       <MenuTrigger render={trigger} />
       <MenuContent side={side} align={align} sideOffset={4} className="cr-pop cr-menu" aria-label={label}>
-        {items.map((item, i) => [
-          item.separated && i > 0 ? <MenuSeparator key={`sep-${i}`} className="cr-menu__separator" /> : null,
-          <MenuItem
-            key={i}
-            value={String(i)}
-            label={item.label}
-            shortcut={item.shortcut}
-            disabled={item.disabled}
-            className={cx('cr-menu__item', item.destructive && 'cr-menu__item--destructive')}
-          >
-            <span className="cr-menu__label">{item.label}</span>
-          </MenuItem>,
-        ])}
+        {menuItems(items)}
       </MenuContent>
     </Menu>
   );
+}
+
+/**
+ * The same menu, opened at the pointer by a right-click on `children` (or a long press, or
+ * Shift+F10). `children` is a single element that takes a ref. The app's own menu replaces the
+ * Mac's there (the page handles the click, so Electron shows none).
+ */
+export function ContextMenu({ children, items, label }: { children: ReactElement; items: ActionMenuItem[]; label: string }) {
+  if (!items.length) return children;
+  return (
+    <Menu onAction={(value) => items[Number(value)]?.onSelect()}>
+      <MenuContextTrigger render={children} />
+      <MenuContent sideOffset={2} className="cr-pop cr-menu" aria-label={label}>
+        {menuItems(items)}
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function menuItems(items: ActionMenuItem[]) {
+  return items.map((item, i) => [
+    item.separated && i > 0 ? <MenuSeparator key={`sep-${i}`} className="cr-menu__separator" /> : null,
+    <MenuItem
+      key={i}
+      value={String(i)}
+      label={item.label}
+      shortcut={item.shortcut}
+      disabled={item.disabled}
+      className={cx('cr-menu__item', item.destructive && 'cr-menu__item--destructive')}
+    >
+      <span className="cr-menu__label">{item.label}</span>
+    </MenuItem>,
+  ]);
 }
 
 /**

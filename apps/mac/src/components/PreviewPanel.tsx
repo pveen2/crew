@@ -3,7 +3,7 @@ import type { DocSummary } from '@crew/protocol';
 import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, openBlankTab, openExternal, openUrl, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
@@ -252,7 +252,7 @@ async function sharedDataUrl(token: string, file: string): Promise<string> {
  * - Web links open as new tabs (the browser tab in the panel), never inside the frame: most sites
  *   refuse to be framed and the preview would go blank. Links within the report (#section) stay.
  */
-async function prepareHtml(html: string, threadId: string | undefined, shareToken?: string, followApp = false): Promise<string> {
+export async function prepareHtml(html: string, threadId: string | undefined, shareToken?: string, followApp = false): Promise<string> {
   const offline = shareToken !== undefined;
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   // An agent's page keeps the light look it was made with, also when Crew is dark. A visual in the
@@ -474,6 +474,11 @@ export function DocPage({
   const selected = useApp((s) => s.preview[threadId]);
   const device = useApp((s) => s.previewDevice);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
+  // A doc read here is no longer new on the Docs page.
+  const readId = doc?.artifactId;
+  useEffect(() => {
+    if (readId) markDocSeen(readId);
+  }, [readId]);
   // The chat hid with focus in it (its panel goes inert): focus comes back to the Chat button.
   const wasShown = useRef(chatShown);
   useEffect(() => {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from '@ui-sdk/react/command';
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
-import type { SearchHit } from '@crew/protocol';
+import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, type IconName } from '@crew/ui';
 import { dmName, getSelectedListRow, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, useApp } from '../store';
 import { RoleFace, age, closeWithUndo, reopen, useRoleLabels } from './common';
@@ -34,11 +34,23 @@ const SHORTCUTS: { keys: string; label: string; where?: string }[] = [
   { keys: '⌘⇧D', label: 'Mark the thread done, or reopen it', where: 'In a thread, or on a row of All threads or Done' },
   { keys: '↑ ↓', label: 'Move between threads', where: 'In All threads or Done (J and K too)' },
   { keys: '⌘J', label: 'Show or hide the chat beside a doc', where: 'With a doc open' },
+  { keys: '⌘⌫', label: 'Remove a doc from Docs', where: 'On the Docs page' },
   { keys: '⌘B', label: 'Show or hide the sidebar' },
   { keys: '↵', label: 'Send', where: 'In the composer' },
   { keys: '⇧↵', label: 'New line', where: 'In the composer' },
   { keys: 'Esc', label: 'Close search, a menu or a doc' },
 ];
+
+/** One doc per thread and title, its newest version (by when it was made), most recently shown first. */
+function newestPerTitle(docs: DocSummary[]): DocSummary[] {
+  const best = new Map<string, DocSummary>();
+  for (const d of docs) {
+    const key = `${d.threadId}\n${d.title}`;
+    const had = best.get(key);
+    if (!had || d.createdAt > had.createdAt || (d.createdAt === had.createdAt && d.shownAt > had.shownAt)) best.set(key, d);
+  }
+  return [...best.values()].sort((a, b) => b.shownAt - a.shownAt);
+}
 
 /** Lowercase, without accents: "Café" finds "cafe". */
 const fold = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -98,7 +110,7 @@ function useMessageHits(query: string, open: boolean): SearchHit[] {
 
 /**
  * Search (⌘K): every thread, open or done, every doc, the agents and the people. This is where the
- * Docs, Done and Agents screens went: a doc opens in the thread it came from.
+ * Done and Agents screens went. A doc opens in the thread it came from; Go to → Docs opens the gallery.
  */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState('');
@@ -163,8 +175,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         : []),
     ]);
     const docEntries: Entry[] = cut(
-      // Archived ones too (from the old Docs screen): they still open in their thread.
-      Object.values(docs ?? {}).sort((a, b) => b.shownAt - a.shownAt),
+      // Archived ones too (removed from the Docs page): they still open in their thread. With nothing
+      // typed, a thread's versions under one title are one row, the newest, as on the Docs page.
+      // Typed: every version, so an older one with the same title can still be found.
+      typed ? Object.values(docs ?? {}).sort((a, b) => b.shownAt - a.shownAt) : newestPerTitle(Object.values(docs ?? {})),
       RECENT.docs,
     ).map((d) => ({
       value: `doc:${d.id}`,
@@ -275,6 +289,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(me ? [{ value: 'go:message', label: 'New message', keywords: ['dm', 'direct message', 'chat', 'person'], icon: icon('edit'), keys: '⌘⇧N', run: () => navigate({ name: 'message' }) }] : []),
       { value: 'go:all', label: 'All threads', keywords: ['every', 'everyone', 'list', 'open', 'closed'], icon: icon('threads'), run: () => navigate({ name: 'all' }) },
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
+      { value: 'go:docs', label: 'Docs', keywords: ['documents', 'pages', 'gallery', 'artifacts', 'reports'], icon: icon('gallery'), run: () => navigate({ name: 'docs' }) },
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), run: () => navigate({ name: 'settings' }) },
       { value: 'go:keys', label: 'Keyboard shortcuts', keywords: ['keys', 'hotkeys', 'help'], icon: icon('command'), stay: true, run: () => setPage('keys') },
