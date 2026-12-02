@@ -1686,10 +1686,14 @@ export async function openLinkedDoc(hash = location.hash, since = place()): Prom
 export function openAsPreview(threadId: string, doc: PreviewDoc): void {
   set((s) => {
     const list = (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== doc.id);
+    // Opened again after ⌘W closed it: it is open again.
+    const closed = { ...(s.closedPreviews[threadId] ?? {}) };
+    delete closed[doc.id];
     return {
       extraPreviews: { ...s.extraPreviews, [threadId]: [...list, doc] },
       preview: { ...s.preview, [threadId]: doc.id },
       previewOpen: true,
+      closedPreviews: { ...s.closedPreviews, [threadId]: closed },
     };
   });
 }

@@ -437,6 +437,8 @@ function setMenu() {
       { role: 'editMenu' },
       { role: 'viewMenu' },
       { role: 'windowMenu' },
+      // macOS puts its menu search here.
+      { role: 'help', submenu: [{ label: 'Crew on GitHub', click: () => shell.openExternal('https://github.com/pveen2/crew') }] },
     ]),
   );
 }
@@ -535,6 +537,12 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
+    // ⌘W in a browser tab: a page could take the key before the menu sees it, so it is caught here.
+    guest.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown' || !input.meta || input.shift || input.alt || input.control || input.key.toLowerCase() !== 'w') return;
+      e.preventDefault();
+      if (!win.isDestroyed()) win.webContents.send('crew:close-tab');
+    });
     // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
     // system browser, as in the rest of the app.
     guest.setWindowOpenHandler(({ url, disposition }) => {
