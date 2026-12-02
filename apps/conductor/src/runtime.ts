@@ -424,7 +424,7 @@ export class Runtime {
   }
 
   /** The owner merges a Developer's pull request from its thread. The item is resolved and the thread says so. */
-  async mergePullRequest(id: string): Promise<InboxItem> {
+  async mergePullRequest(id: string, by: string | null = null): Promise<InboxItem> {
     const item = this.store.inboxItem(id);
     if (!item) throw new Error('No such item');
     if (item.kind !== 'pull_request' || !item.url) throw new Error('This item is not a pull request.');
@@ -440,6 +440,7 @@ export class Runtime {
       result = { already: state };
     }
     if ('already' in result) return this.closePullRequestItem(item, result.already);
+    this.joinThread(item.threadId, [by]);
     return this.closePullRequestItem(item, 'merged', `The owner merged pull request ${this.prName(item)} (${result.method}): ${item.url}`);
   }
 
@@ -1040,6 +1041,23 @@ export class Runtime {
     this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.setThreadTitle(threadId, title)) });
   }
 
+  /**
+   * These people take part in the thread (team server): it shows in their threads and
+   * their faces in its header. Writing, being tagged, approving and merging all count.
+   */
+  joinThread(threadId: string, emails: (string | null | undefined)[]): void {
+    const before = this.store.peopleOfThread(threadId).length;
+    for (const e of emails) if (e) this.store.addThreadPerson(threadId, e);
+    if (this.store.peopleOfThread(threadId).length !== before) this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.thread(threadId)!) });
+  }
+
+  /** Follow a thread you have not taken part in, so it is in your threads. */
+  followThread(threadId: string, by: string): Thread {
+    if (!this.store.thread(threadId)) throw new Error(`No thread ${threadId}`);
+    this.joinThread(threadId, [by]);
+    return this.withMeta(this.store.thread(threadId)!);
+  }
+
   sendMessage(
     threadId: string,
     text: string,
@@ -1061,10 +1079,7 @@ export class Runtime {
       (m) => /^[^@\s]+@[^@\s]+$/.test(m) && m !== by,
     );
     if (by) {
-      const before = this.store.peopleOfThread(threadId).length;
-      this.store.addThreadPerson(threadId, by);
-      for (const m of mentions) this.store.addThreadPerson(threadId, m);
-      if (this.store.peopleOfThread(threadId).length !== before) this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.thread(threadId)!) });
+      this.joinThread(threadId, [by, ...mentions]);
       // Writing in the thread answers whoever tagged you here.
       for (const item of this.store.openMentions(threadId, by)) this.resolveInbox(item.id);
     }
@@ -1949,7 +1964,7 @@ export class Runtime {
    * approve the matching calls already waiting. A tool that asks every time can
    * only be allowed on its own ('tool'): 'all' never covers it.
    */
-  decideApproval(inboxId: string, approved: boolean, always?: 'tool' | 'all'): InboxItem {
+  decideApproval(inboxId: string, approved: boolean, always?: 'tool' | 'all', by: string | null = null): InboxItem {
     const item = this.store.inboxItem(inboxId);
     if (!item || item.kind !== 'approval') throw new Error('No such approval');
     const waiter = this.approvals.get(inboxId);
@@ -1962,6 +1977,7 @@ export class Runtime {
     }
     // Save the grant first: if that fails, nothing has been released yet.
     if (approved && always) this.store.allowTool(waiter.threadId, always === 'all' ? '*' : waiter.alwaysAsk ? alwaysAskGrant(waiter.key) : waiter.key);
+    this.joinThread(waiter.threadId, [by]);
     waiter.settle(approved);
     const resolved = this.resolveInbox(inboxId) ?? item;
     if (approved && always) {

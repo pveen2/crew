@@ -344,6 +344,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'POST' && id && action === 'release') {
           return send(res, 200, runtime.releaseHeld(id, email));
         }
+        // Follow a thread: it shows in your threads. Only with people (a team server).
+        if (req.method === 'POST' && id && action === 'follow') {
+          if (!email) return send(res, 400, { error: 'Following needs a team server.' });
+          return send(res, 200, { thread: runtime.followThread(id, email) });
+        }
         if (req.method === 'POST' && id && action === 'resume') {
           runtime.resumeThread(id);
           return send(res, 200, { ok: true });
@@ -447,11 +452,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         return send(res, 200, runtime.resolveInbox(id) ?? { error: 'No such item' });
       }
       if (a === 'inbox' && id && action === 'merge' && req.method === 'POST') {
-        return send(res, 200, await runtime.mergePullRequest(id));
+        return send(res, 200, await runtime.mergePullRequest(id, email));
       }
       if (a === 'inbox' && id && ['approve', 'allow', 'allow-all', 'deny'].includes(action) && req.method === 'POST') {
         const always = action === 'allow' ? 'tool' : action === 'allow-all' ? 'all' : undefined;
-        return send(res, 200, runtime.decideApproval(id, action !== 'deny', always));
+        return send(res, 200, runtime.decideApproval(id, action !== 'deny', always, email));
       }
 
       return send(res, 404, { error: 'Not found' });

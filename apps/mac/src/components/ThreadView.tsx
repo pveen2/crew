@@ -31,6 +31,7 @@ import {
   openAsPreview,
   openExternal,
   personName,
+  followThread,
   releaseThread,
   sendTyping,
   removeQueuedMessage,
@@ -1043,6 +1044,14 @@ function ThreadComposer({
   const allNames = useMemo(() => (leadOwns ? roles : []), [leadOwns, roles]);
   const me = useApp((s) => s.me);
   const people = useApp((s) => s.people);
+  // Team server: on an open thread someone else started that you are not in, Join thread
+  // takes the composer's place (the status lines above it stay). Joined here counts at once,
+  // so a late state refresh, or a conductor without /follow, cannot lock you out.
+  const [joinedHere, setJoinedHere] = useState(false);
+  const joined = useApp((s) => {
+    const t = s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread;
+    return !me || !t || t.archived || t.createdBy === me || Boolean(t.people?.includes(me));
+  });
   const mentions = useMemo<MentionOption[]>(
     () => [
       ...(leadOwns
@@ -1143,6 +1152,9 @@ function ThreadComposer({
       {session.depth === 0 ? <HeldLine threadId={threadId} data={data} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
       <AttachmentTray files={images.files} onRemove={images.remove} />
+      {!joined && !joinedHere ? (
+        <JoinThread threadId={threadId} onJoined={() => setJoinedHere(true)} />
+      ) : (
       <Composer
         ref={ref}
         // On a phone Return adds a line and the send button sends, as in the ChatGPT and Claude apps.
@@ -1175,6 +1187,7 @@ function ThreadComposer({
           </>
         }
       />
+      )}
     </BlockStack>
   );
 }
@@ -1188,6 +1201,28 @@ export function LiveFace({ threadId, email, size }: { threadId: string; email: s
     <span className={cx('live-face', live && 'live-face--on')}>
       <PersonFace email={email} size={size} title={live ? `${name} · looking at this now` : name} />
     </span>
+  );
+}
+
+/**
+ * The people in the thread's header: those who took part, then anyone else who has it
+ * open right now (a colleague looking into it), with the green dot. Opening a thread
+ * does not join it; writing, approving or merging does. Just you: no faces.
+ */
+function ThreadPeople({ threadId, people }: { threadId: string; people: string[] }) {
+  const me = useApp((s) => s.me);
+  const viewing = useApp((s) => s.presence[threadId]?.viewing);
+  const shown = useMemo(() => {
+    const extra = (viewing ?? []).filter((e) => e !== me && !people.includes(e));
+    return [...people, ...extra];
+  }, [people, viewing, me]);
+  if (!shown.some((e) => e !== me)) return null;
+  return (
+    <>
+      {shown.map((p) => (
+        <LiveFace key={p} threadId={threadId} email={p} size={24} />
+      ))}
+    </>
   );
 }
 
@@ -1375,6 +1410,46 @@ function DocCard({ threadId, event }: { threadId: string; event: Ev<'preview'> }
 }
 
 /** Share, as an icon button of its own next to Mark done. Highlighted while the thread has a link; either way it opens the share dialog (shown by the app, so ⌘K can open it too). */
+/**
+ * In place of the composer on a thread you are not in (team server): Join thread puts it
+ * in your threads and brings the composer back. In it: you started it, wrote, or joined.
+ */
+function JoinThread({ threadId, onJoined }: { threadId: string; onJoined: () => void }) {
+  const online = useApp((s) => s.connection === 'online');
+  const createdBy = useApp((s) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.createdBy);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const starter = usePersonName(createdBy ?? null);
+  return (
+    <BlockStack gap="200">
+      {error ? <StatusLine tone="critical" icon="alert">{error}</StatusLine> : null}
+      <div className="cr-composer join-thread">
+        <Text as="span" variant="bodySm" tone="secondary" className="grow" truncate>
+          {starter ? `${starter}’s thread. Join to reply and keep it in your threads.` : 'Join to reply and keep it in your threads.'}
+        </Text>
+        <Button
+          variant="primary"
+          icon="plus"
+          disabled={busy || !online}
+          onClick={() => {
+            setBusy(true);
+            setError('');
+            void followThread(threadId)
+              .then(onJoined, (e: Error) => {
+                // A conductor from before Join thread: writing joins the thread there, so just let them write.
+                if (/not found/i.test(e.message)) onJoined();
+                else setError(e.message);
+              })
+              .finally(() => setBusy(false));
+          }}
+        >
+          Join thread
+        </Button>
+      </div>
+    </BlockStack>
+  );
+}
+
 function ShareButton({ threadId, canShare }: { threadId: string; canShare: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
@@ -1741,9 +1816,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
         </span>
         {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
         <span className="header-faces face-pile phone-hide" aria-label="In this thread">
-          {me && (thread.people?.length ?? 0) > 1
-            ? thread.people!.map((p) => <LiveFace key={p} threadId={threadId} email={p} size={24} />)
-            : null}
+          {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}
           {thread.roles.map((r) => (
             <RoleFace key={r} role={r} size="md" />
           ))}
