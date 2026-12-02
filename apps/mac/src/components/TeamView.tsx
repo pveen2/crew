@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AgentActivity, RoleSummary } from '@crew/protocol';
+import type { AgentActivity, Engine, RoleSummary } from '@crew/protocol';
 import { Banner, BlockStack, Button, Card, CardRowButton, InlineStack, Panel, SegmentedControl, Text, TextField } from '@crew/ui';
 import { navigate, useApp, type TeamInfo, type TeamSource, type WhereInfo } from '../store';
 import { RoleFace, engineName } from './common';
+import { modelLabel } from '../models';
 
 type Kind = TeamSource['kind'];
 
@@ -279,7 +280,10 @@ function Page({ children }: { children: React.ReactNode }) {
 /** Everyone on the team, and what each is doing right now. A card opens the thread they work in, or a new one to them. */
 function Agents() {
   const roles = useApp((s) => s.roles);
-  const activity = useApp((s) => s.activity);
+  const all = useApp((s) => s.activity);
+  const done = useApp((s) => s.done);
+  // A thread you marked done is finished business: an agent stopped in it is not "Interrupted" on its card.
+  const activity = useMemo(() => all.filter((a) => !done[a.threadId]), [all, done]);
   const byRole = useMemo(() => {
     const m = new Map<string, AgentActivity[]>();
     for (const a of activity) m.set(a.role, [...(m.get(a.role) ?? []), a]);
@@ -328,11 +332,11 @@ function RoleCard({ role, activity }: { role: RoleSummary; activity: AgentActivi
           <Text as="span" variant="bodyLg" weight="semibold" leading="snug" truncate>
             {role.label}
           </Text>
-          <Text as="span" variant="caption" tone="secondary" leading="snug" truncate>
+          <Text as="span" variant="caption" tone="secondary" leading="snug" className="role-card__about">
             {working ? working.threadTitle : role.description}
           </Text>
           <Text as="span" variant="micro" tone="tertiary" leading="snug" truncate>
-            {engineName(role.engine)} · {role.model} · {role.permissions === 'draft' ? 'drafts' : role.permissions === 'code' ? 'code, pull requests' : 'read only'}
+            {engineName(role.engine)} · {modelLabel(role.engine as Engine, role.model)} · {role.permissions === 'draft' ? 'drafts' : role.permissions === 'code' ? 'code, pull requests' : 'read only'}
           </Text>
         </BlockStack>
         <Text as="span" variant="caption" tone={state.tone} className="no-shrink">
