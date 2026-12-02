@@ -280,8 +280,6 @@ body,
   top: calc(-1 * var(--cr-space-050));
   z-index: 1;
   background: var(--cr-color-bg-app);
-  /* Rows fade out under it instead of being cut off at its edge. */
-  box-shadow: 0 var(--cr-space-150) var(--cr-space-150) calc(-1 * var(--cr-space-050)) var(--cr-color-bg-app);
 }
 /* The name folds the group: the chevron shows on hover, and stays while folded. */
 .sidebar-section__toggle {
