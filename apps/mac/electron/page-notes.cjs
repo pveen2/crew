@@ -509,8 +509,11 @@ function setupPageNotes({ ipcMain, webContents }) {
     const id = guest.id;
     guest.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown' || !input.meta || !input.shift || input.alt || input.control) return;
+      // By physical key, so ⌘⇧C also works on a non-Latin layout. Held down, it toggles once.
       const key = input.key.toLowerCase();
-      const type = key === 'c' ? 'toggle' : key === 'enter' && sendable.has(id) ? 'send' : null;
+      const isC = input.code === 'KeyC' || key === 'c';
+      const type = isC ? (input.isAutoRepeat ? null : 'toggle') : key === 'enter' && sendable.has(id) ? 'send' : null;
+      if (isC && input.isAutoRepeat) e.preventDefault();
       if (!type) return;
       e.preventDefault();
       if (!host.isDestroyed()) host.send('crew:page-notes-event', id, [{ type }]);
