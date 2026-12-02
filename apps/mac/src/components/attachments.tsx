@@ -74,6 +74,31 @@ export async function shrinkImage(f: File): Promise<File> {
 /** A PDF whose type the browser could not tell (an empty File.type) is still a PDF. */
 const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.name, { type: 'application/pdf' }) : f);
 
+/**
+ * Composers on screen, newest last. A file dropped anywhere in the window (on the conversation,
+ * not only on the composer) goes to the newest one, as in a chat app.
+ */
+const dropTargets: ((files: FileList) => void)[] = [];
+let listening = false;
+const hasFiles = (e: globalThis.DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+/** A dialog over the page: the composer behind it is out of reach, so a drop is not for it. */
+const dialogOpen = () => !!document.querySelector('[role="dialog"], [role="alertdialog"]');
+function listenForDrops() {
+  if (listening) return;
+  listening = true;
+  document.addEventListener('dragover', (e) => {
+    if (!dropTargets.length || e.defaultPrevented || !hasFiles(e) || dialogOpen()) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('drop', (e) => {
+    // Handled already: a composer's own drop area, or a field that takes files itself.
+    if (!dropTargets.length || e.defaultPrevented || !e.dataTransfer?.files.length || dialogOpen()) return;
+    e.preventDefault();
+    dropTargets[dropTargets.length - 1]!(e.dataTransfer.files);
+  });
+}
+
 /** State and handlers for images and PDFs attached to a message that is being written. */
 /** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
 export function useAttachments(initial?: File[]) {
@@ -125,6 +150,19 @@ export function useAttachments(initial?: File[]) {
     setError(problems.join(' '));
   };
 
+  // Drops anywhere in the window come here while this is the newest composer.
+  const addRef = useRef(add);
+  addRef.current = add;
+  useEffect(() => {
+    const target = (list: FileList) => void addRef.current([...list]);
+    dropTargets.push(target);
+    listenForDrops();
+    return () => {
+      const i = dropTargets.indexOf(target);
+      if (i >= 0) dropTargets.splice(i, 1);
+    };
+  }, []);
+
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = [...e.clipboardData.files];
     if (!pasted.length) return;
@@ -139,7 +177,7 @@ export function useAttachments(initial?: File[]) {
     onDrop: (e: DragEvent) => {
       if (!e.dataTransfer.files.length) return;
       e.preventDefault();
-      void add(e.dataTransfer.files);
+      void add([...e.dataTransfer.files]);
     },
   };
 
