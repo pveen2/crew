@@ -7,6 +7,8 @@ import {
   Composer,
   Disclosure,
   Icon,
+  ActionMenu,
+  type ActionMenuItem,
   IconButton,
   InlineStack,
   Panel,
@@ -1547,21 +1549,28 @@ function JoinThread({ threadId, onJoined }: { threadId: string; onJoined: () => 
   );
 }
 
-function ShareButton({ threadId, canShare }: { threadId: string; canShare: boolean }) {
+/**
+ * The thread's actions behind one outlined ··· button: Mark done (Reopen for a done thread; neither
+ * while being marked done), Share (when sharing is on, top level only) and Leave (a team-server
+ * thread you are in). The doc keeps its own button beside it.
+ */
+function ThreadMenu({ threadId, canShare, archived, closing, canLeave }: { threadId: string; canShare: boolean; archived: boolean; closing: boolean; canLeave: boolean }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
-  if (!canShare || !sharing) return null;
-  return (
-    <IconButton
-      icon="link"
-      tone="outline"
-      size="md"
-      label={shared ? 'Share: shared with a link' : 'Share this thread'}
-      aria-haspopup="dialog"
-      className={shared ? 'cr-icon-button--pressed' : undefined}
-      onClick={() => openShareDialog(threadId)}
-    />
-  );
+  const items: ActionMenuItem[] = [];
+  if (!closing) {
+    items.push(
+      archived
+        ? { label: 'Reopen', shortcut: 'mod+shift+d', onSelect: () => reopen(threadId) }
+        : { label: 'Mark done', shortcut: 'mod+shift+d', onSelect: () => closeWithUndo(threadId) },
+    );
+  }
+  if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => openShareDialog(threadId) });
+  if (canLeave && !closing) items.push({ label: 'Leave thread', separated: true, onSelect: () => leave(threadId) });
+  if (!items.length) return null;
+  // Shared with a link: said on the button too, so it shows without opening the menu.
+  const label = canShare && sharing && shared ? 'Thread actions · shared with a link' : 'Thread actions';
+  return <ActionMenu label="Thread actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label={label} />} />;
 }
 
 // Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
@@ -1994,18 +2003,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             <RoleFace key={r} role={r} size="md" />
           ))}
         </span>
-        {/* An outlined icon button, like Share: the thread goes to Done (with Undo). */}
-        {/* A done thread (opened from Done or search) gets Reopen in its place; neither while being marked done. */}
-        {closing ? null : thread.archived ? (
-          <IconButton icon="reload" tone="outline" size="md" label="Reopen" shortcut="mod+shift+d" onClick={() => reopen(threadId)} />
-        ) : (
-          <IconButton icon="check" tone="outline" size="md" label="Mark done" shortcut="mod+shift+d" onClick={() => closeWithUndo(threadId)} />
-        )}
-        <ShareButton threadId={threadId} canShare={session.depth === 0} />
-        {/* Team server, a thread you are in: Leave takes it out of your threads. Join brings it back. */}
-        {me && !closing && isMine(thread, me) ? (
-          <IconButton icon="leave" tone="outline" size="md" label="Leave thread" onClick={() => leave(threadId)} />
-        ) : null}
+        <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} />
         {/* The thread's doc, one click (or ⌘J) away: the one last open, else the newest. Outlined, like Share. */}
         {docs.length ? <IconButton icon="document" tone="outline" size="md" label="Open the document" shortcut="mod+j" onClick={() => togglePreview(true)} /> : null}
       </PanelHeader>
