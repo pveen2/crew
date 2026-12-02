@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, Tip } from '@crew/ui';
+import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, setPreviewDevice, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
 import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
@@ -406,7 +406,7 @@ export function InlineVisual({ threadId, previewId, title, content }: { threadId
 }
 
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */
-export function DocView({ doc, device = 'desktop', threadId, shareToken }: { doc: PreviewDoc; device?: 'desktop' | 'phone'; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
+export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
   useEffect(() => {
     if (doc.format !== 'html') return;
@@ -420,7 +420,7 @@ export function DocView({ doc, device = 'desktop', threadId, shareToken }: { doc
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
     // Markdown reads as a page: no frame around it, one column at a comfortable line length.
-    <div className={`doc-frame doc-frame--${device}${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
+    <div className={`doc-frame${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
       {doc.format === 'html' ? (
         // Popups are allowed only so target="_blank" links reach the window-open handler, which opens them in the browser.
         // Rendered once its images are in, so the frame loads one time.
@@ -472,7 +472,6 @@ export function DocPage({
   onAsked: () => void;
 }) {
   const selected = useApp((s) => s.preview[threadId]);
-  const device = useApp((s) => s.previewDevice);
   const doc = docs.find((d) => d.id === selected) ?? docs.at(-1);
   // A doc read here is no longer new on the Docs page.
   const readId = doc?.artifactId;
@@ -521,27 +520,14 @@ export function DocPage({
         <>
           {/* A Markdown doc's source line sits in the page column, above the title. */}
           <div className={doc.format === 'markdown' ? 'doc-page-meta' : undefined}>
-            <DocSourceBar doc={doc}>
-              {/* Desktop/Phone only matters for layouts; a Markdown document reads as a page. */}
-              {doc.format === 'html' ? (
-                <SegmentedControl
-                  label="Preview size"
-                  value={device}
-                  onValueChange={setPreviewDevice}
-                  items={[
-                    { value: 'desktop', label: 'Desktop' },
-                    { value: 'phone', label: 'Phone' },
-                  ]}
-                />
-              ) : null}
-            </DocSourceBar>
+            <DocSourceBar doc={doc} />
           </div>
           {doc.format === 'html' ? (
-            <DocView doc={doc} device={device} threadId={threadId} />
+            <DocView doc={doc} threadId={threadId} />
           ) : (
             // Passages can be selected and noted, like pins on a page (an HTML doc is in a sandboxed frame).
             <DocNotes key={doc.id} threadId={threadId} docId={doc.id} sessionId={askSessionId} docTitle={doc.title} lead={askLabel} onAsked={onAsked}>
-              <DocView doc={doc} device="desktop" threadId={threadId} />
+              <DocView doc={doc} threadId={threadId} />
             </DocNotes>
           )}
         </>
