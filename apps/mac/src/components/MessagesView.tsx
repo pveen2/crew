@@ -372,7 +372,7 @@ function Bubble({ message: m, grouped }: { message: DmMessage; grouped: boolean 
     <div className={cx(mine ? 'owner-message' : 'person-message', grouped && 'dm-grouped')} title={clock(m.ts)}>
       {!mine && !grouped ? (
         <span className="person-message__who">
-          <PersonFace email={m.by} size={16} />
+          <PersonFace email={m.by} size={16} decorative />
           <Text as="span" variant="caption" weight="medium" tone="secondary">
             {name} · {clock(m.ts)}
           </Text>

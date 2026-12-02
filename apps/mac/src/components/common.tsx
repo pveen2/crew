@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { ActionMenu, Face, FaceStack, IconButton, toast, type FaceSize, type IconName } from '@crew/ui';
+import { ActionMenu, Face, FaceStack, IconButton, Tip, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Thread, Usage } from '@crew/protocol';
 import { closeThread, CLOSE_UNDO_MS, getState, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
@@ -373,22 +373,24 @@ export function otherPeople(thread: Pick<Thread, 'createdBy' | 'people'>, me: st
 const PERSON_COLORS = ['#3b6cf6', '#e0538f', '#16a37f', '#d97706', '#8b5cf6', '#0e9fb8', '#dc4c3f', '#5b7c99'];
 
 /** A colleague on the team server: a round face with their initial, coloured by email. */
-export function PersonFace({ email, size = 16, title }: { email: string; size?: number; title?: string }) {
+export function PersonFace({ email, size = 16, title, decorative }: { email: string; size?: number; title?: string; decorative?: boolean }) {
   const name = useApp((s) => personName(email, s.people));
   // FNV-1a: spreads similar emails over the colours.
   let h = 2166136261;
   for (const c of email) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
-  return (
+  const face = (
     <span
       className="person-face"
-      role="img"
-      aria-label={name}
-      title={title ?? name}
+      role={decorative ? undefined : 'img'}
+      aria-label={decorative ? undefined : name}
+      aria-hidden={decorative ? true : undefined}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.55), background: PERSON_COLORS[h % PERSON_COLORS.length] }}
     >
       {name.charAt(0).toUpperCase()}
     </span>
   );
+  // Hover shows the name, with the same tooltip as the agents' faces (the webview shows no native title).
+  return decorative ? face : <Tip content={title ?? name}>{face}</Tip>;
 }
 
 /** A colleague's face with a green dot while they have Crew open. */

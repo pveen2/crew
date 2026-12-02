@@ -731,7 +731,7 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
     <div className={colleague ? 'person-message' : 'owner-message'}>
       {colleague ? (
         <span className="person-message__who">
-          <PersonFace email={colleague} size={16} />
+          <PersonFace email={colleague} size={16} decorative />
           <Text as="span" variant="caption" weight="medium" tone="secondary">
             {name} · {clock(event.ts)}
           </Text>
@@ -1061,7 +1061,7 @@ function ThreadComposer({
       ...(me
         ? people
             .filter((p) => p.email !== me)
-            .map((p) => ({ value: p.name, label: p.name, description: p.email, prefix: <PersonFace email={p.email} size={20} /> }))
+            .map((p) => ({ value: p.name, label: p.name, description: p.email, prefix: <PersonFace email={p.email} size={20} decorative /> }))
         : []),
     ],
     [leadOwns, team, options, me, people],

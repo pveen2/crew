@@ -52,6 +52,7 @@
 .cr-drag textarea,
 .cr-drag [role='tab'],
 .cr-drag .cr-face,
+.cr-drag .person-face,
 .cr-no-drag {
   -webkit-app-region: no-drag;
 }
