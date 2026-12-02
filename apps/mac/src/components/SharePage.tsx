@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { marked } from 'marked';
 import type { SharedDoc, SharedItem, SharedThread } from '@crew/protocol';
 import { BlockStack, Card, Icon, InlineStack, Shimmer, Text } from '@crew/ui';
 import { Markdown } from './common';
@@ -63,19 +64,36 @@ export function SharePage({ token }: { token: string }) {
 
 const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 
+/** A Markdown doc that opens with a top heading, after any blank lines or comments, read as Markdown renders it. */
+function opensWithTitle(md: string): boolean {
+  // Blank lines, comments and link definitions render nothing.
+  const first = marked.lexer(md).find((t) => t.type !== 'space' && t.type !== 'def' && !(t.type === 'html' && /^\s*<!--[\s\S]*-->\s*$/.test(t.raw)));
+  return first?.type === 'heading' && first.depth === 1 && first.text.trim() !== '';
+}
+
+/** An HTML doc that shows an h1 (not one in a <template>, hidden, in a closed <dialog>, or folded away in a closed <details>). */
+const hasHeading = (html: string) =>
+  [...new DOMParser().parseFromString(html, 'text/html').body.querySelectorAll('h1')].some(
+    (h) => h.textContent?.trim() && !h.closest('[hidden], dialog:not([open]), details:not([open]) > :not(summary)'),
+  );
+
 /** A shared doc: the one version the link points at. */
 function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
+  // Most docs open with their own title: then the header is one quiet line, not a second title.
+  const ownTitle = doc.format === 'markdown' ? opensWithTitle(doc.content) : hasHeading(doc.content);
   return (
     <div className="share-page share-page--doc cr-root">
-      <header className="share-header">
+      <header className={`share-header${ownTitle ? ' share-header--slim' : ''}${ownTitle && doc.format !== 'markdown' ? ' share-header--page' : ''}`}>
         <div className="share-header__inner">
           <BlockStack gap="050">
             <Text variant="caption" tone="secondary">
               {doc.team} · {doc.agent} · shared {longDate(doc.sharedAt)} · read-only
             </Text>
-            <Text as="h1" variant="headingLg" leading="tight">
-              {doc.title}
-            </Text>
+            {ownTitle ? null : (
+              <Text as="h1" variant="headingLg" leading="tight">
+                {doc.title}
+              </Text>
+            )}
           </BlockStack>
         </div>
       </header>

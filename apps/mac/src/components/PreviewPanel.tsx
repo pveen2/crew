@@ -272,8 +272,11 @@ async function prepareHtml(html: string, threadId: string | undefined, shareToke
   if (followApp) {
     // In the thread the page has no margin of its own and no background: the frame gives both.
     const fit = parsed.createElement('style');
-    fit.textContent = 'html,body{background:transparent!important;margin:0!important}body{padding:16px!important;max-width:none!important}';
-    parsed.head.append(fit);
+    // Chat-sized text: a page's reading size (document.css) is for the doc view. In :where() and
+    // before the page's own styles (Crew's go first, below), so the page's html rule still wins.
+    fit.textContent =
+      ':where(html){font-size:var(--cr-font-size-350);line-height:var(--cr-line-height-normal)}html,body{background:transparent!important;margin:0!important}body{padding:16px!important;max-width:none!important}';
+    parsed.head.prepend(fit);
   }
   if (offline) {
     // A shared doc on the public page: it loads nothing from the network (no tracking pixels, and

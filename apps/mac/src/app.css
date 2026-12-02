@@ -2009,16 +2009,35 @@ body,
   display: flex;
   flex-direction: column;
 }
+.share-header--slim .share-header__inner {
+  padding-block: var(--cr-space-250);
+}
+/* Over an HTML doc: lined up with its text column (document.css: --cr-width-content inside 28px of padding). */
+.share-header--page .share-header__inner {
+  max-width: calc(var(--cr-width-content) + 2 * var(--cr-space-700));
+  padding-inline: var(--cr-space-700);
+}
 .share-doc-frame {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-top: var(--cr-space-400);
+}
+/* The doc is the page, as a Markdown doc reads in the app: no box around it. */
+.share-doc-frame .doc-frame {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 @media (max-width: 640px) {
   .share-header__inner {
     padding: var(--cr-space-300) var(--cr-space-400);
+  }
+}
+/* document.css gives a phone-sized page 16px of side padding. */
+@media (max-width: 480px) {
+  .share-header--page .share-header__inner {
+    padding-inline: var(--cr-space-400);
   }
 }
 
