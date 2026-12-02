@@ -3,7 +3,7 @@ import type { InboxItem, Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, cx } from '@crew/ui';
 import { dmName, dmUnread, ensureThreads, isMine, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
-import { OnlineFace, PersonFace, RoleFace, age, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
+import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useNow, useRoleLabels, useUpdateWaiting } from './common';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -554,7 +554,7 @@ function ThreadRow({
   selected: boolean;
   onClick: () => void;
 }) {
-  const theirs = me && thread?.createdBy && thread.createdBy !== me ? thread.createdBy : null;
+  const others = thread ? otherPeople(thread, me) : [];
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
   return (
     <ListItem
@@ -587,10 +587,12 @@ function ThreadRow({
         </>
       }
       trailing={
-        thread && (theirs || thread.roles.length) ? (
-          // The same pile as the thread's header: their face first, then the agents (up to four), overlapping.
+        thread && (others.length || thread.roles.length) ? (
+          // The same pile as the thread's header: the other people in it (up to three), then the agents (up to four), overlapping.
           <span className="list-trailing face-pile row-faces">
-            {theirs ? <PersonFace email={theirs} size={18} /> : null}
+            {others.slice(0, 3).map((p) => (
+              <PersonFace key={p} email={p} size={18} />
+            ))}
             {thread.roles.slice(0, 4).map((r) => (
               <RoleFace key={r} role={r} size="xs" />
             ))}
