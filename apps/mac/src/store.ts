@@ -2,6 +2,7 @@
 // then live updates over the WebSocket. The app never runs agent logic.
 
 import { useSyncExternalStore } from 'react';
+import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
 import type {
   SearchHit,
@@ -25,6 +26,9 @@ import type {
   DocShare,
   ClientMessage,
   Person,
+  Pin,
+  PinRequest,
+  PinResponse,
   Turn,
   ServerLogin,
 } from '@crew/protocol';
@@ -125,6 +129,11 @@ declare global {
       /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
       defaultModel?: () => Promise<string>;
       setDefaultModel?: (ref: string) => Promise<void>;
+      /**
+       * An image (or short video) from the web, fetched by the Mac app itself: a doc's images come from
+       * sites that do not let a page read them. Resolves with its bytes (base64) and type, or throws.
+       */
+      fetchMedia?: (url: string) => Promise<{ mime: string; data: string; name: string }>;
       /** A macOS notification; clicking it brings the window forward and calls onNotificationClick with `tag`. */
       notify?: (n: { title: string; body: string; tag: string }) => Promise<void>;
       onNotificationClick?: (cb: (tag: string) => void) => () => void;
@@ -291,6 +300,8 @@ export interface AppState {
   starting: NewThreadDraft | null;
   /** New threads that could not be sent, with their errors, oldest first, for New thread to put back. */
   startFailed: NewThreadDraft[];
+  /** Pins picked on each board (files), to go along with the next message or a new thread. */
+  pinPicks: Record<string, string[]>;
 }
 
 function viewFromHash(): View {
@@ -398,14 +409,24 @@ export function setDocsScope(docsScope: DocsScope): void {
   }
 }
 
+/** Case-insensitive email equality (the server lowercases, but older data or headers may differ). */
+export function sameEmail(a: string | null | undefined, b: string | null | undefined): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+}
+
+function hasEmail(list: readonly string[] | undefined, email: string): boolean {
+  const low = email.toLowerCase();
+  return Boolean(list?.some((e) => e.toLowerCase() === low));
+}
+
 /**
  * Is a doc from one of your threads? Like isMine: everything is yours without a team server, and
  * so is a doc whose thread an older conductor did not describe.
  */
 export function isMyDoc(doc: DocSummary, me: string | null): boolean {
   if (!me || doc.threadCreatedBy === undefined) return true;
-  if (doc.threadLeft?.includes(me)) return false;
-  return doc.threadCreatedBy === me || Boolean(doc.threadPeople?.includes(me));
+  if (hasEmail(doc.threadLeft, me)) return false;
+  return sameEmail(doc.threadCreatedBy, me) || hasEmail(doc.threadPeople, me);
 }
 
 const READ_KEY = 'crew.inbox.read';
@@ -439,13 +460,13 @@ export function getSelectedListRow(): string | null {
 export function isMine(thread: Thread | undefined, me: string | null): boolean {
   if (!me || !thread) return true;
   // Left: not yours any more, even if you started it.
-  if (thread.left?.includes(me)) return false;
-  return thread.createdBy === me || Boolean(thread.people?.includes(me));
+  if (hasEmail(thread.left, me)) return false;
+  return sameEmail(thread.createdBy, me) || hasEmail(thread.people, me);
 }
 
 /** "juliette@…" → "Juliette" ("Paul Veen" when there are two Pauls), as the conductor names people. */
 export function personName(email: string, people: Person[] = state.people): string {
-  const known = people.find((p) => p.email === email);
+  const known = people.find((p) => sameEmail(p.email, email));
   if (known) return known.name;
   return namePeople([...people.map((p) => p.email), email]).get(email.toLowerCase()) ?? email;
 }
@@ -557,8 +578,26 @@ applyTheme(loadTheme());
 if (typeof matchMedia === 'function') matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(state.theme));
 
 /** The app in a phone-sized window (the web app on an iPhone): one pane at a time. */
+const PHONE_QUERY = '(max-width: 760px)';
 export function isPhone(): boolean {
-  return typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches;
+  return typeof matchMedia === 'function' && matchMedia(PHONE_QUERY).matches;
+}
+/** Reactive phone-width hook for layouts that toggle drawer/inert state on resize. */
+export function useIsPhone(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof matchMedia !== 'function') return () => {};
+      const q = matchMedia(PHONE_QUERY);
+      q.addEventListener('change', onChange);
+      return () => q.removeEventListener('change', onChange);
+    },
+    isPhone,
+  );
+}
+if (typeof matchMedia === 'function') {
+  matchMedia(PHONE_QUERY).addEventListener('change', (e) => {
+    if (!e.matches && state.navOpen) set({ navOpen: false });
+  });
 }
 
 /** Served by a conductor behind Cloudflare Access (no Electron, no ?token= for development). */
@@ -622,6 +661,7 @@ let state: AppState = {
   closing: {},
   starting: null,
   startFailed: [],
+  pinPicks: {},
 };
 // The thread the app opens on, the way it was left.
 state = { ...state, ...placeFor(state.view, state.preview) };
@@ -730,29 +770,28 @@ const isJson = (res: Response) => /\bjson\b/i.test(res.headers.get('content-type
 let refreshTimer: number | undefined;
 function scheduleStateRefresh(): void {
   window.clearTimeout(refreshTimer);
-  refreshTimer = window.setTimeout(() => void refreshState(), 400);
+  refreshTimer = window.setTimeout(() => void refreshState().catch(() => undefined), 400);
 }
 
 async function refreshState(): Promise<void> {
   const s = await api<StateResponse>('GET', '/api/state');
   // A thread closed in the app but not on the server yet stays with the done ones.
   const closing = (t: Thread) => Boolean(state.closing[t.id]) && !t.archived;
-  set({
-    threads: Object.fromEntries(s.threads.filter((t) => !closing(t)).map((t) => [t.id, t])),
-    done: Object.fromEntries([...s.done, ...s.threads.filter(closing).map((t) => ({ ...t, archived: true }))].map((t) => [t.id, t])),
-    inbox: Object.fromEntries(s.inbox.map((i) => [i.id, i])),
-    roles: s.roles,
-    teamName: s.team.name,
-    activity: s.activity,
-    sharing: Boolean(s.sharing),
-    me: s.me ?? null,
-    people: s.people ?? [],
-  });
-  // A snapshot taken before a DM's latest message must not undo it: the newer one stays.
   set((st) => {
-    const dms = { ...st.dms };
-    for (const d of s.dms ?? []) dms[d.id] = newerDm(dms[d.id], d);
-    return { dms };
+    const dms: Record<string, Dm> = {};
+    for (const d of s.dms ?? []) dms[d.id] = newerDm(st.dms[d.id], d);
+    return {
+      threads: Object.fromEntries(s.threads.filter((t) => !closing(t)).map((t) => [t.id, t])),
+      done: Object.fromEntries([...s.done, ...s.threads.filter(closing).map((t) => ({ ...t, archived: true }))].map((t) => [t.id, t])),
+      inbox: Object.fromEntries(s.inbox.map((i) => [i.id, i])),
+      roles: s.roles,
+      teamName: s.team.name,
+      activity: s.activity,
+      sharing: Boolean(s.sharing),
+      me: s.me ?? null,
+      people: s.people ?? [],
+      dms,
+    };
   });
 }
 
@@ -996,9 +1035,15 @@ export async function connect(): Promise<void> {
   ws = socket;
   pending = [];
   socket.onmessage = (m) => {
-    if (ws === socket) onMessage(JSON.parse(String(m.data)) as ServerMessage);
+    if (ws !== socket) return;
+    try {
+      onMessage(JSON.parse(String(m.data)) as ServerMessage);
+    } catch {
+      // Malformed frame: ignore rather than breaking the message listener.
+    }
   };
   socket.onclose = () => {
+    window.clearTimeout(deadline);
     if (ws === socket) retry();
   };
   // Not through the handshake and the snapshot within this long: give up on this socket and retry.
@@ -1011,6 +1056,7 @@ export async function connect(): Promise<void> {
     socket.onerror = () => resolve(false);
   });
   if (!opened) {
+    window.clearTimeout(deadline);
     if (webApp && mine === attempt) void accessExpired();
     return;
   }
@@ -1018,12 +1064,16 @@ export async function connect(): Promise<void> {
   const current = () => mine === attempt && ws === socket && socket.readyState === WebSocket.OPEN;
 
   try {
-    // Keep only the thread on screen; everything else reloads when it is opened again.
+    // Keep only the thread or DM on screen; everything else reloads when it is opened again.
     const currentThread = state.view.name === 'thread' ? state.view.threadId : undefined;
     const currentDm = state.view.name === 'dm' ? state.view.dmId : undefined;
-    // DM messages reload when opened again: what came while offline is not lost.
-    // Drafts too: a turn may have ended while offline. One still being written comes back with its next piece.
-    set((s) => ({ details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {}, dmMessages: {}, dmHasMore: {}, drafts: {} }));
+    // Drafts reset: a turn may have ended while offline. One still being written comes back with its next piece.
+    set((s) => ({
+      details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {},
+      dmMessages: currentDm && s.dmMessages[currentDm] ? { [currentDm]: s.dmMessages[currentDm]! } : {},
+      dmHasMore: currentDm && s.dmHasMore[currentDm] !== undefined ? { [currentDm]: s.dmHasMore[currentDm]! } : {},
+      drafts: {},
+    }));
     await refreshState();
     // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
     // (Also from an attempt that was replaced: its snapshot is in the store already.)
@@ -1034,12 +1084,14 @@ export async function connect(): Promise<void> {
     if (currentThread) await loadThread(currentThread);
     if (currentDm) await loadDm(currentDm);
   } catch {
+    window.clearTimeout(deadline);
     if (mine === attempt && ws === socket) {
       pending = null;
       socket.close();
     }
     return;
   }
+  window.clearTimeout(deadline);
   if (!current() || !pending) return;
   committed = true;
   knownMe = state.me?.toLowerCase() ?? null;
@@ -1295,15 +1347,22 @@ async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
 
 const attachmentBlobs = new Map<string, Promise<Blob>>();
 /** An attached image's bytes, fetched from the conductor with the app token (cached). */
-function attachmentBlob(threadId: string, file: string): Promise<Blob> {
+function attachmentBlob(threadId: string, file: string, retried = false): Promise<Blob> {
   const key = `${threadId}/${file}`;
-  let p = attachmentBlobs.get(key);
+  let p = retried ? undefined : attachmentBlobs.get(key);
   if (!p) {
     p = (async () => {
-      if (!conn) throw new Error('Not connected to the conductor');
-      const res = await fetch(`${conn.url}/api/attachments/${encodeURIComponent(threadId)}/${encodeURIComponent(file)}`, {
-        headers: { authorization: `Bearer ${conn.token}` },
+      if (!conn) throw new Error('Not connected to Crew');
+      const target = conn;
+      const res = await fetch(`${target.url}/api/attachments/${encodeURIComponent(threadId)}/${encodeURIComponent(file)}`, {
+        headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
+        redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
       });
+      if (res.type === 'opaqueredirect' || (res.status === 403 && !res.headers.get('content-type')?.startsWith('image/'))) {
+        const next = retried ? null : await reauth();
+        if (next && next.url === target.url && conn?.url === target.url) return attachmentBlob(threadId, file, true);
+        throw new Error(SIGNED_OUT);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.blob();
     })();
@@ -1407,16 +1466,119 @@ export function clearFailedStart(draft: NewThreadDraft): void {
   set((s) => ({ startFailed: s.startFailed.filter((d) => d !== draft) }));
 }
 
-/** `replyTo`: the question this answers; only that question is resolved. */
+/** `replyTo`: the question this answers; only that question is resolved. `pins`: a board's picked pins. */
 export async function sendMessage(
   threadId: string,
   text: string,
   sessionId?: string,
   replyTo?: string,
   files?: File[],
-  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean } = {},
+  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
 ): Promise<void> {
   await api('POST', `/api/threads/${threadId}/messages`, { text, sessionId, replyTo, attachments: await toUploads(files), ...people });
+}
+
+// ---------------------------------------------------------------------------
+// Boards: moodboards of pinned images, each a thread with a chat about its pins.
+
+/** The board pinned to last, kept on this device: Pin goes there in one click. */
+const LAST_BOARD_KEY = 'crew.boards.last';
+export function lastBoardId(): string | null {
+  try {
+    return localStorage.getItem(LAST_BOARD_KEY);
+  } catch {
+    return null;
+  }
+}
+function rememberBoard(id: string): void {
+  try {
+    localStorage.setItem(LAST_BOARD_KEY, id);
+  } catch {
+    /* storage unavailable: Pin asks which board each time */
+  }
+}
+
+/** Open boards, the one used last first, then the most recently changed. */
+export function boardList(threads: Record<string, Thread>): Thread[] {
+  const last = lastBoardId();
+  return Object.values(threads)
+    .filter((t) => t.board)
+    .sort((a, b) => Number(b.id === last) - Number(a.id === last) || b.updatedAt - a.updatedAt);
+}
+
+/** A board's pins as they stand (pinned, minus taken off), newest first, from its events. */
+export function pinsOf(events: CrewEvent[] | undefined): Pin[] {
+  const pins = new Map<string, Pin>();
+  for (const e of events ?? []) {
+    if (e.type === 'pin') pins.set(e.pin.file, e.pin);
+    else if (e.type === 'unpin') pins.delete(e.file);
+  }
+  return [...pins.values()].reverse();
+}
+
+const keepThread = (t: Thread) => set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
+
+export async function createBoard(title: string): Promise<Thread> {
+  const t = await api<Thread>('POST', '/api/boards', { title });
+  keepThread(t);
+  rememberBoard(t.id);
+  return t;
+}
+
+/** Pins an image to a board (or to a new one: `newBoard`), and remembers that board for next time. */
+export async function pinImage(req: PinRequest): Promise<PinResponse> {
+  const r = await api<PinResponse>('POST', '/api/pins', req);
+  keepThread(r.board);
+  rememberBoard(r.board.id);
+  return r;
+}
+
+export async function unpin(boardId: string, file: string): Promise<void> {
+  const r = await api<{ thread: Thread }>('POST', `/api/threads/${encodeURIComponent(boardId)}/unpin`, { file });
+  keepThread(r.thread);
+  set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) } }));
+}
+
+/** Picks or unpicks a pin on a board (at most 8: what one message can carry). */
+export function togglePinPick(boardId: string, file: string): void {
+  set((s) => {
+    // Only picks still on the board count (a teammate may have taken one off meanwhile).
+    const on = new Set(pinsOf(s.details[boardId]?.events).map((p) => p.file));
+    const now = (s.pinPicks[boardId] ?? []).filter((f) => on.has(f));
+    const next = now.includes(file) ? now.filter((f) => f !== file) : now.length >= 8 ? now : [...now, file];
+    return { pinPicks: { ...s.pinPicks, [boardId]: next } };
+  });
+}
+
+export function clearPinPicks(boardId: string, files?: string[]): void {
+  set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: files ? (s.pinPicks[boardId] ?? []).filter((f) => !files.includes(f)) : [] } }));
+}
+
+/** A pin's bytes as a File, to attach it to a new thread. */
+export async function pinFile(boardId: string, pin: Pin): Promise<File> {
+  const blob = await attachmentBlob(boardId, pin.file);
+  return new File([blob], pin.name || pin.file, { type: pin.mime });
+}
+
+/**
+ * An image from the web as an upload: through the Mac app (sites rarely let a page read their
+ * images), else a plain fetch, which works for sites that allow it.
+ */
+export async function fetchWebMedia(url: string): Promise<AttachmentUpload> {
+  if (window.crewHost?.fetchMedia) return window.crewHost.fetchMedia(url);
+  const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
+  return { name, mime: blob.type.split(';')[0]!, data: await blobBase64(blob) };
+}
+
+/** A blob's bytes as base64 (no data: prefix). */
+export async function blobBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 // ---------------------------------------------------------------------------
@@ -1489,24 +1651,24 @@ export async function sendDmTo(emails: string[], text: string, files: File[] | u
   const r = await api<{ dm: Dm; message: DmMessage }>('POST', '/api/dms', { with: emails, text, attachments: await toUploads(files), clientId });
   if (!state.dmMessages[r.dm.id]) await loadDm(r.dm.id);
   gotDm(r);
-  navigate({ name: 'dm', dmId: r.dm.id });
+  if (state.view.name === 'message') navigate({ name: 'dm', dmId: r.dm.id });
 }
 
 /** The DM I already have with exactly these people (me added), if any. */
 export function dmWith(emails: string[], dms: Record<string, Dm> = state.dms, me: string | null = state.me): Dm | undefined {
   const key = [...new Set([...emails, ...(me ? [me] : [])].map((e) => e.toLowerCase()))].sort().join(',');
-  return Object.values(dms).find((d) => [...d.people].sort().join(',') === key);
+  return Object.values(dms).find((d) => [...d.people].map((e) => e.toLowerCase()).sort().join(',') === key);
 }
 
 /** A DM's name for whoever looks at it: the other people in it. */
 export function dmName(dm: Dm, me: string | null = state.me, people: Person[] = state.people): string {
-  const others = dm.people.filter((p) => p !== me);
+  const others = dm.people.filter((p) => !sameEmail(p, me));
   return others.length ? others.map((e) => personName(e, people)).join(', ') : personName(me ?? '', people);
 }
 
 /** Unread: the last message is someone else's and came after I last looked. */
 export function dmUnread(dm: Dm, seen: Record<string, number> = state.dmSeen, me: string | null = state.me): boolean {
-  return Boolean(dm.last && dm.last.by !== me && dm.last.ts > (seen[dm.id] ?? 0));
+  return Boolean(dm.last && !sameEmail(dm.last.by, me) && dm.last.ts > (seen[dm.id] ?? 0));
 }
 
 /** A DM was looked at: its unread dot goes. Counted in the server's time, as the messages are. */
@@ -1575,7 +1737,7 @@ export function mentionedPeople(text: string, people: Person[] = state.people, m
   const out: string[] = [];
   const byName = new Map<string, Person[]>();
   for (const p of people) {
-    if (p.email === me) continue;
+    if (sameEmail(p.email, me)) continue;
     const key = p.name.toLowerCase();
     byName.set(key, [...(byName.get(key) ?? []), p]);
   }
@@ -1595,14 +1757,14 @@ export function mentionedPeople(text: string, people: Person[] = state.people, m
 export function leadingPerson(text: string, people: Person[] = state.people, me: string | null = state.me): Person | undefined {
   const lower = text.toLowerCase();
   return people
-    .filter((p) => p.email !== me)
+    .filter((p) => !sameEmail(p.email, me))
     .sort((a, b) => b.name.length - a.name.length)
     .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w]/.test(lower.charAt(p.name.length + 1)));
 }
 
 /** Whether a waiting item is for whoever is signed in: tags are only for the person tagged. */
 export function forMe(item: InboxItem, me: string | null = state.me): boolean {
-  return item.kind !== 'mention' || !me || item.for === me;
+  return item.kind !== 'mention' || !me || sameEmail(item.for, me);
 }
 
 /**
@@ -1630,7 +1792,7 @@ export function waitingByThread(
 
 /** One line for something that waits on me: "Developer: Open a pull request", "Juliette tagged you". */
 export function waitingLine(item: InboxItem, roles: Record<string, string>, by: string): string {
-  const who = roles[item.role] ?? item.role;
+  const who = roles[item.role] ?? (item.role ? item.role.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : '');
   switch (item.kind) {
     case 'approval':
       return who ? `${who}: ${item.title}` : item.title;
@@ -2208,7 +2370,7 @@ export async function signInConnection(id: string): Promise<void> {
     }
   } catch (err) {
     stopWaiting([id]);
-    window.alert((err as Error).message);
+    toast.error({ title: 'Could not start sign-in', description: (err as Error).message });
     return;
   }
   // One poll for all open sign-ins; each has its own deadline.
@@ -2243,19 +2405,22 @@ function followServerLogin(login: ServerLogin): void {
     try {
       next = await api<ServerLogin>('GET', `/api/logins/${encodeURIComponent(cur.id)}`);
     } catch (err) {
-      set({ serverLoginError: (err as Error).message });
+      if (state.serverLogin?.id === cur.id) set({ serverLoginError: (err as Error).message });
       return;
     }
+    if (state.serverLogin?.id !== cur.id) return;
     // A browser sign-in that returns to 127.0.0.1: catch it here, pass it on.
     if (next.callbackPort && !relayed.has(next.id)) {
       relayed.add(next.id);
       const err = await window.crewHost?.loginRelay?.(next.callbackPort, next.id);
+      if (state.serverLogin?.id !== cur.id) return;
       if (err) set({ serverLoginError: err });
     }
     if (next.url && !opened.has(next.id)) {
       opened.add(next.id);
       openExternal(next.url);
     }
+    if (state.serverLogin?.id !== cur.id) return;
     set({ serverLogin: next });
     if (next.done) {
       window.clearInterval(loginPoll);

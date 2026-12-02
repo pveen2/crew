@@ -14,9 +14,9 @@ export function isPhoneTouch(): boolean {
   return isPhone() && isTouch();
 }
 
-/** Something on top of the page (a dialog, the image viewer) owns the swipe. */
+/** Something on top of the page (a dialog, the image viewer, a doc) owns the swipe. */
 function overlayOpen(): boolean {
-  return Boolean(document.querySelector('dialog[open], .image-lightbox, .pane-preview'));
+  return Boolean(document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], .image-lightbox, .pane-preview, .pane-doc'));
 }
 
 /** Text you can select or type in, or something that scrolls sideways, keeps the swipe. */

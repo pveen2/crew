@@ -28,9 +28,20 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
   { label, value, onChange, icon, showLabel, variant = 'default', className, disabled, ...rest },
   ref,
 ) {
+  if (showLabel) {
+    return (
+      <label className={cx('cr-field', disabled && 'cr-field--disabled', className)}>
+        <span className="cr-field__label">{label}</span>
+        <span className={cx('cr-text-field', variant === 'message' && 'cr-text-field--message', disabled && 'cr-text-field--disabled')}>
+          {icon ? <Icon name={icon} size={14} /> : null}
+          <input ref={ref} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} {...rest} />
+        </span>
+      </label>
+    );
+  }
   return (
     <label className={cx('cr-text-field', variant === 'message' && 'cr-text-field--message', disabled && 'cr-text-field--disabled', className)}>
-      <span className={showLabel ? undefined : 'cr-visually-hidden'}>{label}</span>
+      <span className="cr-visually-hidden">{label}</span>
       {icon ? <Icon name={icon} size={14} /> : null}
       <input ref={ref} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} {...rest} />
     </label>
@@ -146,7 +157,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         if (e.defaultPrevented) return;
         // keyCode 229: Safari's Return that commits an IME candidate, sent with isComposing false.
         if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-        if ((enterSends && !e.shiftKey) || e.metaKey) {
+        if ((enterSends && !e.shiftKey) || e.metaKey || e.ctrlKey) {
           e.preventDefault();
           onSubmit();
         }
@@ -201,7 +212,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
 
   if (size === 'tall') {
     return (
-      <div className="cr-composer cr-composer--tall">
+      <div className={cx('cr-composer cr-composer--tall', disabled && 'cr-composer--disabled')}>
         {menu}
         {textarea}
         <div className="cr-composer__bar">
@@ -213,7 +224,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     );
   }
   return (
-    <div className="cr-composer">
+    <div className={cx('cr-composer', disabled && 'cr-composer--disabled')}>
       {menu}
       {leading ? <span className="cr-composer__slot">{leading}</span> : null}
       {textarea}

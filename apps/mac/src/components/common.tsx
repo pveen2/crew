@@ -1,9 +1,24 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, Tip, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Thread, Usage } from '@crew/protocol';
-import { closeThread, CLOSE_UNDO_MS, isPhone, followThread, getState, leaveThread, reopenThread, personName, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { closeThread, CLOSE_UNDO_MS, isPhone, followThread, getState, leaveThread, reopenThread, personName, sameEmail, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+
+/** True on macOS/iOS, where shortcuts use ⌘ rather than Ctrl. */
+export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+/** Primary shortcut modifier for this platform (⌘ on Mac, Ctrl elsewhere), without the other. */
+export function isModKey(e: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>): boolean {
+  return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
+/** Natural English list: "GM", "GM and Web researcher", "Alice, Bob, and Carol". */
+export function formatList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -29,9 +44,13 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 });
 
-/** Puts each table in its own scroll box, so a wide one never scrolls the pane. Done on the DOM, not the string, so text that looks like a tag is left alone. */
-function wrapTables(html: string): string {
-  if (!html.includes('<table')) return html;
+/**
+ * Post-processes sanitized Markdown DOM:
+ * - Puts each table in its own scroll box so a wide one never scrolls the pane.
+ * - Wraps each fenced code block with a quiet Copy button.
+ */
+function enhanceMarkdownDom(html: string): string {
+  if (!html.includes('<table') && !html.includes('<pre')) return html;
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
   for (const table of tpl.content.querySelectorAll('table')) {
@@ -40,16 +59,45 @@ function wrapTables(html: string): string {
     table.replaceWith(box);
     box.append(table);
   }
+  for (const pre of tpl.content.querySelectorAll('pre')) {
+    const box = document.createElement('div');
+    box.className = 'md-code';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'md-code__copy cr-focusable';
+    btn.setAttribute('aria-label', 'Copy code');
+    btn.textContent = 'Copy';
+    pre.replaceWith(box);
+    box.append(btn, pre);
+  }
   return tpl.innerHTML;
 }
 
 function markdownHtml(text: string): string {
-  return wrapTables(DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MARKDOWN_POLICY));
+  return enhanceMarkdownDom(DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MARKDOWN_POLICY));
+}
+
+function onMarkdownClick(e: MouseEvent<HTMLDivElement>): void {
+  const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('.md-code__copy');
+  if (!btn) return;
+  const code = btn.parentElement?.querySelector('pre code, pre')?.textContent ?? '';
+  if (!code) return;
+  void navigator.clipboard.writeText(code).then(
+    () => {
+      btn.textContent = 'Copied';
+      btn.dataset.copied = '';
+      window.setTimeout(() => {
+        btn.textContent = 'Copy';
+        delete btn.dataset.copied;
+      }, 1600);
+    },
+    () => toast.error({ title: 'Could not copy code' }),
+  );
 }
 
 export function Markdown({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => markdownHtml(text), [text]);
-  return <div className={`md ${className ?? ''}`} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className={`md ${className ?? ''}`} onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -226,7 +274,7 @@ function BlockMarkdown({ text, seen, writing }: { text: string; seen: number; wr
   const blocks = splitMarkdownBlocks(text);
   const [seenBlocks] = useState(() => (seen > 0 ? splitMarkdownBlocks(text.slice(0, seen)).length : 0));
   return (
-    <div className={writing ? 'md md--streaming' : 'md'}>
+    <div className={writing ? 'md md--streaming' : 'md'} onClick={onMarkdownClick}>
       {blocks.map((block, i) => (
         // Blocks only change at the end.
         <MarkdownBlock key={i} text={block} fresh={i >= seenBlocks} />
@@ -348,12 +396,20 @@ export function age(ts: number, now = Date.now()): string {
   return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
-/** "35m ago", "just now". */
+/** "35m ago", "just now", or "12 Nov". */
 export function ago(ts: number, now = Date.now()): string {
   const s = Math.round((now - ts) / 1000);
   if (s < 45) return 'just now';
   if (s < 86400) return `${age(ts, now)} ago`;
   return new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+/** "35m ago", "just now", or "on 12 Nov" — safe inside a sentence ("shared …"). */
+export function agoInSentence(ts: number, now = Date.now()): string {
+  const s = Math.round((now - ts) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 86400) return `${age(ts, now)} ago`;
+  return `on ${new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
 }
 
 export function clock(ts: number): string {
@@ -430,7 +486,7 @@ export function otherPeople(thread: Pick<Thread, 'createdBy' | 'people' | 'left'
   return [...new Set(all.map((e) => e.toLowerCase()))].filter((e) => e !== mine && !left.has(e));
 }
 
-const PERSON_COLORS = ['#3b6cf6', '#e0538f', '#16a37f', '#d97706', '#8b5cf6', '#0e9fb8', '#dc4c3f', '#5b7c99'];
+const PERSON_COLORS = ['#2f5bea', '#c93877', '#0f7a5c', '#b45309', '#7c4dff', '#0b7a91', '#c93c30', '#4b6b88'];
 
 /** A colleague on the team server: a round face with their initial, coloured by email. */
 export function PersonFace({ email, size = 16, title, decorative }: { email: string; size?: number; title?: string; decorative?: boolean }) {
@@ -455,7 +511,7 @@ export function PersonFace({ email, size = 16, title, decorative }: { email: str
 
 /** A colleague's face with a green dot while they have Crew open. */
 export function OnlineFace({ email, size = 16, decorative }: { email: string; size?: number; decorative?: boolean }) {
-  const on = useApp((s) => s.online.includes(email));
+  const on = useApp((s) => s.online.some((e) => sameEmail(e, email)));
   const name = useApp((s) => personName(email, s.people));
   return (
     <span className={`live-face${on ? ' live-face--on' : ''}`}>

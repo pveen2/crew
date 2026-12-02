@@ -5,7 +5,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, CreateThreadRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import type { ClientMessage, CreateBoardRequest, CreateThreadRequest, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import type { Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
@@ -295,6 +295,22 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (threadId && !runtime.canSee(threadId, email)) return send(res, 404, { error: 'Not found' });
       }
 
+      // Boards (moodboards): POST /api/boards { title } makes one; POST /api/pins pins an image to one
+      // (or to a new one); POST /api/threads/<board>/unpin { file } takes a pin off.
+      if (a === 'boards' && req.method === 'POST' && !id) {
+        const body = await readJson<Partial<CreateBoardRequest>>(req);
+        return send(res, 200, await runtime.createBoard(String(body.title ?? ''), email));
+      }
+      if (a === 'pins' && req.method === 'POST' && !id) {
+        const body = await readJson<PinRequest>(req);
+        // The board and the image's thread must both be ones this person can see.
+        if (body.board && !runtime.canSee(String(body.board), email)) return send(res, 404, { error: 'No such board' });
+        if (body.from && !runtime.canSee(String(body.from.threadId), email)) return send(res, 404, { error: 'Not found' });
+        // A DM's images are for its people only: a board is the whole team's.
+        if (body.from && runtime.isDm(String(body.from.threadId))) return send(res, 400, { error: 'Images from direct messages cannot be pinned.' });
+        return send(res, 200, await runtime.pin(body, email));
+      }
+
       if (a === 'threads') {
         if (req.method === 'POST' && !id) {
           const body = await readJson<CreateThreadRequest>(req);
@@ -329,7 +345,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         }
         if (req.method === 'POST' && id && action === 'messages') {
           const body = await readJson<SendMessageRequest>(req);
-          if (!body.text?.trim() && !body.attachments?.length) return send(res, 400, { error: 'text or an image is required' });
+          if (!body.text?.trim() && !body.attachments?.length && !body.pins?.length) return send(res, 400, { error: 'text or an image is required' });
           return send(
             res,
             200,
@@ -337,6 +353,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
               mentions: accessEnabled && Array.isArray(body.mentions) ? body.mentions.map(String) : [],
               toAgent: body.toAgent === true,
               notAnAnswer: body.notAnAnswer === true,
+              pins: Array.isArray(body.pins) ? body.pins.map(String) : undefined,
             }),
           );
         }
@@ -353,6 +370,10 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'POST' && id && action === 'leave') {
           if (!email) return send(res, 400, { error: 'Leaving needs a team server.' });
           return send(res, 200, { thread: runtime.leaveThread(id, email) });
+        }
+        if (req.method === 'POST' && id && action === 'unpin') {
+          const body = await readJson<{ file?: unknown }>(req);
+          return send(res, 200, { thread: runtime.unpin(id, String(body.file ?? '')) });
         }
         if (req.method === 'POST' && id && action === 'resume') {
           runtime.resumeThread(id);

@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('crewHost', {
   teamSet: (next) => ipcRenderer.invoke('crew:team-set', next),
   teamChooseFolder: () => ipcRenderer.invoke('crew:team-choose-folder'),
   openExternal: (url) => ipcRenderer.invoke('crew:open-external', url),
+  fetchMedia: (url) => ipcRenderer.invoke('crew:fetch-media', url),
   defaultModel: () => ipcRenderer.invoke('crew:default-model'),
   setDefaultModel: (ref) => ipcRenderer.invoke('crew:default-model-set', ref),
   loginRelay: (port, loginId) => ipcRenderer.invoke('crew:login-relay', port, loginId),

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip } from '@crew/ui';
+import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip, toast } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
@@ -8,6 +8,7 @@ import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
 import { DocNotes } from './DocNotes';
+import { FILE_ATTR, PinLayer } from './Boards';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -28,9 +29,27 @@ export function usePreviewDocs(threadId: string, openOnly = false): PreviewDoc[]
   }, [data, extra, closed]);
 }
 
-/** "GM · 46m ago" above a document. */
+/** "GM · 46m ago" above a document, with a quick Copy Markdown action for Markdown docs. */
 function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode }) {
   const fromLabel = useRoleLabel(doc.from ?? '');
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
+  useEffect(() => {
+    setCopied(false);
+  }, [doc.id]);
+
+  const copyMarkdown = () => {
+    void navigator.clipboard
+      ?.writeText(doc.content)
+      .then(() => {
+        setCopied(true);
+        if (timer.current !== null) clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => toast.error({ title: 'Could not copy document' }));
+  };
+
   return (
     <InlineStack gap="250" paddingBlock="300" paddingInline="400" className="preview-bar">
       <InlineStack gap="150" grow className="preview-source">
@@ -40,6 +59,11 @@ function DocSourceBar({ doc, children }: { doc: PreviewDoc; children?: ReactNode
           {ago(doc.ts)}
         </Text>
       </InlineStack>
+      {doc.format === 'markdown' && doc.content ? (
+        <Button size="slim" variant="tertiary" icon={copied ? 'check' : 'copy'} onClick={copyMarkdown}>
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      ) : null}
       {children}
     </InlineStack>
   );
@@ -50,7 +74,7 @@ function useDocSummary(artifactId: string | undefined): DocSummary | undefined {
   const loaded = useApp((s) => s.docs !== null);
   const summary = useApp((s) => (artifactId ? s.docs?.[artifactId] : undefined));
   useEffect(() => {
-    if (artifactId && !loaded) void loadDocs();
+    if (artifactId && !loaded) void loadDocs().catch(() => undefined);
   }, [artifactId, loaded]);
   // Not in the list (it changed since it loaded): fetch this one doc.
   useEffect(() => {
@@ -73,6 +97,7 @@ interface WebviewElement extends HTMLWebViewElement {
   goBack(): void;
   goForward(): void;
   reload(): void;
+  stop(): void;
   loadURL(url: string): Promise<void>;
   getWebContentsId(): number;
   getTitle(): string;
@@ -169,7 +194,12 @@ function WebDoc({
       <InlineStack gap="100" paddingBlock="200" paddingInline="400" className="preview-bar">
         <IconButton icon="chevronLeft" label="Back" iconSize={14} disabled={!nav.back} onClick={() => ref.current?.goBack()} />
         <IconButton icon="chevronRight" label="Forward" iconSize={14} disabled={!nav.forward} onClick={() => ref.current?.goForward()} />
-        <IconButton icon={nav.loading ? 'close' : 'reload'} label="Reload" iconSize={14} onClick={() => ref.current?.reload()} />
+        <IconButton
+          icon={nav.loading ? 'close' : 'reload'}
+          label={nav.loading ? 'Stop loading' : 'Reload'}
+          iconSize={14}
+          onClick={() => (nav.loading ? ref.current?.stop() : ref.current?.reload())}
+        />
         <form
           className="web-address"
           onSubmit={(e) => {
@@ -209,7 +239,7 @@ function WebDoc({
           icon="arrowUpRight"
           label="Open in browser"
           iconSize={14}
-          onClick={() => void window.crewHost?.openExternal?.(ref.current?.getURL() || doc.content)}
+          onClick={() => void window.crewHost?.openExternal?.(pageUrl() || doc.content)}
         />
       </InlineStack>
       <div className={`doc-frame web-frame${notes.commenting ? ' is-commenting' : ''}`}>
@@ -244,10 +274,30 @@ function BlankTab({ doc, threadId, hidden = false }: { doc: PreviewDoc; threadId
             updateWebPreview(threadId, doc.id, { content: url, title });
           }}
         >
-          <input ref={input} aria-label="Address" placeholder="Search or type a URL" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} />
+          <input
+            ref={input}
+            aria-label="Address"
+            placeholder="Search or type a URL"
+            value={address}
+            spellCheck={false}
+            onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return;
+              if (address) {
+                e.preventDefault();
+                setAddress('');
+              } else {
+                e.currentTarget.blur();
+              }
+            }}
+          />
         </form>
       </InlineStack>
-      <div className="doc-frame web-frame web-frame--blank" />
+      <div className="doc-frame web-frame web-frame--blank">
+        <Text as="p" variant="bodySm" tone="tertiary">
+          Type a URL or search query above to browse alongside this thread.
+        </Text>
+      </div>
     </div>
   );
 }
@@ -338,6 +388,8 @@ export async function prepareHtml(html: string, threadId: string | undefined, sh
   style.textContent = DOCUMENT_CSS;
   parsed.head.prepend(style);
 
+  // Pin trusts this marker (the thread file an element shows): only Crew sets it, never the page.
+  for (const el of parsed.querySelectorAll(`[${FILE_ATTR}]`)) el.removeAttribute(FILE_ATTR);
   // Every place a thread image or video can go: <img src>, <video src/poster>, <source src/srcset>.
   const slots = (
     [
@@ -359,6 +411,8 @@ export async function prepareHtml(html: string, threadId: string | undefined, sh
       if (!threadId && !offline) return missing('image not available here');
       try {
         el.setAttribute(attr, offline ? await sharedDataUrl(shareToken, file) : await attachmentDataUrl(threadId!, file));
+        // Pin (Boards.tsx) pins the thread's own file, not a copy of its bytes.
+        if (!offline && attr !== 'poster') el.setAttribute(FILE_ATTR, file);
       } catch {
         missing(`image ${file} not found`);
       }
@@ -438,6 +492,11 @@ const docScrolls = new Map<string, number>();
 export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const frameBox = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const threadTitle = useApp((s) => (threadId ? (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title : undefined));
+  // In the app, a doc's images get Pin on hover; not on a public share page.
+  const pinnable = Boolean(threadId) && shareToken === undefined;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = docScrolls.get(doc.id) ?? 0;
@@ -454,11 +513,19 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
     // Markdown reads as a page: no frame around it, one column at a comfortable line length.
-    <div className={`doc-frame${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
+    <div ref={frameBox} className={`doc-frame${doc.format === 'markdown' ? ' doc-frame--page' : ''}`}>
       {doc.format === 'html' ? (
         // Popups are allowed only so target="_blank" links reach the window-open handler, which opens them in the browser.
-        // Rendered once its images are in, so the frame loads one time.
-        html?.id === doc.id && html.source === doc.content ? <iframe title={doc.title} sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={html.ready} /> : null
+        // Rendered once its images are in, so the frame loads one time. In the app the frame is readable
+        // (same origin, still no scripts), so Pin can find the image under the pointer.
+        html?.id === doc.id && html.source === doc.content ? (
+          <iframe
+            ref={frame}
+            title={doc.title}
+            sandbox={pinnable ? 'allow-same-origin allow-popups allow-popups-to-escape-sandbox' : 'allow-popups allow-popups-to-escape-sandbox'}
+            srcDoc={html.ready}
+          />
+        ) : null
       ) : (
         // A doc's web links open in the browser tab without the link prompt (as an HTML preview's do);
         // ⌘-click goes to the system browser.
@@ -477,6 +544,14 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
           <Markdown text={doc.content} className="md--doc doc-page" />
         </div>
       )}
+      {pinnable && doc.format === 'html' ? (
+        <PinLayer
+          key={`${doc.id}:${html?.id ?? ''}`}
+          frame={frame}
+          layer={frameBox}
+          source={{ threadId, threadTitle, docTitle: doc.title }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -535,7 +610,7 @@ export function DocPage({
             </Button>
           </Tip>
         )}
-        <IconButton icon="chevronLeft" label="Back to the thread (Esc)" onClick={() => togglePreview(false)} />
+        <IconButton icon="chevronLeft" label="Back to the thread" shortcut="escape" onClick={() => togglePreview(false)} />
         <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
           {threadTitle}
         </button>

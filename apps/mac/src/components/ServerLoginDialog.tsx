@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Banner, BlockStack, Button, InlineStack, Modal, Spinner, Text, TextField } from '@crew/ui';
+import { useEffect, useRef, useState } from 'react';
+import { Banner, BlockStack, Button, InlineStack, Modal, Spinner, Text, TextField, toast } from '@crew/ui';
 import { closeServerLogin, openExternal, sendLoginCode, useApp } from '../store';
 
 /**
@@ -12,13 +12,23 @@ export function ServerLoginDialog() {
   const error = useApp((s) => s.serverLoginError);
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (!login) {
       setCode('');
       setSent(false);
+      setCopied(false);
     }
   }, [login]);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  // Re-enable Send if the server returns an error after submitting.
+  useEffect(() => {
+    if (error) setSent(false);
+  }, [error]);
 
   // Close a little after it worked.
   useEffect(() => {
@@ -30,10 +40,22 @@ export function ServerLoginDialog() {
 
   if (!login) return null;
 
+  const copyCode = () => {
+    if (!login.code) return;
+    void navigator.clipboard
+      ?.writeText(login.code)
+      .then(() => {
+        setCopied(true);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => toast.error({ title: 'Could not copy code' }));
+  };
+
   const status = login.done
     ? login.ok
       ? `${login.label} is signed in on the server.`
-      : `${login.label} did not sign in.`
+      : `Could not sign in to ${login.label}.`
     : !login.url
       ? 'Starting the sign-in on the server…'
       : login.code
@@ -43,26 +65,44 @@ export function ServerLoginDialog() {
           : 'Sign in on the page that opened in your browser. This closes when it is done.';
 
   return (
-    <Modal open onClose={closeServerLogin} title={`Sign in ${login.label} for the team`} className="server-login">
+    <Modal open onClose={closeServerLogin} title={`Sign in to ${login.label} for the team`} className="server-login">
       <BlockStack gap="400">
         <InlineStack gap="200" blockAlign="center">
           {!login.done && <Spinner size={12} label="Waiting" />}
           <Text tone={login.done && !login.ok ? 'critical' : undefined}>{status}</Text>
         </InlineStack>
 
-        {login.code && !login.done && <div className="server-login-code">{login.code}</div>}
+        {login.code && !login.done && (
+          <InlineStack gap="200" blockAlign="center">
+            <div className="server-login-code grow">{login.code}</div>
+            <Button size="slim" icon={copied ? 'check' : 'copy'} onClick={copyCode}>
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          </InlineStack>
+        )}
 
         {login.needsInput && !login.done && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!code.trim()) return;
+              if (!code.trim() || sent) return;
               setSent(true);
               void sendLoginCode(code);
             }}
           >
             <InlineStack gap="200" blockAlign="end">
-              <TextField label="Code" showLabel value={code} onChange={setCode} autoFocus className="grow" placeholder="Paste the code" />
+              <TextField
+                label="Code"
+                showLabel
+                value={code}
+                onChange={(v) => {
+                  setCode(v);
+                  if (sent) setSent(false);
+                }}
+                autoFocus
+                className="grow"
+                placeholder="Paste the code"
+              />
               <Button type="submit" variant="primary" disabled={!code.trim() || sent}>
                 {sent ? 'Sent' : 'Send'}
               </Button>
@@ -72,11 +112,11 @@ export function ServerLoginDialog() {
 
         {login.url && !login.done && (
           <Text variant="caption" tone="secondary">
-            No page?{' '}
+            Page didn’t open?{' '}
             <a href={login.url} onClick={(e) => (e.preventDefault(), openExternal(login.url!))}>
               Open the sign-in page
             </a>
-            . It signs the tool in on the server, for everyone on the team.
+            . It signs the tool in on the server for everyone on the team.
           </Text>
         )}
 

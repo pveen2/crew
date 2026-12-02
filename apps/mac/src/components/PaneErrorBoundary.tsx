@@ -35,7 +35,7 @@ export class PaneErrorBoundary extends Component<{ children: ReactNode; resetKey
               {error.message}
             </Text>
             <Text variant="bodySm" tone="secondary">
-              If this keeps happening, update Crew.
+              {window.crewHost ? 'If this keeps happening, update Crew.' : 'Reload the page if this keeps happening.'}
             </Text>
             <Button onClick={() => this.setState({ error: null })}>Try again</Button>
           </BlockStack>

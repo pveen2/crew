@@ -71,11 +71,18 @@ export function ModelPicker({
   const modelName = modelId === TEAM_MODEL ? 'Team default' : (current?.label ?? modelId);
   const effortName = effort ? (EFFORT_LABELS[effort as Effort] ?? effort) : '';
 
-  // A new model keeps the effort when it takes it; the popover stays open for the effort.
-  // The current model again changes nothing, so a saved effort (or none) stays as it is.
+  // A new model keeps the effort when it takes it; the popover stays open when effort levels are available,
+  // and closes immediately for Team default or models that set their own effort.
   const pickModel = (id: string) => {
-    if (id === modelId) return;
-    onChange(id === TEAM_MODEL ? TEAM_MODEL : joinRef(id, effortFor(findModel(id), effort)));
+    const nextKnown = id === TEAM_MODEL ? undefined : findModel(id);
+    const hasEfforts = Boolean(nextKnown?.efforts.length);
+    if (id !== modelId) {
+      onChange(id === TEAM_MODEL ? TEAM_MODEL : joinRef(id, effortFor(nextKnown, effort)));
+    }
+    if (!hasEfforts) {
+      setOpen(false);
+      setQuery('');
+    }
   };
   const pickEffort = (e: string | null) => {
     if (!e) return;
@@ -149,7 +156,7 @@ export function ModelPicker({
               ))}
             </Listbox>
           ) : (
-            <p className="model-picker__note">{modelId === TEAM_MODEL ? 'Set in the team’s agent.ts.' : 'This model sets its own.'}</p>
+            <p className="model-picker__note">{modelId === TEAM_MODEL ? 'Configured by the team.' : 'This model manages its own effort.'}</p>
           )}
         </div>
       </PopoverContent>
