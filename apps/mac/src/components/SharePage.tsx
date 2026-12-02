@@ -66,13 +66,16 @@ const longDate = (ts: number) => new Date(ts).toLocaleDateString(undefined, { da
 
 /** A Markdown doc that opens with a top heading, after any blank lines or comments, read as Markdown renders it. */
 function opensWithTitle(md: string): boolean {
-  const first = marked.lexer(md).find((t) => t.type !== 'space' && !(t.type === 'html' && /^\s*<!--[\s\S]*-->\s*$/.test(t.raw)));
-  return first?.type === 'heading' && first.depth === 1;
+  // Blank lines, comments and link definitions render nothing.
+  const first = marked.lexer(md).find((t) => t.type !== 'space' && t.type !== 'def' && !(t.type === 'html' && /^\s*<!--[\s\S]*-->\s*$/.test(t.raw)));
+  return first?.type === 'heading' && first.depth === 1 && first.text.trim() !== '';
 }
 
-/** An HTML doc that shows an h1 (not one in a <template>, hidden, or in a closed <details>). */
+/** An HTML doc that shows an h1 (not one in a <template>, hidden, in a closed <dialog>, or folded away in a closed <details>). */
 const hasHeading = (html: string) =>
-  [...new DOMParser().parseFromString(html, 'text/html').body.querySelectorAll('h1')].some((h) => !h.closest('[hidden], details:not([open])'));
+  [...new DOMParser().parseFromString(html, 'text/html').body.querySelectorAll('h1')].some(
+    (h) => h.textContent?.trim() && !h.closest('[hidden], dialog:not([open]), details:not([open]) > :not(summary)'),
+  );
 
 /** A shared doc: the one version the link points at. */
 function SharedDocPage({ token, doc }: { token: string; doc: SharedDoc }) {
