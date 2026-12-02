@@ -363,8 +363,14 @@ export function isNewDoc(doc: Pick<DocSummary, 'id' | 'shownAt'>, seen: DocsSeen
 
 /** A doc was opened: it is no longer new. */
 export function markDocSeen(id: string): void {
-  if (state.docsSeen.ids[id]) return;
-  const docsSeen = { ...state.docsSeen, ids: { ...state.docsSeen.ids, [id]: true as const } };
+  markDocsSeen([id]);
+}
+
+/** Several docs were opened at once: a thread's versions, when its card is opened. */
+export function markDocsSeen(ids: string[]): void {
+  const fresh = ids.filter((id) => !state.docsSeen.ids[id]);
+  if (!fresh.length) return;
+  const docsSeen = { ...state.docsSeen, ids: { ...state.docsSeen.ids, ...Object.fromEntries(fresh.map((id) => [id, true as const])) } };
   // Docs shown before `since` never count as new, so they need no entry: the list stays small.
   if (state.docs) for (const k of Object.keys(docsSeen.ids)) if (state.docs[k] && state.docs[k].shownAt <= docsSeen.since) delete docsSeen.ids[k];
   set({ docsSeen });
@@ -1835,37 +1841,54 @@ export function selectPreview(threadId: string, previewId: string): void {
 }
 
 /**
- * Takes a thread's docs off the Docs page (archives every version; the conductor picks them), or
- * brings `doc` back. Only the page changes: the docs stay in their thread, in search, and readable
- * by agents. Shown at once; put back if the server says no.
+ * Takes a thread's docs off the Docs page: archives every version still on it (the conductor picks
+ * them) and returns their ids, for Undo. Only the page changes: the docs stay in their thread, in
+ * search, and readable by agents. Shown at once; if the server can't be reached, the list is loaded
+ * again (the archive may have landed all the same), and only if that fails too is it put back.
  */
-export async function setDocThreadArchived(doc: DocSummary, archived: boolean): Promise<void> {
+export async function removeDocThread(doc: DocSummary): Promise<string[]> {
+  return changeArchived(doc.id, Object.values(state.docs ?? {}).filter((d) => d.threadId === doc.threadId && !d.archivedAt).map((d) => d.id), true);
+}
+
+/** Undo for removeDocThread: those versions are back on the page. */
+export async function restoreDocs(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await changeArchived(ids[0]!, ids, false);
+}
+
+async function changeArchived(id: string, ids: string[], archived: boolean): Promise<string[]> {
   const before = state.docs;
   const at = archived ? Date.now() : null;
-  set((s) => {
-    if (!s.docs) return {};
-    const docs = { ...s.docs };
-    for (const d of Object.values(docs)) {
-      if (archived ? d.threadId === doc.threadId && !d.archivedAt : d.id === doc.id) docs[d.id] = { ...d, archivedAt: at };
-    }
-    return { docs };
-  });
+  set((s) => (s.docs ? { docs: { ...s.docs, ...Object.fromEntries(ids.filter((k) => s.docs![k]).map((k) => [k, { ...s.docs![k]!, archivedAt: at }])) } } : {}));
   try {
-    const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(doc.id)}/archive`, { archived, thread: archived });
-    set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+    if (archived) {
+      // One call: the conductor archives the thread's versions in one transaction.
+      const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(id)}/archive`, { archived: true, thread: true });
+      set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+    } else {
+      // Bringing back is one version at a time.
+      for (const k of ids) {
+        const saved = await api<DocSummary>('POST', `/api/docs/${encodeURIComponent(k)}/archive`, { archived: false });
+        set((s) => (s.docs ? { docs: { ...s.docs, [saved.id]: saved } } : {}));
+      }
+    }
+    return ids;
   } catch (err) {
-    if (before) set({ docs: { ...(state.docs ?? before), ...Object.fromEntries(Object.values(before).filter((d) => d.threadId === doc.threadId).map((d) => [d.id, d])) } });
+    await loadDocs().catch(() => {
+      if (before) set((s) => ({ docs: { ...(s.docs ?? before), ...Object.fromEntries(ids.filter((k) => before[k]).map((k) => [k, before[k]!])) } }));
+    });
     throw err;
   }
 }
 
 /** Opens a doc as a page in the thread it came from (from search, or the Team page). */
-export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>): Promise<void> {
-  markDocSeen(doc.id);
+export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>, alsoSeen: string[] = []): Promise<void> {
   navigate({ name: 'thread', threadId: doc.threadId });
   // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
   set({ previewOpen: false, chatBeside: false });
   if (!state.details[doc.threadId]) await loadThread(doc.threadId);
+  // Read once its thread is here; a thread that could not be loaded leaves the doc new.
+  if (state.details[doc.threadId]) markDocsSeen([doc.id, ...alsoSeen]);
   const shown = state.details[doc.threadId]?.events.find((e) => e.type === 'preview' && e.artifactId === doc.id);
   // Still on that thread: someone who moved on meanwhile keeps what they opened.
   if (shown?.type === 'preview' && state.view.name === 'thread' && state.view.threadId === doc.threadId) selectPreview(doc.threadId, shown.previewId);

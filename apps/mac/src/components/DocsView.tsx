@@ -1,39 +1,10 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from "react";
-import type { DocSummary } from "@crew/protocol";
-import {
-  BlockStack,
-  Button,
-  ContextMenu,
-  Icon,
-  Panel,
-  PanelHeader,
-  SegmentedControl,
-  Spinner,
-  Text,
-  cx,
-  toast,
-} from "@crew/ui";
-import {
-  isMyDoc,
-  isNewDoc,
-  loadDoc,
-  loadDocs,
-  openDoc,
-  setDocThreadArchived,
-  setDocsScope,
-  useApp,
-} from "../store";
-import { Markdown, RoleFace, age, useNow } from "./common";
-import { prepareHtml } from "./PreviewPanel";
-import { DocShareButton } from "./ShareDialog";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { DocSummary } from '@crew/protocol';
+import { BlockStack, Button, ContextMenu, Icon, Panel, PanelHeader, SegmentedControl, Spinner, Text, cx, toast } from '@crew/ui';
+import { isMyDoc, isNewDoc, loadDoc, loadDocs, openDoc, removeDocThread, restoreDocs, setDocsScope, useApp } from '../store';
+import { Markdown, RoleFace, age, useNow } from './common';
+import { prepareHtml } from './PreviewPanel';
+import { DocShareButton } from './ShareDialog';
 
 /**
  * Docs: everything agents made, as a shelf of previews. One card per thread (its newest version),
@@ -58,7 +29,7 @@ export function DocsView() {
   const cards = useMemo(() => {
     const byThread = new Map<string, DocSummary[]>();
     for (const d of Object.values(docs ?? {})) {
-      if (d.archivedAt || (me && scope === "mine" && !isMyDoc(d, me))) continue;
+      if (d.archivedAt || (me && scope === 'mine' && !isMyDoc(d, me))) continue;
       const g = byThread.get(d.threadId);
       if (g) g.push(d);
       else byThread.set(d.threadId, [d]);
@@ -66,9 +37,7 @@ export function DocsView() {
     return [...byThread.values()]
       .map((versions) => {
         // A thread's versions, newest made first (showing an old one again does not make it newer).
-        versions.sort(
-          (a, b) => b.createdAt - a.createdAt || b.shownAt - a.shownAt,
-        );
+        versions.sort((a, b) => b.createdAt - a.createdAt || b.shownAt - a.shownAt);
         return {
           doc: versions[0]!,
           versions,
@@ -95,9 +64,7 @@ export function DocsView() {
         <Text as="h1" variant="headingSm" className="list-title">
           Docs
         </Text>
-        {cards.length ? (
-          <span className="docs-count numeric">{cards.length}</span>
-        ) : null}
+        {cards.length ? <span className="docs-count numeric">{cards.length}</span> : null}
         <span className="cr-spacer" />
         {me ? (
           <SegmentedControl
@@ -105,8 +72,8 @@ export function DocsView() {
             value={scope}
             onValueChange={setDocsScope}
             items={[
-              { value: "mine", label: "Mine" },
-              { value: "team", label: "Team" },
+              { value: 'mine', label: 'Mine' },
+              { value: 'team', label: 'Team' },
             ]}
           />
         ) : null}
@@ -124,35 +91,17 @@ export function DocsView() {
         ) : cards.length === 0 ? (
           <div className="docs-empty">
             <Icon name="gallery" size={16} />
-            <Text tone="secondary">
-              {me && scope === "mine" && Object.keys(docs).length
-                ? "None from your threads yet. Team shows everyone’s."
-                : "Docs and pages agents make show up here."}
-            </Text>
+            <Text tone="secondary">{me && scope === 'mine' && Object.keys(docs).length ? 'None from your threads yet. Team shows everyone’s.' : 'Docs and pages agents make show up here.'}</Text>
           </div>
         ) : (
           <div className="docs-page" onKeyDown={moveFocus}>
             {groups.map((g) => (
-              <section
-                key={g.label}
-                className="docs-group"
-                aria-label={g.label}
-              >
+              <section key={g.label} className="docs-group" aria-label={g.label}>
                 <h2 className="docs-group__label">{g.label}</h2>
                 <div className="docs-grid">
                   {g.cards.map((c) => {
-                    const unread = c.versions.find((v) => isNewDoc(v, seen));
-                    return (
-                      <DocCard
-                        key={c.doc.threadId}
-                        doc={c.doc}
-                        open={unread ?? c.doc}
-                        unread={Boolean(unread)}
-                        versions={c.versions.length}
-                        shownAt={c.shownAt}
-                        now={now}
-                      />
-                    );
+                    const unread = c.versions.some((v) => isNewDoc(v, seen));
+                    return <DocCard key={c.doc.threadId} doc={c.doc} versions={c.versions} unread={unread} shownAt={c.shownAt} now={now} />;
                   })}
                 </div>
               </section>
@@ -168,10 +117,10 @@ const DAY = 86_400_000;
 function groupLabel(ts: number, now: number): string {
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
-  if (ts >= today.getTime()) return "Today";
-  if (ts >= today.getTime() - 6 * DAY) return "This week";
-  if (ts >= today.getTime() - 29 * DAY) return "This month";
-  return "Earlier";
+  if (ts >= today.getTime()) return 'Today';
+  if (ts >= today.getTime() - 6 * DAY) return 'This week';
+  if (ts >= today.getTime() - 29 * DAY) return 'This month';
+  return 'Earlier';
 }
 
 /** Arrow keys move between cards, row by row as the grid lays them out. */
@@ -179,94 +128,69 @@ function moveFocus(e: KeyboardEvent<HTMLDivElement>) {
   const step = {
     ArrowLeft: -1,
     ArrowRight: 1,
-    ArrowUp: "up",
-    ArrowDown: "down",
+    ArrowUp: 'up',
+    ArrowDown: 'down',
   }[e.key];
   if (!step || e.metaKey || e.altKey || e.ctrlKey) return;
-  const cards = [
-    ...e.currentTarget.querySelectorAll<HTMLElement>(".docs-card__open"),
-  ];
+  const cards = [...e.currentTarget.querySelectorAll<HTMLElement>('.docs-card__open')];
   const at = cards.indexOf(document.activeElement as HTMLElement);
   if (at < 0) return;
   let next: HTMLElement | undefined;
-  if (typeof step === "number") next = cards[at + step];
+  if (typeof step === 'number') next = cards[at + step];
   else {
     // The card above or below: the nearest one in the next row, by where it sits on screen.
     const from = cards[at]!.getBoundingClientRect();
     const rows = cards.filter((c) => {
       const r = c.getBoundingClientRect();
-      return step === "down"
-        ? r.top > from.bottom - 1
-        : r.bottom < from.top + 1;
+      return step === 'down' ? r.top > from.bottom - 1 : r.bottom < from.top + 1;
     });
-    const rowTop =
-      step === "down"
-        ? Math.min(...rows.map((c) => c.getBoundingClientRect().top))
-        : Math.max(...rows.map((c) => c.getBoundingClientRect().top));
-    next = rows
-      .filter((c) => c.getBoundingClientRect().top === rowTop)
-      .sort(
-        (a, b) =>
-          Math.abs(a.getBoundingClientRect().left - from.left) -
-          Math.abs(b.getBoundingClientRect().left - from.left),
-      )[0];
+    const rowTop = step === 'down' ? Math.min(...rows.map((c) => c.getBoundingClientRect().top)) : Math.max(...rows.map((c) => c.getBoundingClientRect().top));
+    next = rows.filter((c) => c.getBoundingClientRect().top === rowTop).sort((a, b) => Math.abs(a.getBoundingClientRect().left - from.left) - Math.abs(b.getBoundingClientRect().left - from.left))[0];
   }
   if (!next) return;
   e.preventDefault();
   next.focus();
-  next.scrollIntoView({ block: "nearest" });
+  next.scrollIntoView({ block: 'nearest' });
 }
 
 /** Off the Docs page, with a moment to take it back. The doc itself stays in its thread and in search. */
 function removeFromDocs(doc: DocSummary) {
-  const failed = (err: Error) =>
-    toast.error({ title: "Couldn’t remove the doc", description: err.message });
-  setDocThreadArchived(doc, true).then(
-    () =>
+  removeDocThread(doc).then(
+    (ids) =>
       toast({
-        title: "Removed from Docs",
+        title: 'Removed from Docs',
         description: `${doc.title}. It’s still in its thread and in search.`,
         action: {
-          label: "Undo",
-          onAction: () =>
-            void setDocThreadArchived(doc, false).catch((err: Error) =>
-              toast.error({
-                title: "Couldn’t bring it back",
-                description: err.message,
-              }),
-            ),
+          label: 'Undo',
+          // Every version that went, so the card comes back as it was.
+          onAction: () => void restoreDocs(ids).catch((err: Error) => toast.error({ title: 'Couldn’t bring it back', description: err.message })),
         },
       }),
-    failed,
+    (err: Error) => toast.error({ title: 'Couldn’t remove the doc', description: err.message }),
   );
 }
 
-function DocCard({
-  doc,
-  open,
-  unread,
-  versions,
-  shownAt,
-  now,
-}: {
-  doc: DocSummary;
-  open: DocSummary;
-  unread: boolean;
-  versions: number;
-  shownAt: number;
-  now: number;
-}) {
+/**
+ * One thread's docs: the newest version, which the card shows, opens and shares. Opening it counts as
+ * reading the thread's other versions too, so the card's dot goes with it.
+ */
+function DocCard({ doc, versions, unread, shownAt, now }: { doc: DocSummary; versions: DocSummary[]; unread: boolean; shownAt: number; now: number }) {
   // Share asks the server whether the doc has a link, so it comes only once the card is hovered or focused.
   const [armed, setArmed] = useState(false);
   const arm = () => setArmed(true);
+  const open = () =>
+    void openDoc(
+      doc,
+      versions.map((v) => v.id),
+    );
   return (
     <ContextMenu
       label={doc.title}
       items={[
-        { label: "Open", onSelect: () => void openDoc(open) },
+        { label: 'Open', onSelect: open },
         {
-          label: "Remove from Docs",
-          shortcut: "mod+backspace",
+          label: 'Remove from Docs',
+          shortcut: 'mod+backspace',
           destructive: true,
           separated: true,
           onSelect: () => removeFromDocs(doc),
@@ -277,14 +201,14 @@ function DocCard({
         <button
           type="button"
           className="docs-card__open cr-focusable"
-          onClick={() => void openDoc(open)}
+          onClick={open}
           onKeyDown={(e) => {
-            if (e.key === "Backspace" && e.metaKey && !e.altKey && !e.ctrlKey) {
+            if (e.key === 'Backspace' && e.metaKey && !e.altKey && !e.ctrlKey) {
               e.preventDefault();
+              // Held down, the key repeats on the card that takes the focus next: one card per press.
+              if (e.repeat) return;
               // The card goes: focus moves to the next one (else the one before), so the keys keep working.
-              const cards = [
-                ...document.querySelectorAll<HTMLElement>(".docs-card__open"),
-              ];
+              const cards = [...document.querySelectorAll<HTMLElement>('.docs-card__open')];
               const at = cards.indexOf(e.currentTarget);
               (cards[at + 1] ?? cards[at - 1])?.focus();
               removeFromDocs(doc);
@@ -294,20 +218,15 @@ function DocCard({
         >
           <DocThumb doc={doc} />
           <span className="docs-card__meta">
-            {doc.agent ? (
-              <RoleFace role={doc.agent} size="xs" decorative />
-            ) : (
-              <Icon name="document" size={13} />
-            )}
+            {doc.agent ? <RoleFace role={doc.agent} size="xs" decorative /> : <Icon name="document" size={13} />}
             <span className="docs-card__text">
               <span className="docs-card__title">
                 <span className="docs-card__title-text">{doc.title}</span>
                 {unread ? <span className="cr-dot" aria-label="New" /> : null}
               </span>
               <span className="docs-card__sub">
-                {doc.threadTitle || "Untitled thread"}
-                {versions > 1 ? ` · ${versions} versions` : ""} ·{" "}
-                {age(shownAt, now)}
+                {doc.threadTitle || 'Untitled thread'}
+                {versions.length > 1 ? ` · ${versions.length} versions` : ''} · {age(shownAt, now)}
               </span>
             </span>
           </span>
@@ -348,10 +267,7 @@ function DocThumb({ doc }: { doc: DocSummary }) {
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);
-    const io = new IntersectionObserver(
-      (entries) => entries.some((e) => e.isIntersecting) && setNear(true),
-      { rootMargin: "400px 0px" },
-    );
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), { rootMargin: '400px 0px' });
     io.observe(el);
     return () => {
       ro.disconnect();
@@ -365,7 +281,7 @@ function DocThumb({ doc }: { doc: DocSummary }) {
     setFailed(false);
     loadDoc(doc.id)
       .then(async (d) => {
-        if (d.format === "html") {
+        if (d.format === 'html') {
           const html = await prepareHtml(d.content, d.threadId);
           if (live) setContent({ id: d.id, html });
         } else if (live) setContent({ id: d.id, markdown: d.content });
@@ -382,31 +298,15 @@ function DocThumb({ doc }: { doc: DocSummary }) {
   const [shown, setShown] = useState(false);
   useEffect(() => setShown(false), [doc.id]);
   return (
-    <div className="docs-thumb" aria-hidden>
+    // Inert: links in a Markdown preview can't take the focus (or Enter) from the card around them.
+    <div className="docs-thumb" aria-hidden inert>
       <div ref={box} className="docs-thumb__sheet">
         {ready && scale > 0 ? (
-          <div
-            className={cx(
-              "docs-thumb__scaled",
-              (shown || ready.markdown !== undefined) &&
-                "docs-thumb__scaled--shown",
-            )}
-            style={{ width, transform: `scale(${scale})` }}
-          >
+          <div className={cx('docs-thumb__scaled', (shown || ready.markdown !== undefined) && 'docs-thumb__scaled--shown')} style={{ width, transform: `scale(${scale})` }}>
             {ready.html !== undefined ? (
-              <iframe
-                title=""
-                tabIndex={-1}
-                sandbox=""
-                srcDoc={ready.html}
-                loading="lazy"
-                onLoad={() => setShown(true)}
-              />
+              <iframe title="" tabIndex={-1} sandbox="" srcDoc={ready.html} loading="lazy" onLoad={() => setShown(true)} />
             ) : (
-              <Markdown
-                text={ready.markdown!}
-                className="md--doc doc-page docs-thumb__md"
-              />
+              <Markdown text={ready.markdown!} className="md--doc doc-page docs-thumb__md" />
             )}
           </div>
         ) : failed ? (
