@@ -453,6 +453,8 @@ function MacAppNote() {
   });
   if (closed) return null;
   const close = () => {
+    // The Hide button goes away with the note: keep keyboard focus in the sidebar, on Settings.
+    document.querySelector<HTMLElement>('.sidebar-rail-me')?.focus();
     setClosed(true);
     try {
       localStorage.setItem(MAC_NOTE_KEY, '1');
