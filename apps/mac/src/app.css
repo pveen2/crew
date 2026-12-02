@@ -777,11 +777,6 @@ body,
   background: var(--cr-color-bg-surface);
   overflow: hidden;
 }
-.doc-frame--phone {
-  align-self: center;
-  width: var(--cr-width-phone);
-  max-width: calc(100% - 2 * var(--cr-space-400));
-}
 .doc-frame iframe {
   flex: 1 1 auto;
   width: 100%;

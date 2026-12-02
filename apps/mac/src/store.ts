@@ -273,7 +273,6 @@ export interface AppState {
   theme: Theme;
   /** Which icon an iPhone gets when the web app is added to the home screen (Settings). Kept on this device. */
   touchIcon: TouchIcon;
-  previewDevice: 'desktop' | 'phone';
   /** Width of the preview pane in px, set by dragging; null = the default split. Kept on this Mac. */
   previewWidth: number | null;
   /** Docs the owner was shown, by id. Null until loaded. */
@@ -611,7 +610,6 @@ let state: AppState = {
   defaultModel: '',
   theme: loadTheme(),
   touchIcon: loadTouchIcon(),
-  previewDevice: 'desktop',
   previewWidth: loadWidth(PREVIEW_WIDTH_KEY),
   docs: null,
   docsSeen: loadDocsSeen(),
@@ -1261,10 +1259,6 @@ function saveWidth(key: string, width: number | null): void {
 export function setPreviewWidth(previewWidth: number | null): void {
   set({ previewWidth });
   saveWidth(PREVIEW_WIDTH_KEY, previewWidth);
-}
-
-export function setPreviewDevice(previewDevice: 'desktop' | 'phone'): void {
-  set({ previewDevice });
 }
 
 /** Load thread details in the background (e.g. the title of a closed thread that still waits on you). */
