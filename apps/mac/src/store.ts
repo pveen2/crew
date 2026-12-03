@@ -1596,7 +1596,14 @@ export async function pinImage(req: PinRequest): Promise<PinResponse> {
 
 export async function unpin(boardId: string, file: string): Promise<void> {
   const r = await api<{ thread: Thread }>('POST', `/api/threads/${encodeURIComponent(boardId)}/unpin`, { file });
-  keepThread(r.thread);
+  // Where it is now (open or done): a reopen or close the socket told about meanwhile is newer than this.
+  set((s) =>
+    s.threads[boardId]
+      ? { threads: { ...s.threads, [boardId]: { ...r.thread, archived: false } } }
+      : s.done[boardId]
+        ? { done: { ...s.done, [boardId]: { ...r.thread, archived: true } } }
+        : {},
+  );
   set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) } }));
 }
 

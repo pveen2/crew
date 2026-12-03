@@ -169,29 +169,30 @@ function BoardNamePopover({
               <Input
                 value={name}
                 onValueChange={(v) => {
-                  setName(v);
+                  // At most TITLE_MAX characters, counted as the server does (an emoji is one).
+                  setName(Array.from(v).slice(0, TITLE_MAX).join(''));
                   if (error) setError('');
                 }}
                 placeholder="Board name"
                 autoFocus
                 autoComplete="off"
-                maxLength={TITLE_MAX}
                 readOnly={busy}
                 onFocus={(e) => e.currentTarget.select()}
               />
             </InputGroup>
-            {error ? (
-              <FieldError match className="new-board__hint new-board__hint--error">
-                {error}
-              </FieldError>
-            ) : (
-              <div className="new-board__hint">
+            <div className="new-board__hint">
+              {/* What went wrong takes the place of the hint; the button stays, to try again. */}
+              {error ? (
+                <FieldError match className="new-board__hint--error">
+                  {error}
+                </FieldError>
+              ) : (
                 <span aria-hidden>Esc to cancel</span>
-                <button type="submit" className="new-board__submit cr-focusable" disabled={busy || !name.trim()}>
-                  {busy ? 'Saving…' : `↵ ${action}`}
-                </button>
-              </div>
-            )}
+              )}
+              <button type="submit" className="new-board__submit cr-focusable" disabled={busy || !name.trim()}>
+                {busy ? 'Saving…' : `↵ ${action}`}
+              </button>
+            </div>
           </Field>
         </form>
       </PopoverContent>
@@ -377,7 +378,8 @@ export function PinLayer({
   useEffect(() => {
     if (!doc) return;
     const over = (e: Event) => {
-      if (engaged.current) return;
+      // In use, or focused from the keyboard: Enter or Space must pin the image it was shown on.
+      if (engaged.current || box_.current?.contains(document.activeElement)) return;
       const m = mediaOf(e.target);
       if (!m) return;
       window.clearTimeout(hide.current);

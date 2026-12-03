@@ -4242,6 +4242,7 @@ body,
   cursor: default;
 }
 .new-board__hint--error {
+  min-width: 0;
   color: var(--cr-color-text-critical);
 }
 .pane-board {
