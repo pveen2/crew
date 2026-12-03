@@ -145,12 +145,22 @@ body,
     transform: translateX(0);
   }
 }
+/* The title lines up with the rows' text below it, on every tab (rows and nav items share one inset). */
 .sidebar-panel__head {
   display: flex;
   align-items: center;
   min-height: var(--cr-height-control-md);
-  padding: 0 var(--cr-space-200) var(--cr-space-150);
+  padding: 0 var(--cr-space-250) var(--cr-space-150);
   box-sizing: content-box;
+}
+/* The + is drawn smaller than its button: pull the button out so the glyph ends where the rows' content does. */
+.sidebar-panel__head .cr-icon-button {
+  margin-right: calc(-1 * var(--cr-space-250));
+}
+/* Chat and thread rows use the nav items' inset, so every tab's rows start and end at the same line. */
+.sidebar-panel .cr-list-item {
+  padding-left: var(--cr-space-250);
+  padding-right: var(--cr-space-250);
 }
 .sidebar-panel__head h2 {
   margin: 0;
@@ -3883,9 +3893,6 @@ body,
 .library-head__search {
   width: var(--cr-width-search);
 }
-.library-head__action {
-  display: inline-flex;
-}
 .library-bar {
   display: flex;
   align-items: center;
@@ -5271,7 +5278,7 @@ body,
   gap: var(--cr-space-200);
   width: 100%;
   height: var(--cr-height-nav);
-  padding: 0 var(--cr-space-200);
+  padding: 0 var(--cr-space-250);
   border: 0;
   border-radius: var(--cr-radius-300);
   background: none;

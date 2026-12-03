@@ -1,10 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import type { Thread } from '@crew/protocol';
-import { Button, Icon, NavItem, Panel, Text, cx } from '@crew/ui';
-import { createBoard, navigate, personName, sameEmail, setBoardsScope, useApp, type BoardsScope } from '../store';
-import { BoardCover, BoardNamePopover, BoardsPanel, pinCount } from './Boards';
+import { Icon, NavItem, Panel, Text } from '@crew/ui';
+import { navigate, personName, sameEmail, setBoardsScope, useApp, type BoardsScope } from '../store';
+import { BoardCover, BoardsPanel, pinCount } from './Boards';
 import { PersonFace, age, useNow } from './common';
-import { LibraryBar, LibraryColumns, LibraryHeader, matchesQuery, moveLibraryFocus, useLibraryLayout } from './Library';
+import { LibraryBar, LibraryColumns, LibraryHeader, moveLibraryFocus, useLibraryLayout } from './Library';
 
 /** Open boards, newest first; with a team server, yours or the ones others made, as picked in the sidebar. */
 function boardsOf(threads: Record<string, Thread>, me: string | null, scope: BoardsScope): Thread[] {
@@ -15,7 +15,7 @@ function boardsOf(threads: Record<string, Thread>, me: string | null, scope: Boa
 
 /**
  * Boards: every open board, as Docs lists docs. A board opens on its own page. Whose boards is picked
- * in the sidebar; New board is the page's action.
+ * in the sidebar, and so is New board (the + beside its title).
  */
 export function BoardsView() {
   const threads = useApp((s) => s.threads);
@@ -23,20 +23,17 @@ export function BoardsView() {
   const scope = useApp((s) => s.boardsScope);
   const now = useNow(60_000);
   const [layout, setLayout] = useLibraryLayout('boards');
-  const [query, setQuery] = useState('');
-  const all = useMemo(() => boardsOf(threads, me, me ? scope : 'all'), [threads, me, scope]);
-  const shown = useMemo(() => all.filter((b) => matchesQuery(query, b.title)), [all, query]);
-  const empty = query
-    ? 'No boards match.'
-    : me && scope === 'mine'
+  const shown = useMemo(() => boardsOf(threads, me, me ? scope : 'all'), [threads, me, scope]);
+  const empty =
+    me && scope === 'mine'
       ? 'You haven’t made a board yet.'
       : me && scope === 'shared'
         ? 'No boards from others yet.'
-        : 'No boards yet. Hover an image in a doc and press Pin, or make one with New board.';
+        : 'No boards yet. Hover an image in a doc and press Pin, or make one with the + beside Boards.';
   return (
     <Panel as="main" className="pane-main library">
       <div className="pane-scroll">
-        <LibraryHeader title="Boards" count={shown.length} query={query} onQuery={setQuery} searchLabel="Search boards" action={<NewBoard />} />
+        <LibraryHeader title="Boards" count={shown.length} />
         <LibraryBar layout={layout} onLayout={setLayout} />
         {shown.length === 0 ? (
           <div className="library-empty library-empty--center">
@@ -97,28 +94,6 @@ function Owner({ board, me }: { board: Thread; me: string }) {
           <span>{sameEmail(board.createdBy, me) ? 'You' : name}</span>
         </>
       ) : null}
-    </span>
-  );
-}
-
-/** The page's New board: a name, then the new board opens. */
-function NewBoard() {
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
-  return (
-    <span ref={anchor} className={cx('library-head__action')}>
-      <Button variant="primary" icon="plus" onClick={() => setOpen(true)} aria-expanded={open}>
-        New board
-      </Button>
-      <BoardNamePopover
-        open={open}
-        anchor={anchor}
-        onClose={() => setOpen(false)}
-        onDone={async (name) => {
-          const b = await createBoard(name);
-          navigate({ name: 'thread', threadId: b.id });
-        }}
-      />
     </span>
   );
 }

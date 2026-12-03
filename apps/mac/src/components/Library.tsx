@@ -2,7 +2,7 @@ import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon, SegmentedControl, Text, TextField } from '@crew/ui';
 
 /**
- * Docs and Boards share one page: a title with its count, search and the page's action, then a bar
+ * Docs and Boards share one page: a title with its count and (Docs) search, then a bar
  * (tabs, and the grid / list switch), then the rows or the cards. Who they are from is picked in the
  * sidebar, as in a file browser.
  */
@@ -36,14 +36,13 @@ export function LibraryHeader({
   query,
   onQuery,
   searchLabel,
-  action,
 }: {
   title: string;
   count: number;
-  query: string;
-  onQuery: (q: string) => void;
-  searchLabel: string;
-  action?: ReactNode;
+  /** Leave these out for a page without search. */
+  query?: string;
+  onQuery?: (q: string) => void;
+  searchLabel?: string;
 }) {
   return (
     <div className="library-head">
@@ -52,21 +51,22 @@ export function LibraryHeader({
       </Text>
       {count ? <span className="library-head__count numeric">{count}</span> : null}
       <span className="cr-spacer" />
-      <TextField
-        className="library-head__search"
-        label={searchLabel}
-        icon="search"
-        placeholder={searchLabel}
-        value={query}
-        onChange={onQuery}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && query) {
-            e.preventDefault();
-            onQuery('');
-          }
-        }}
-      />
-      {action}
+      {onQuery && searchLabel ? (
+        <TextField
+          className="library-head__search"
+          label={searchLabel}
+          icon="search"
+          placeholder={searchLabel}
+          value={query ?? ''}
+          onChange={onQuery}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && query) {
+              e.preventDefault();
+              onQuery('');
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }

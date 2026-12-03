@@ -534,7 +534,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <IconButton
           tone="dark"
           size="md"
-          icon="plus"
+          icon="compose"
           label="New thread"
           shortcut="mod+n"
           pressed={view.name === 'new'}
@@ -743,7 +743,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                             : 'All caught up. Press ⌘K to find done threads.'
                           : view.name === 'new'
                             ? 'No threads yet.'
-                            : 'No threads yet. Start one with +.'}
+                            : 'No threads yet. Start one with New thread.'}
                   </Text>
                 )}
                 {!threadsFolded && rest.map((t) => threadRow(t))}
