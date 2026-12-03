@@ -865,16 +865,16 @@ function ThreadRow({
   return (
     <ListItem
       surface={surface}
-      className={strong ? 'sidebar-waiting' : undefined}
+      // The title wraps to a second line, so a long name reads in full (the faces stay on its first line).
+      className={strong ? 'thread-list-item sidebar-waiting' : 'thread-list-item'}
       data-thread-id={thread?.id}
       title={title}
       tooltip={title}
       unread={unread}
       selected={selected}
       onClick={onClick}
-      // The faces on the title's line, no date (the list is newest first); a second line only when there is
-      // something to say (it asks you, it is working, what it spent): a quiet thread is one line, so a taller
-      // row is one to look at.
+      // The faces beside the title's first line, no date (the list is newest first); a status line only when
+      // there is something to say (it asks you, it is working, what it spent).
       meta={
         since !== undefined || faces ? (
           <>

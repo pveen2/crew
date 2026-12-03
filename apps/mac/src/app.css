@@ -686,6 +686,28 @@ body,
 .cr-list-item__meta .row-faces > * + * {
   margin-left: -7px;
 }
+/* A thread row's title takes up to two lines, so a long name reads in full; the unread dot and the
+   faces stay beside its first line, and the faces overlap less, so a colleague behind an agent is a face, not a sliver. */
+.thread-list-item > .cr-list-item__line:first-child {
+  align-items: flex-start;
+}
+.thread-list-item .cr-list-item__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+}
+.thread-list-item > .cr-list-item__line:first-child > .cr-dot {
+  margin-top: 6px;
+}
+.thread-list-item .cr-list-item__meta {
+  min-height: 18px;
+}
+.thread-list-item .cr-list-item__meta .row-faces > * + *:not(.row-faces__more) {
+  margin-left: -4px;
+}
 /* "+2": the people and agents the row has no room for. */
 .cr-list-item__meta .row-faces > .row-faces__more {
   margin-left: 4px;
