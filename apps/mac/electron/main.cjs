@@ -29,6 +29,11 @@ const { installRelease } = require('./self-update.cjs');
 const { ensureAccess, accessToken, forgetAccess, loginEmail, resetAccess, signOut } = require('./access.cjs');
 const { createServer } = require('node:http');
 
+// "Sign in with Google" buttons ask the browser for its own account picker (FedCM) when it says it
+// has one. Electron says so but shows no picker, so a click did nothing. Without FedCM, Google opens
+// its sign-in pop-up instead (see browserWindowOpen). Set before the app is ready.
+app.commandLine.appendSwitch('disable-features', 'FedCm');
+
 const CREW_HOME = process.env.CREW_HOME || join(homedir(), '.crew');
 const APP_FILE = join(__dirname, '..', 'dist', 'index.html');
 // Unpackaged (`electron .`), so the Dock shows Electron's icon unless we set ours.

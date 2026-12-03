@@ -104,6 +104,8 @@ drive it; theirs is the headless one in `@crew/kit/browser`, with no saved login
   Google") opens as a small window that stays linked to the page that opened it, so the sign-in can
   hand back its result. It shows web pages only, with its address in the title. Links that open a
   new tab still open in a browser tab.
+- FedCM (the browser's own "Sign in with Google" account picker) is off: Electron advertises it
+  but shows no picker, so Google's button did nothing. Without it, Google uses its pop-up.
 - **1Password** can be added in **Settings → Browser tab** (`apps/mac/electron/browser-extensions.cjs`).
   Only the extensions listed there can be added. The package comes from the Chrome Web Store, and
   Crew checks its signature against the extension's own key (`crx.cjs`) before unpacking it under
