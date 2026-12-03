@@ -982,13 +982,14 @@ body,
     background-color var(--cr-duration-fast) var(--cr-easing),
     color var(--cr-duration-fast) var(--cr-easing);
 }
-/* A narrow window (the phone): just the faces, so Send stays in the bar. */
+/* A narrow window (the phone): just the faces, so Send stays in the bar. With every
+   specialist benched there are no faces, so the name stays and the button is never empty. */
 @media (max-width: 600px) {
   /* Even sides, so the faces sit in the middle without the name. */
-  .team-trigger {
+  .team-trigger:has(> .cr-face-stack) {
     padding: 0 var(--cr-space-150);
   }
-  .team-trigger > span:last-child {
+  .team-trigger > .cr-face-stack + span {
     display: none;
   }
 }

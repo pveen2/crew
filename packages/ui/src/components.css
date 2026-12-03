@@ -805,9 +805,10 @@
   visibility: hidden;
 }
 .cr-segmented__item {
-  /* Flex, so an icon sits in the middle instead of on the text baseline. */
+  /* Flex, so an icon sits in the middle instead of on the text baseline. Safe: a label
+     that wraps taller than the item keeps its first line instead of spilling above it. */
   display: inline-flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   height: var(--cr-height-control-xs);
   padding: 0 var(--cr-space-250);
