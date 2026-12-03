@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/r
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import {
   attachmentUrl,
+  blobBase64,
   boardList,
   clearPinPicks,
   createBoard,
@@ -26,7 +27,7 @@ import {
   unpin,
   useApp,
 } from '../store';
-import { addToDraft } from './attachments';
+import { addToDraft, shrinkImage } from './attachments';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
 
@@ -537,6 +538,106 @@ export function useLivePicks(boardId: string): string[] {
 const NO_PICKS: string[] = [];
 
 // ---------------------------------------------------------------------------
+// Adding to a board from the computer: the + in its head, or a drop on it
+
+/** What a board takes, as the conductor checks it. */
+const PIN_ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm'];
+const MAX_PIN_BYTES = 25 * 1024 * 1024;
+/** Larger images are not even decoded to be made smaller. */
+const MAX_SHRINK_BYTES = 50 * 1024 * 1024;
+const PIN_ONLY = 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can go on a board.';
+
+/** A drag that carries files, or an image's web address (dragged from a browser). */
+const carriesMedia = (dt: DataTransfer | null) => {
+  const types = [...(dt?.types ?? [])];
+  return types.includes('Files') || types.includes('text/uri-list');
+};
+
+/**
+ * Files and dropped web images pinned to a board, one after another (large images made smaller
+ * first, as in a message). `adding` counts what is still on its way; a toast says how it went.
+ */
+function useBoardUpload(board: Thread) {
+  const [adding, setAdding] = useState(0);
+
+  const pinAll = async (items: { name: string; get: () => Promise<PinWhat> }[], problems: string[]) => {
+    setAdding((n) => n + items.length);
+    let added = 0;
+    for (const item of items) {
+      try {
+        await pinImage({ board: board.id, ...(await item.get()) });
+        added++;
+      } catch (err) {
+        problems.push(`${item.name}: ${(err as Error).message}`);
+      } finally {
+        setAdding((n) => n - 1);
+      }
+    }
+    if (added) toast({ title: added === 1 ? `Added to ${board.title}` : `Added ${added} to ${board.title}`, ...(problems.length ? { description: problems.join(' ') } : {}) });
+    else if (problems.length) toast.error({ title: 'Could not add to the board', description: problems.join(' ') });
+  };
+
+  const addFiles = (list: File[]) => {
+    const ok = list.filter((f) => PIN_ACCEPT.includes(f.type));
+    const problems = ok.length < list.length ? [PIN_ONLY] : [];
+    return pinAll(
+      ok.map((f) => ({
+        name: f.name,
+        get: async () => {
+          if (!f.size) throw new Error('The file is empty.');
+          // A board keeps the original (its full size, its transparency); only one too large is made smaller.
+          const file = f.size > MAX_PIN_BYTES && f.size <= MAX_SHRINK_BYTES && f.type.startsWith('image/') ? await shrinkImage(f) : f;
+          if (file.size > MAX_PIN_BYTES) throw new Error('Larger than 25 MB.');
+          return { upload: { name: file.name, mime: file.type, data: await blobBase64(file) } };
+        },
+      })),
+      problems,
+    );
+  };
+
+  /** A drop: files from the computer, else an image dragged out of a web page. */
+  const addDrop = (dt: DataTransfer) => {
+    if (dt.files.length) return addFiles([...dt.files]);
+    // A linked image (a thumbnail that opens its page) carries the link as the address, the image in its HTML.
+    const img = new DOMParser().parseFromString(dt.getData('text/html') || '', 'text/html').querySelector('img')?.getAttribute('src');
+    const url = [img ?? '', ...dt.getData('text/uri-list').split(/\r?\n/)].map((l) => l.trim()).find((l) => /^https?:/i.test(l));
+    if (!url) return pinAll([], [PIN_ONLY]);
+    return pinAll([{ name: hostOf(url), get: async () => ({ upload: await fetchWebMedia(url), source: { url } }) }], []);
+  };
+
+  return { adding, addFiles, addDrop };
+}
+
+/** The board's + : pick images or videos from the computer. */
+function AddToBoard({ onPick, disabled }: { onPick: (files: File[]) => void; disabled?: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept={PIN_ACCEPT.join(',')}
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) onPick([...e.target.files]);
+          e.target.value = '';
+        }}
+      />
+      <IconButton
+        icon="plus"
+        tone="outline"
+        size="md"
+        label="Add images"
+        title={disabled ? 'This board is closed' : 'Add images or videos (or drop them on the board)'}
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+      />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // A board: its pins in a grid
 
 export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; chatShown: boolean; onToggleChat: () => void }) {
@@ -546,6 +647,10 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const [starting, setStarting] = useState(false);
   const titleButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
+  const { adding, addFiles, addDrop } = useBoardUpload(board);
+  const canAdd = !board.archived;
+  // Files dragged over the board: it shows where they go. (Over the chat beside it, they go to its message.)
+  const [dragOver, setDragOver] = useState(false);
   const wasChatShown = useRef(chatShown);
   // Hiding the chat makes it inert; if focus was inside it (or dropped to body), move focus to the Chat toggle.
   useEffect(() => {
@@ -579,7 +684,32 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   };
 
   return (
-    <Panel as="main" className="pane-main pane-board" aria-label="Board">
+    <Panel
+      as="main"
+      className="pane-main pane-board"
+      aria-label="Board"
+      // Only drags over the board itself: not over a dialog it opened (a portal, whose events reach it too).
+      onDragEnter={(e) => {
+        if (canAdd && e.currentTarget.contains(e.target as Node) && carriesMedia(e.dataTransfer)) setDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!e.currentTarget.contains(e.target as Node) || !carriesMedia(e.dataTransfer)) return;
+        // Claimed even when closed, so it does not land in the chat's message: there it is just not allowed.
+        e.preventDefault();
+        e.dataTransfer.dropEffect = canAdd ? 'copy' : 'none';
+        if (canAdd && !dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={(e) => {
+        setDragOver(false);
+        if (!e.currentTarget.contains(e.target as Node) || !carriesMedia(e.dataTransfer)) return;
+        // Handled here: the window's drop handler would put it in the chat's message instead.
+        e.preventDefault();
+        if (canAdd) void addDrop(e.dataTransfer);
+      }}
+    >
       <PanelHeader size="lg">
         {chatShown ? null : (
           <Tip content="Show the board's chat" shortcut="mod+j">
@@ -605,9 +735,10 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             suggest={board.title}
             onDone={(name) => renameThread(board.id, name)}
           />
-          <span className="board-head__count numeric">{pinCount(pins.length)}</span>
+          <span className="board-head__count numeric">{adding ? `Adding ${adding}…` : pinCount(pins.length)}</span>
         </span>
         <span className="cr-spacer" />
+        <AddToBoard onPick={(files) => void addFiles(files)} disabled={!canAdd} />
         <BoardMenu board={board} onRename={() => setRenaming(true)} />
       </PanelHeader>
       <div className={cx('pane-scroll board-scroll', picks.length > 0 && 'board-scroll--with-bar')}>
@@ -618,7 +749,9 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
               Nothing pinned yet
             </Text>
             <Text variant="bodySm" tone="secondary">
-              Hover an image in a doc or a message and press Pin to collect it here.
+              {canAdd
+                ? 'Drop images here or press + to add them. You can also hover an image in a doc or a message and press Pin.'
+                : 'This board is closed. Reopen it from ⋯ to add images.'}
             </Text>
           </div>
         ) : (
@@ -638,6 +771,14 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           <Button size="slim" variant="primary" disabled={starting} onClick={() => void startThread()}>
             {starting ? 'Opening…' : `Start thread with ${picks.length}`}
           </Button>
+        </div>
+      ) : null}
+      {dragOver ? (
+        <div className="board-drop" aria-hidden>
+          <span className="board-drop__label">
+            <Icon name="plus" size={14} />
+            Drop to add to {board.title}
+          </span>
         </div>
       ) : null}
     </Panel>

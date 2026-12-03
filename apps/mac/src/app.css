@@ -4690,6 +4690,36 @@ body,
   }
 }
 
+/* Files dragged over a board: where they will go. */
+.board-drop {
+  position: absolute;
+  inset: var(--cr-space-200);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--cr-color-border-focus);
+  border-radius: var(--cr-radius-300);
+  background: color-mix(in srgb, var(--cr-color-bg-surface) 82%, transparent);
+  pointer-events: none;
+}
+.board-drop__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  max-width: calc(100% - 2 * var(--cr-space-400));
+  padding: var(--cr-space-200) var(--cr-space-400);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-overlay);
+  color: var(--cr-color-text);
+  font-size: var(--cr-font-size-313);
+  font-weight: var(--cr-font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Floating selection bar at the bottom of a board when pins are picked (keeps the header calm on desktop & mobile). */
 .board-selection-bar {
   position: absolute;
