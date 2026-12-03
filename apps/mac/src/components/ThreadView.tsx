@@ -92,6 +92,7 @@ import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPane
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
 import { ThreadTitle } from './ThreadTitle';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
+import { QUOTE_SELECTION, QuoteCards, SelectionReply, splitQuotes, withQuotes } from './SelectionReply';
 import { modelLabel } from '../models';
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
@@ -768,6 +769,7 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
   const name = usePersonName(colleague);
   const people = useApp((s) => s.people);
   const names = useMemo(() => people.map((p) => p.name), [people]);
+  const { quotes, rest } = splitQuotes(event.text, Boolean(event.attachments?.length));
   return (
     <div className={colleague ? 'person-message' : 'owner-message'}>
       {colleague ? (
@@ -778,9 +780,10 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
           </Text>
         </span>
       ) : null}
+      <QuoteCards quotes={quotes} />
       <div className="bubble">
         {event.attachments?.length ? <MessageImages threadId={threadId} attachments={event.attachments} /> : null}
-        <Markdown text={markMentions(event.text, names)} />
+        <Markdown text={markMentions(rest, names)} />
       </div>
       {dropped ? (
         <InlineStack gap="100" className="delivery-note">
@@ -811,7 +814,9 @@ function WaitingMessages({ data, session }: { data: ThreadData; session: Session
 function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: DeliveryInfo; label: string }) {
   const online = useApp((s) => s.connection === 'online');
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(info.text);
+  // Only the typed text is edited (a one-line field): the quotes it starts with stay as they are.
+  const { quotes } = splitQuotes(info.text);
+  const [draft, setDraft] = useState(() => splitQuotes(info.text).rest);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const act = async (fn: () => Promise<void>) => {
@@ -841,7 +846,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (draft.trim()) void act(() => editQueuedMessage(event.id, draft.trim()));
+              if (draft.trim()) void act(() => editQueuedMessage(event.id, withQuotes(quotes, draft.trim())));
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && !busy) {
@@ -855,7 +860,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
           </form>
         ) : (
           <Text as="span" variant="bodySm" truncate>
-            {info.text}
+            {splitQuotes(info.text).rest}
           </Text>
         )}
         <Text as="span" variant="caption" tone={error ? 'critical' : 'secondary'} role={error ? 'alert' : undefined}>
@@ -876,7 +881,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
             >
               Cancel
             </Button>
-            <Button size="slim" variant="primary" onClick={() => void act(() => editQueuedMessage(event.id, draft.trim()))} disabled={busy || !draft.trim()}>
+            <Button size="slim" variant="primary" onClick={() => void act(() => editQueuedMessage(event.id, withQuotes(quotes, draft.trim())))} disabled={busy || !draft.trim()}>
               Save
             </Button>
           </InlineStack>
@@ -886,7 +891,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
               size="slim"
               variant="tertiary"
               onClick={() => {
-                setDraft(info.text);
+                setDraft(splitQuotes(info.text).rest);
                 setEditing(true);
               }}
             >
@@ -1059,7 +1064,7 @@ function mentionsSpecialist(body: string, roles: Array<{ name: string; label: st
  * What was typed but not sent, per agent. The composer moves between the thread and the chat beside
  * a doc (a new element each time), so the draft lives here rather than in its state.
  */
-const composerDrafts = new Map<string, { text: string; files: File[] }>();
+const composerDrafts = new Map<string, { text: string; files: File[]; quotes?: string[] }>();
 
 /** No pins picked (a stable empty list, so the composer does not re-render for nothing). */
 const NO_PICKS: string[] = [];
@@ -1082,10 +1087,12 @@ function ThreadComposer({
 }) {
   const [text, setText] = useState(() => composerDrafts.get(session.id)?.text ?? '');
   const images = useAttachments(composerDrafts.get(session.id)?.files);
+  // Passages picked with Reply in the chat: quote cards above the box, sent ahead of the text.
+  const [quotes, setQuotes] = useState<string[]>(() => composerDrafts.get(session.id)?.quotes ?? []);
   useEffect(() => {
-    if (text || images.files.length) composerDrafts.set(session.id, { text, files: images.files });
+    if (text || images.files.length || quotes.length) composerDrafts.set(session.id, { text, files: images.files, quotes });
     else composerDrafts.delete(session.id);
-  }, [session.id, text, images.files]);
+  }, [session.id, text, images.files, quotes]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // On a board, the pins picked in its grid go along with the message (to the lead).
@@ -1158,6 +1165,16 @@ function ThreadComposer({
     window.addEventListener(FOCUS_COMPOSER, onFocus);
     return () => window.removeEventListener(FOCUS_COMPOSER, onFocus);
   }, [threadId]);
+  useEffect(() => {
+    const onQuote = (e: Event) => {
+      const { threadId: id, text: quote } = (e as CustomEvent<{ threadId: string; text: string }>).detail;
+      if (id !== threadId) return;
+      setQuotes((q) => (q.includes(quote) ? q : [...q, quote]));
+      ref.current?.focus();
+    };
+    window.addEventListener(QUOTE_SELECTION, onQuote);
+    return () => window.removeEventListener(QUOTE_SELECTION, onQuote);
+  }, [threadId]);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 
@@ -1204,23 +1221,29 @@ function ThreadComposer({
     onSending?.();
     const sentText = text;
     const sentFiles = images.files;
+    const sentQuotes = quotes;
     const sentPins = target.depth === 0 ? picks : [];
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, body, target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent, ...(sentPins.length ? { pins: sentPins } : {}) });
+      await sendMessage(threadId, withQuotes(sentQuotes, body), target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent, ...(sentPins.length ? { pins: sentPins } : {}) });
       if (sentPins.length) clearPinPicks(threadId, sentPins);
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
       // A closed composer gets no setText: what was sent goes from its kept draft here.
       const kept = composerDrafts.get(session.id);
       if (kept) {
-        const left = { text: afterSend(kept.text, sentText), files: kept.files.filter((f) => !sentFiles.includes(f)) };
-        if (left.text || left.files.length) composerDrafts.set(session.id, left);
+        const left = {
+          text: afterSend(kept.text, sentText),
+          files: kept.files.filter((f) => !sentFiles.includes(f)),
+          quotes: (kept.quotes ?? []).filter((q) => !sentQuotes.includes(q)),
+        };
+        if (left.text || left.files.length || left.quotes.length) composerDrafts.set(session.id, left);
         else composerDrafts.delete(session.id);
       }
       // Only what was sent goes: anything typed or attached while it was sending stays.
       setText((t) => afterSend(t, sentText));
       images.clearSent(sentFiles);
+      setQuotes((q) => q.filter((x) => !sentQuotes.includes(x)));
       if (target.id !== session.id) go(target.id);
     } catch (err) {
       setError((err as Error).message);
@@ -1237,6 +1260,7 @@ function ThreadComposer({
       {session.depth === 0 ? <HeldLine threadId={threadId} data={data} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
       {onBoard ? <PickedPins board={threadId} /> : null}
+      <QuoteCards quotes={quotes} onRemove={(i) => setQuotes((q) => q.filter((_, j) => j !== i))} />
       <AttachmentTray files={images.files} onRemove={images.remove} />
       {!joined && !joinedHere ? (
         <JoinThread threadId={threadId} onJoined={() => setJoinedHere(true)} />
@@ -1875,6 +1899,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           if (!reading) chatPlaces.set(placeKey, chatPlace(el, stick.current));
         }}
       >
+        <SelectionReply threadId={threadId} scroller={scroller} />
         <div className="chat">
           {items.length === 0 && !draft ? (
             <Text tone="secondary">
