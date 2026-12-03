@@ -669,7 +669,7 @@ body,
 .thread-list-item .cr-list-item__meta {
   min-height: 18px;
 }
-.thread-list-item .cr-list-item__meta .row-faces > * + * {
+.thread-list-item .cr-list-item__meta .row-faces > * + *:not(.row-faces__more) {
   margin-left: -4px;
 }
 /* "+2": the people and agents the row has no room for. */
