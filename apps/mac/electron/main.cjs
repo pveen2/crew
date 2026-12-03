@@ -598,6 +598,67 @@ function hardenBrowserSession() {
     callback(EXTENSION_PERMISSIONS.has(permission) && isExtensionPage(details?.requestingUrl ?? '')),
   );
   ses.setPermissionCheckHandler((_wc, permission, origin) => EXTENSION_PERMISSIONS.has(permission) && isExtensionPage(origin));
+  // Pages see Chrome, as the browser underneath is: Google turns away sign-ins from a browser that
+  // says it is Electron (or an app), and some sites show less to one.
+  const ua = ses.getUserAgent().replace(new RegExp(` (Electron|${app.getName().replace(/\W/g, '\\$&')})/\\S+`, 'g'), '');
+  ses.setUserAgent(ua);
+}
+
+/** A page's pop-up (window.open with a size): sign-in with Google, Apple, Microsoft and the like. */
+const POPUP_OPTIONS = {
+  width: 520,
+  height: 680,
+  minWidth: 320,
+  minHeight: 240,
+  autoHideMenuBar: true,
+  webPreferences: { partition: BROWSER_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+};
+
+/**
+ * New windows from a page in the browser tab. A pop-up ("Continue with Google") opens as a small
+ * window of its own, still linked to the page that opened it, so the sign-in can hand its result
+ * back; as a tab it would be cut off from that page. Links to a new tab open in a browser tab, and
+ * cmd-click goes to the system browser, as in the rest of the app.
+ */
+function browserWindowOpen(openUrl) {
+  return ({ url, disposition }) => {
+    if (isWebUrl(url)) {
+      if (disposition === 'new-window') return { action: 'allow', overrideBrowserWindowOptions: POPUP_OPTIONS };
+      if (disposition === 'background-tab') shell.openExternal(url);
+      else openUrl(url);
+    } else if (/^mailto:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  };
+}
+
+/**
+ * A pop-up window from the browser tab: web pages only, its address in the title (it has no address
+ * bar), and 1Password can fill it. Its own pop-ups get the same.
+ */
+function watchPopup(popup, openUrl) {
+  const contents = popup.webContents;
+  const title = () => {
+    try {
+      const host = new URL(contents.getURL()).host;
+      popup.setTitle(`${host} — ${contents.getTitle()}`);
+    } catch {}
+  };
+  contents.on('page-title-updated', (e) => {
+    e.preventDefault();
+    title();
+  });
+  contents.on('did-navigate', title);
+  contents.setWindowOpenHandler(browserWindowOpen(openUrl));
+  contents.on('did-create-window', (child) => watchPopup(child, openUrl));
+  const onlyWeb = (e) => {
+    if (!e.isMainFrame || isWebUrl(e.url)) return;
+    e.preventDefault();
+    if (/^mailto:/i.test(e.url)) shell.openExternal(e.url);
+  };
+  contents.on('will-frame-navigate', onlyWeb);
+  contents.on('will-redirect', onlyWeb);
+  contents.on('context-menu', (_e, params) => showContextMenu(popup, contents, params, openUrl, true));
+  browserExtensions?.attachTab(contents, popup);
 }
 
 /** The app's package.json (in the DMG, with what the release build added, like crewSigned). */
@@ -796,15 +857,9 @@ function createWindow(openHash) {
       e.preventDefault();
       if (!input.isAutoRepeat && !win.isDestroyed()) win.webContents.send(channel);
     });
-    // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
-    // system browser, as in the rest of the app.
-    guest.setWindowOpenHandler(({ url, disposition }) => {
-      if (isWebUrl(url)) {
-        if (disposition === 'background-tab') shell.openExternal(url);
-        else openUrl(url);
-      } else if (/^mailto:/i.test(url)) shell.openExternal(url);
-      return { action: 'deny' };
-    });
+    // A page's new tab becomes another browser tab in the panel, a pop-up (sign-in) a small window.
+    guest.setWindowOpenHandler(browserWindowOpen(openUrl));
+    guest.on('did-create-window', (popup) => watchPopup(popup, openUrl));
     // The page itself stays on web pages, also after a redirect. Its own iframes may be about:blank.
     const onlyWeb = (e) => {
       if (!e.isMainFrame || isWebUrl(e.url)) return;

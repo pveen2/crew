@@ -170,6 +170,8 @@ function setupBrowserExtensions({ session: ses, userData, openWebUrl, openExtern
    */
   electron.app.on('web-contents-created', (_e, contents) => {
     if (contents.session !== ses || contents.getType() === 'webview') return;
+    // A web page's own pop-up (a sign-in window): main.cjs looks after it.
+    if (contents.opener && isWebUrl(contents.opener.url || '')) return;
     contents.setWindowOpenHandler(({ url }) => {
       if (isWebUrl(url)) openWebUrl(url);
       else if (extensionUrlOf(url)) extensionWindow(url, {});

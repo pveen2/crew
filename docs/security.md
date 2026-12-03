@@ -99,6 +99,11 @@ The browser tab in a thread (the Mac app's `<webview>`) is the owner's own brows
 drive it; theirs is the headless one in `@crew/kit/browser`, with no saved logins and no extensions.
 
 - Its pages get no permissions (camera, notifications, location, …) and no preload of the app's.
+- Pages see a plain Chrome user agent (no `Electron/…`), since Google refuses sign-in to browsers
+  that name themselves embedded. A page's pop-up (`window.open` with a size, such as "Continue with
+  Google") opens as a small window that stays linked to the page that opened it, so the sign-in can
+  hand back its result. It shows web pages only, with its address in the title. Links that open a
+  new tab still open in a browser tab.
 - **1Password** can be added in **Settings → Browser tab** (`apps/mac/electron/browser-extensions.cjs`).
   Only the extensions listed there can be added. The package comes from the Chrome Web Store, and
   Crew checks its signature against the extension's own key (`crx.cjs`) before unpacking it under
