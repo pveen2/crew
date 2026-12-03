@@ -154,6 +154,10 @@ export function denyPaths(): string[] {
     dirname(paths.engines.antigravityHome),
     paths.run,
     paths.attachments,
+    // Create's images and videos: an agent sees one only once it is pinned to its board.
+    paths.media,
+    // The Mac app's settings, which can hold keys for the conductor (env).
+    join(paths.home, 'app.json'),
     paths.info,
     paths.db,
     `${paths.db}-wal`,

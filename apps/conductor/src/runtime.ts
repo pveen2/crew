@@ -383,6 +383,10 @@ export class Runtime {
       pin: (req, by) => this.pin(req, by),
       boardFile: (boardId, file) =>
         this.store.thread(boardId)?.board && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
+      boardOpen: (boardId) => {
+        const t = this.store.thread(boardId);
+        return Boolean(t?.board && !t.archived);
+      },
     });
   }
 

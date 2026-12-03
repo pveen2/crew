@@ -64,7 +64,8 @@ Images can be pinned to boards. A board's chat has a **Generate** mode that
 uses the picked pins as references, and its results land on the board.
 
 Set the keys in the conductor's environment (`.env.local` on a server, `env`
-in `~/.crew/app.json` on a Mac). Agents never get them:
+in `~/.crew/app.json` on a Mac; agents cannot read that file). Agents do not get
+them, unless a team's own tool names one in its `env`:
 
 - `GEMINI_API_KEY`: the Google image models and video.
 - `OPENAI_API_KEY`: the OpenAI image models.

@@ -15,7 +15,8 @@ interface MediaState {
   counts: MediaCounts;
   /** Per filter: loaded once, older ones to load, where to go on from. */
   pages: Partial<Record<MediaFilter, { more: boolean; cursor: string | null }>>;
-  loading: boolean;
+  /** Per filter: a page is on its way. */
+  loading: Partial<Record<MediaFilter, boolean>>;
   error: string | null;
   /** On each board: its chat's composer writes messages, or makes images. */
   boardMode: Record<string, 'chat' | 'generate'>;
@@ -28,7 +29,7 @@ let state: MediaState = {
   models: null,
   counts: { all: 0, saved: 0, videos: 0 },
   pages: {},
-  loading: false,
+  loading: {},
   error: null,
   boardMode: {},
   editing: null,
@@ -61,8 +62,8 @@ export function mediaOf(items: Record<string, MediaItem>, filter: MediaFilter): 
 /** The first page of a filter (again, with `fresh`), or the next one. */
 export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fresh?: boolean } = {}): Promise<void> {
   const page = state.pages[filter];
-  if (state.loading || (page && !opts.more && !opts.fresh) || (opts.more && !page?.more)) return;
-  set({ loading: true, error: null });
+  if (state.loading[filter] || (page && !opts.more && !opts.fresh) || (opts.more && !page?.more)) return;
+  set((s) => ({ loading: { ...s.loading, [filter]: true }, error: null }));
   try {
     const q = new URLSearchParams({ filter });
     if (opts.more && page?.cursor) q.set('before', page.cursor);
@@ -72,10 +73,10 @@ export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fre
       models: r.models,
       counts: r.counts,
       pages: { ...s.pages, [filter]: { more: r.more, cursor: r.cursor } },
-      loading: false,
+      loading: { ...s.loading, [filter]: false },
     }));
   } catch (err) {
-    set({ loading: false, error: (err as Error).message });
+    set((s) => ({ loading: { ...s.loading, [filter]: false }, error: (err as Error).message }));
   }
 }
 
@@ -83,7 +84,8 @@ export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fre
 export async function reloadMedia(): Promise<void> {
   const opened = Object.keys(state.pages) as MediaFilter[];
   if (!opened.length) return;
-  set({ pages: {} });
+  // From scratch: something a teammate deleted meanwhile must not stay on screen.
+  set({ pages: {}, items: {} });
   for (const f of opened) await loadMedia(f, { fresh: true });
 }
 
@@ -203,6 +205,7 @@ export function mediaThumb(id: string): Promise<string> {
         cache = null; // no Cache Storage here (an insecure origin): made again next time
       }
       const full = await fetchBlob(`/api/media/${encodeURIComponent(id)}/file`);
+      if (!full.type.startsWith('image/')) throw new Error('Not an image');
       let small: Blob = full;
       try {
         const bmp = await createImageBitmap(full);
@@ -244,6 +247,16 @@ export function mediaFull(id: string): Promise<string> {
     void url.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
+}
+
+/**
+ * The image a tile shows: the item itself, or for a video the image it was first made from (a
+ * changed or upscaled video was made from another video).
+ */
+export function posterOf(item: MediaItem, items: Record<string, MediaItem>): string | undefined {
+  let at: MediaItem | undefined = item;
+  for (let i = 0; at && at.kind === 'video' && i < 20; i += 1) at = at.sourceId ? items[at.sourceId] : undefined;
+  return at?.kind === 'image' ? at.id : undefined;
 }
 
 /** The full file's bytes (download, copy, use as a reference). */

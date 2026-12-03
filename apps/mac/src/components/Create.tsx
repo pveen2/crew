@@ -19,6 +19,7 @@ import {
   mediaFull,
   mediaOf,
   mediaThumb,
+  posterOf,
   saveChoices,
   saveMedia,
   useMedia,
@@ -49,7 +50,7 @@ export function CreateView({ filter = 'all', item }: { filter?: MediaFilter; ite
   const items = useMedia((s) => s.items);
   const models = useMedia((s) => s.models);
   const page = useMedia((s) => s.pages[filter]);
-  const loading = useMedia((s) => s.loading);
+  const loading = useMedia((s) => Boolean(s.loading[filter]));
   const error = useMedia((s) => s.error);
   const counts = useMedia((s) => s.counts);
   const online = useApp((s) => s.connection === 'online');
@@ -79,6 +80,7 @@ export function CreateView({ filter = 'all', item }: { filter?: MediaFilter; ite
       <div className="pane-scroll create-scroll">
         {off ? (
           <div className="create-off">
+            {/* Without keys nothing new can be made, but what was made stays to look at and download. */}
             <Icon name="sparkle" size={16} />
             <Text variant="bodyLg" weight="medium">
               Image generation is not set up
@@ -87,7 +89,8 @@ export function CreateView({ filter = 'all', item }: { filter?: MediaFilter; ite
               Add GEMINI_API_KEY (Google, also for video) or OPENAI_API_KEY to the server’s .env.local, then restart Crew.
             </Text>
           </div>
-        ) : list.length === 0 && page ? (
+        ) : null}
+        {off && !list.length ? null : list.length === 0 && page ? (
           <div className="create-empty">
             <Text variant="bodySm" tone="secondary">
               {filter === 'saved' ? 'Nothing saved yet. Press ♡ on an image to keep it here.' : filter === 'videos' ? 'No videos yet. Open an image and press Make video.' : 'Describe an image below to make your first one.'}
@@ -204,7 +207,8 @@ function MediaTile({ item, onOpen }: { item: MediaItem; onOpen?: () => void }) {
   const ready = item.status === 'ready';
   const video = item.kind === 'video';
   // A video's tile shows the image it was made from; the video plays when it is opened.
-  const thumb = useThumb(ready ? (video ? item.sourceId : item.id) : undefined);
+  const poster = useMedia((s) => posterOf(item, s.items));
+  const thumb = useThumb(ready ? poster : undefined);
   const [busy, setBusy] = useState(false);
   const open = onOpen ?? (() => navigate({ name: 'create', filter: currentFilter(), item: item.id }));
   return (
@@ -821,7 +825,8 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
 }
 
 function VersionThumb({ item, current, onOpen }: { item: MediaItem; current: boolean; onOpen: () => void }) {
-  const thumb = useThumb(item.status === 'ready' ? (item.kind === 'video' ? item.sourceId : item.id) : undefined);
+  const poster = useMedia((s) => posterOf(item, s.items));
+  const thumb = useThumb(item.status === 'ready' ? poster : undefined);
   return (
     <button type="button" className={cx('create-version cr-focusable', current && 'is-current')} aria-label={mediaTitle(item)} aria-current={current || undefined} onClick={onOpen} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
       {item.status === 'pending' ? <Spinner size={11} label="Making" /> : thumb ? <img src={thumb} alt="" /> : null}

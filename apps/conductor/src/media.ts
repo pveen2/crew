@@ -81,6 +81,11 @@ const IMAGE_TIMEOUT_MS = 4 * 60_000;
 const VIDEO_TIMEOUT_MS = 12 * 60_000;
 /** Jobs made at once; the rest wait their turn. */
 const CONCURRENT_JOBS = 2;
+/**
+ * Requests waiting for a slot. Each holds its images in memory (up to 18 MB), so the queue is
+ * kept short: past this, a request is refused until some finish.
+ */
+const MAX_WAITING = 6;
 const PAGE_JOBS = 30;
 
 const newId = (prefix: string) => `${prefix}_${randomBytes(6).toString('base64url')}`;
@@ -114,6 +119,8 @@ export interface MediaDeps {
   pin(req: PinRequest, by: string | null): Promise<PinResponse>;
   /** A pin's bytes on a board (undefined: no such board or pin). */
   boardFile(boardId: string, file: string): { mime: string; data: Buffer } | undefined;
+  /** Whether results can go on this board: it exists and is open. */
+  boardOpen(boardId: string): boolean;
   env?: MediaEnv;
   fetcher?: typeof fetch;
   dir?: string;
@@ -329,6 +336,7 @@ export class Media {
   // Running
 
   private start(job: Omit<Job, 'id'>, count: number): MediaItem[] {
+    if (this.queue.length >= MAX_WAITING) fail('A lot is being made right now. Try again when some of it is done.');
     const id = newId('mj');
     const now = Date.now();
     this.db
@@ -376,7 +384,10 @@ export class Media {
   }
 
   private async run(job: Job): Promise<void> {
-    const items = this.all('SELECT id, idx FROM media WHERE job_id = ? ORDER BY idx', job.id);
+    // Deleted while it waited (Cancel): nothing is asked of the provider, nothing is spent.
+    const items = this.all('SELECT id, idx FROM media WHERE job_id = ? AND deleted = 0 ORDER BY idx', job.id);
+    const total = Number(this.one('SELECT COUNT(*) AS n FROM media WHERE job_id = ?', job.id)?.n ?? items.length);
+    if (!items.length) return;
     if (job.kind === 'video') return this.runVideo(job, items[0]!.id as string);
     const provider = imageProvider(this.env, job.model, this.deps.fetcher);
     const prompt = job.task === 'upscale' ? UPSCALE_PROMPT : job.task === 'variations' ? VARIATIONS_PROMPT : job.prompt;
@@ -384,6 +395,7 @@ export class Media {
       items.map(async (row) => {
         const id = row.id as string;
         try {
+          if (this.one('SELECT deleted FROM media WHERE id = ?', id)?.deleted) return;
           const out = await provider.generate({
             prompt,
             aspectRatio: job.aspectRatio,
@@ -391,7 +403,7 @@ export class Media {
             source: job.source,
             references: job.references,
             variantIndex: Number(row.idx) + 1,
-            variantCount: items.length,
+            variantCount: total,
             signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
           });
           await this.finish(job, id, out.bytes, out.mime);
@@ -461,7 +473,7 @@ export class Media {
   private checkBoard(board: unknown): string | undefined {
     if (board === undefined || board === null || board === '') return undefined;
     const id = String(board);
-    if (!/^[\w-]+$/.test(id)) fail('No such board.');
+    if (!/^[\w-]+$/.test(id) || !this.deps.boardOpen(id)) fail('That board is closed or no longer there.');
     return id;
   }
 
