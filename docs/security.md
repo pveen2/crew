@@ -93,6 +93,27 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
   never in a URL or on disk; without one Crew uses `gh auth token`.
 - Agents never merge: protect the base branch on GitHub.
 
+## The browser tab
+
+The browser tab in a thread (the Mac app's `<webview>`) is the owner's own browser. Agents never
+drive it; theirs is the headless one in `@crew/kit/browser`, with no saved logins and no extensions.
+
+- Its pages get no permissions (camera, notifications, location, …) and no preload of the app's.
+- **1Password** can be added in **Settings → Browser tab** (`apps/mac/electron/browser-extensions.cjs`).
+  Only the extensions listed there can be added. The package comes from the Chrome Web Store, and
+  Crew checks its signature against the extension's own key (`crx.cjs`) before unpacking it under
+  `~/Library/Application Support/Crew/BrowserExtensions`. Agents cannot read or write that folder.
+  Updates are checked once a day and take effect on the next start.
+- Like in Chrome, the extension sees and can fill every page in the browser tab.
+  `electron-chrome-extensions` supplies the extension APIs Electron lacks. Its preload runs only in
+  the extension's own pages and service worker, never in a web page. The extension's windows and
+  popup stay on its own pages; a web link they open goes to a browser tab, where its address shows.
+  Only its own pages may write to the clipboard.
+- It talks to the 1Password app through native messaging (`native-messaging.cjs`). Only hosts
+  whose manifest lists the extension can start, and host names are checked before they become a
+  path. 1Password's helper talks only to a signed app that the owner added in 1Password → Settings →
+  Browser, so a checkout signs in to the extension itself.
+
 ## The local API
 
 The local API binds to 127.0.0.1 and needs the token from `conductor.json` as a

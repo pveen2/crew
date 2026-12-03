@@ -139,9 +139,38 @@ declare global {
       onNotificationClick?: (cb: (tag: string) => void) => () => void;
       /** The number on the Dock icon; 0 clears it. */
       setBadge?: (count: number) => Promise<void>;
+      /** Extensions for the browser tab (Settings → Browser tab), with their toolbar state for the browser tab `tabId`. */
+      browserExtensions?: (tabId?: number) => Promise<BrowserExtension[]>;
+      /** Downloads and adds one from the Chrome Web Store; resolves with an error message, or null. */
+      installBrowserExtension?: (id: string) => Promise<string | null>;
+      /** Removes one, with what it saved (its sign-in); resolves with an error message, or null. */
+      removeBrowserExtension?: (id: string) => Promise<string | null>;
+      /** Opens an extension's popup under its button; `rect` is the button's box in the window. */
+      openBrowserExtensionPopup?: (id: string, tabId: number, rect: { x: number; y: number; width: number; height: number }) => Promise<void>;
+      /** The browser tab now on screen: the one an extension's popup fills in. */
+      browserTabActive?: (tabId: number) => Promise<void>;
+      onBrowserExtensionsChanged?: (cb: () => void) => () => void;
     };
   }
 }
+
+/** An extension the browser tab can run (electron/browser-extensions.cjs), installed or not. */
+export type BrowserExtension = {
+  id: string;
+  name: string;
+  /** What to do once in the extension's own app before it works (1Password: add Crew as a browser). */
+  setup: string;
+  /** The version running now; null when it is not added. */
+  version: string | null;
+  /** A newer version, downloaded and used from the next start. */
+  nextVersion: string | null;
+  /** Being added, updated or removed. */
+  busy: boolean;
+  /** This copy of Crew is a signed release: the 1Password app only talks to one. */
+  appSigned: boolean;
+  /** Its toolbar button for the tab asked about; null when it is not running. */
+  action: { title: string; icon: string | null; badge: string; badgeColor: unknown } | null;
+};
 
 /** What the commenting layer in a browser tab reports (electron/page-notes.cjs). */
 export type PageNoteEvent =

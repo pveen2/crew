@@ -63,4 +63,18 @@ contextBridge.exposeInMainWorld('crewHost', {
     return () => ipcRenderer.removeListener('crew:close-tab', listener);
   },
   closeWindow: () => ipcRenderer.invoke('crew:close-window'),
+  /** Extensions for the browser tab (1Password): each one, installed or not, with its toolbar state for `tabId`. */
+  browserExtensions: (tabId) => ipcRenderer.invoke('crew:browser-extensions', tabId),
+  installBrowserExtension: (id) => ipcRenderer.invoke('crew:browser-extension-install', id),
+  removeBrowserExtension: (id) => ipcRenderer.invoke('crew:browser-extension-remove', id),
+  /** Opens an extension's popup under its button (`rect`: the button's box in the window). */
+  openBrowserExtensionPopup: (id, tabId, rect) => ipcRenderer.invoke('crew:browser-extension-popup', id, tabId, rect),
+  /** The browser tab now on screen, which an extension's popup fills in. */
+  browserTabActive: (tabId) => ipcRenderer.invoke('crew:browser-tab-active', tabId),
+  /** An extension came or went, or its button changed; returns an unsubscribe. */
+  onBrowserExtensionsChanged: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:browser-extensions-changed', listener);
+    return () => ipcRenderer.removeListener('crew:browser-extensions-changed', listener);
+  },
 });

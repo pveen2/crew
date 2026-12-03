@@ -11,7 +11,8 @@
     "start": "vite build && env -u ELECTRON_RUN_AS_NODE electron .",
     "web": "vite",
     "typecheck": "tsc -p .",
-    "bundle:main": "esbuild electron/main.cjs --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=build/main.cjs --log-level=warning && cp electron/preload.cjs build/preload.cjs",
+    "test": "node --test electron/*.test.cjs",
+    "bundle:main": "esbuild electron/main.cjs --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=build/main.cjs --log-level=warning && cp electron/preload.cjs build/preload.cjs && cp node_modules/electron-chrome-extensions/dist/chrome-extension-api.preload.js build/chrome-extension-api.preload.js",
     "dist": "vite build && pnpm bundle:main && pnpm build:runtime && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false",
     "build:runtime": "node scripts/build-runtime.mjs"
   },
@@ -26,6 +27,7 @@
     "dompurify": "^3.3.0",
     "electron": "^39.2.0",
     "electron-builder": "^26.18.0",
+    "electron-chrome-extensions": "4.10.0",
     "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "marked": "^17.0.0",
