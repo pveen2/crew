@@ -836,11 +836,16 @@ function reauth(): Promise<{ url: string; token: string } | null> {
   return reauthing;
 }
 
-async function api<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
+/**
+ * `retried`: do not sign in again when the login ran out (also for a request nobody asked for).
+ * `wait`: lets the caller give up on a request that gets no answer; `answered` is called when one starts to come.
+ */
+async function api<T>(method: string, path: string, body?: unknown, retried = false, wait?: { signal: AbortSignal; answered: () => void }): Promise<T> {
   if (!conn) throw new Error('Not connected to the conductor');
   const target = conn;
   const res = await fetch(target.url + path, {
     method,
+    signal: wait?.signal,
     headers: { ...(target.token && { authorization: `Bearer ${target.token}` }), 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     // Behind Cloudflare Access (https) an expired login is answered with a redirect
@@ -852,9 +857,10 @@ async function api<T>(method: string, path: string, body?: unknown, retried = fa
     // to the same server only. (The web app does not reload by itself: that would
     // lose what was being typed.)
     const next = retried ? null : await reauth();
-    if (next && next.url === target.url && conn?.url === target.url) return api<T>(method, path, body, true);
+    if (next && next.url === target.url && conn?.url === target.url) return api<T>(method, path, body, true, wait);
     throw new Error(SIGNED_OUT);
   }
+  wait?.answered();
   if (!isJson(res)) throw new Error(`The server did not answer (HTTP ${res.status}). Try again in a moment.`);
   const json = (await res.json()) as T & { error?: string };
   if (!res.ok || (json && typeof json === 'object' && 'error' in json && json.error)) throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -926,7 +932,10 @@ function onMessage(msg: ServerMessage): void {
   }
   switch (msg.kind) {
     case 'thread':
-      for (const l of loadsOf(msg.thread.id)) l.thread = msg.thread;
+      {
+        const loading = loadOf(msg.thread.id);
+        if (loading) loading.thread = msg.thread;
+      }
       set((s) => {
         const threads = { ...s.threads };
         const done = { ...s.done };
@@ -963,7 +972,7 @@ function onMessage(msg: ServerMessage): void {
       });
       break;
     case 'session':
-      for (const l of loadsOf(msg.session.threadId)) l.sessions.push(msg.session);
+      loadOf(msg.session.threadId)?.sessions.push(msg.session);
       set((s) => {
         const d = s.details[msg.session.threadId];
         if (!d) return {};
@@ -1009,7 +1018,7 @@ function onMessage(msg: ServerMessage): void {
     case 'event': {
       const e = msg.event;
       for (const l of eventListeners) l(e);
-      for (const l of loadsOf(e.threadId)) l.events.push(e);
+      loadOf(e.threadId)?.events.push(e);
       set((s) => {
         const d = s.details[e.threadId];
         const patch: Partial<AppState> = {};
@@ -1226,7 +1235,10 @@ export async function connect(): Promise<void> {
   };
   socket.onclose = () => {
     window.clearTimeout(deadline);
-    if (ws === socket) retry();
+    if (ws !== socket) return;
+    // Nothing is delivered from here on: what is fetched now belongs to no subscription.
+    subscription++;
+    retry();
   };
   // Not through the handshake and the snapshot within this long: give up on this socket and retry.
   let committed = false;
@@ -1298,9 +1310,10 @@ export async function connect(): Promise<void> {
   }
   navigate(state.view);
   void loadConnections();
-  // Threads asked for while the connection was being replaced: their answers were dropped.
-  for (const id of staleLoads) if (!state.details[id]) void (onScreen(id) ? loadThread(id) : quietLoad(id));
-  staleLoads.clear();
+  // Threads asked for while the connection was being replaced are fetched again now.
+  const waiting = whenConnected;
+  whenConnected = [];
+  for (const go of waiting) go();
   prefetchRecent();
 }
 
@@ -1317,10 +1330,8 @@ const MAX_CACHED_EVENTS = isPhone() ? 6_000 : 24_000;
 
 /** A thread being fetched. */
 interface ThreadLoad {
-  threadId: string;
   /** The subscription it was started under (see `subscription`). */
   subscription: number;
-  startedAt: number;
   /** Nobody asked for it (fetched ahead): it does not open a sign-in, and a very long thread is not kept. */
   quiet: boolean;
   load: Promise<void>;
@@ -1329,43 +1340,46 @@ interface ThreadLoad {
   sessions: Session[];
   thread?: Thread;
 }
-/** The load to wait for when a thread is asked for again, by thread. */
+/** The load under way for each thread: one at a time, and asking again waits for that one. */
 const threadLoads = new Map<string, ThreadLoad>();
-/** Every load on its way (a thread can have two: one that takes long, and one asked for after it). */
-const flying = new Set<ThreadLoad>();
-/** A load this old is not waited for by a new ask: it may hang, and then nothing could get the thread. */
-const JOIN_MS = 4000;
-/** Threads whose answer was dropped because the connection was replaced meanwhile: asked for again once connected. */
-const staleLoads = new Set<string>();
-
-/** The loads of this thread that what the socket delivers now belongs with. */
-function loadsOf(threadId: string): ThreadLoad[] {
-  return [...flying].filter((l) => l.threadId === threadId && l.subscription === subscription);
+/** A thread's load that what the socket delivers now belongs with. */
+function loadOf(threadId: string): ThreadLoad | undefined {
+  const entry = threadLoads.get(threadId);
+  return entry?.subscription === subscription ? entry : undefined;
 }
+/** A request for a thread that gets no answer at all within this long is given up on (the thread then offers Retry). */
+const NO_ANSWER_MS = 20_000;
 
 export function loadThread(threadId: string, opts: { quiet?: boolean } = {}): Promise<void> {
-  const under = threadLoads.get(threadId);
-  if (under && under.subscription === subscription && Date.now() - under.startedAt < JOIN_MS) {
+  const under = loadOf(threadId);
+  if (under) {
     // Asked for after all: it may sign in, and is kept however long it is.
     if (!opts.quiet) under.quiet = false;
     return under.load;
   }
-  const entry: ThreadLoad = { threadId, subscription, startedAt: Date.now(), quiet: Boolean(opts.quiet), load: Promise.resolve(), events: [], sessions: [] };
+  const entry: ThreadLoad = { subscription, quiet: Boolean(opts.quiet), load: Promise.resolve(), events: [], sessions: [] };
   threadLoads.set(threadId, entry);
-  flying.add(entry);
-  entry.load = fetchThread(entry).finally(() => {
-    flying.delete(entry);
+  entry.load = fetchThread(threadId, entry).finally(() => {
     if (threadLoads.get(threadId) === entry) threadLoads.delete(threadId);
   });
   return entry.load;
 }
 
+/** Resolves once the app is connected (at once when it is). */
+let whenConnected: Array<() => void> = [];
+function connected(): Promise<void> {
+  return state.connection === 'online' ? Promise.resolve() : new Promise((resolve) => whenConnected.push(resolve));
+}
+
 /** Is this the thread on screen? */
 const onScreen = (threadId: string) => state.view.name === 'thread' && state.view.threadId === threadId;
 
-/** Not loaded, not being loaded, and nothing known to be wrong with it. */
+/** Threads found too long to keep when fetched ahead: not fetched ahead again. */
+const tooLong = new Set<string>();
+
+/** Worth fetching ahead: not loaded, not being loaded, and nothing known to be wrong with it. */
 const wanted = (threadId: string) =>
-  state.connection === 'online' && !state.details[threadId] && !state.loadErrors[threadId] && threadLoads.get(threadId)?.subscription !== subscription;
+  state.connection === 'online' && !state.details[threadId] && !state.loadErrors[threadId] && !loadOf(threadId) && !tooLong.has(threadId);
 
 /** A load nobody asked for: when it fails, the thread just loads (and says why not) when it is opened. */
 async function quietLoad(threadId: string): Promise<void> {
@@ -1413,28 +1427,43 @@ function prefetchRecent(): void {
   else setTimeout(() => void run(), 300);
 }
 
-async function fetchThread(entry: ThreadLoad): Promise<void> {
-  const { threadId } = entry;
-  // Fetched ahead, it never opens a sign-in in the browser (nobody asked for anything). Once someone
-  // has asked for the thread meanwhile, a refusal is tried again the ordinary way.
-  const get = (quiet: boolean) => api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`, undefined, quiet);
-  let d: ThreadDetailResponse;
+async function fetchThread(threadId: string, entry: ThreadLoad): Promise<void> {
+  const get = (quiet: boolean) => {
+    const gone = new AbortController();
+    const timer = window.setTimeout(() => gone.abort(), NO_ANSWER_MS);
+    // Fetched ahead (`quiet`), it never opens a sign-in in the browser: nobody asked for anything.
+    return api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`, undefined, quiet, { signal: gone.signal, answered: () => window.clearTimeout(timer) })
+      .catch((err: Error) => {
+        throw gone.signal.aborted ? new Error('The server did not answer. Try again in a moment.') : err;
+      })
+      .finally(() => window.clearTimeout(timer));
+  };
+  let d: ThreadDetailResponse | undefined;
+  let failed = '';
   try {
     const quiet = entry.quiet;
     d = await get(quiet).catch((err) => {
+      // Someone asked for the thread meanwhile: a refusal is tried again the ordinary way (signing in).
       if (quiet && !entry.quiet && entry.subscription === subscription) return get(false);
       throw err;
     });
   } catch (err) {
-    if (entry.subscription === subscription) set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: (err as Error).message } }));
-    else staleLoads.add(threadId);
-    return;
+    failed = (err as Error).message || 'The thread could not be loaded.';
   }
-  // The connection was replaced meanwhile (or was not subscribed yet): the answer may miss what
-  // happened in between, which no socket delivered. Asked for again once connected.
-  if (entry.subscription !== subscription) return void staleLoads.add(threadId);
+  if (entry.subscription !== subscription) {
+    // The connection was replaced meanwhile (or was not subscribed yet): the answer may miss what
+    // happened in between, which no socket delivered. Fetched again once connected, and whoever
+    // waits for this load waits for that one. Not a thread nobody asked for.
+    if (entry.quiet) return;
+    await connected();
+    // Unless it was loaded meanwhile: connecting loads the thread on screen itself.
+    return state.details[threadId] && !loadOf(threadId) ? undefined : loadThread(threadId);
+  }
+  if (!d) return set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: failed } }));
+  const snapshot = d;
   set((s) => {
     const had = s.details[threadId];
+    const d = snapshot;
     // Events the socket delivered after this snapshot was taken stay: the ones added to the loaded
     // thread, and (loading it for the first time) the ones that came in while it was on its way.
     const lastId = d.events.at(-1)?.id ?? 0;
@@ -1442,12 +1471,17 @@ async function fetchThread(entry: ThreadLoad): Promise<void> {
     for (const e of [...(had?.events ?? []), ...entry.events]) if (e.id > lastId) newer.set(e.id, e);
     const events = [...d.events, ...[...newer.values()].sort((a, b) => a.id - b.id)];
     // Fetched ahead and very long: not kept, rather than putting the other loaded threads out for it.
-    if (entry.quiet && !had && !onScreen(threadId) && events.length > MAX_CACHED_EVENTS / 2) return {};
-    // A session or the thread itself changed while the answer was on its way (the agent finished,
-    // a new title): the later one counts, not the one in the answer.
+    if (entry.quiet && !had && !onScreen(threadId) && events.length > MAX_CACHED_EVENTS / 2) {
+      tooLong.add(threadId);
+      return {};
+    }
+    // A session that changed while the answer was on its way (the agent finished): what the socket
+    // said counts, in the order it said it, unless the answer is from later.
     const sessions = Object.fromEntries(d.sessions.map((x) => [x.id, x]));
-    for (const x of [...Object.values(had?.sessions ?? {}), ...entry.sessions]) if (x.updatedAt > (sessions[x.id]?.updatedAt ?? -1)) sessions[x.id] = x;
-    const thread = entry.thread ?? (had && had.thread.updatedAt > d.thread.updatedAt ? had.thread : d.thread);
+    for (const x of entry.sessions) if (x.updatedAt >= (sessions[x.id]?.updatedAt ?? 0)) sessions[x.id] = x;
+    // The thread itself changed meanwhile (a new title, someone joined): which of the two is later
+    // cannot always be told, so the lists are read again below.
+    const thread = entry.thread && entry.thread.updatedAt >= d.thread.updatedAt ? entry.thread : d.thread;
     const lastPreview = events.findLast((e) => e.type === 'preview');
     // Bound the cache: keep the most recently loaded threads only.
     // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
@@ -1483,6 +1517,7 @@ async function fetchThread(entry: ThreadLoad): Promise<void> {
       preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
     };
   });
+  if (entry.thread) scheduleStateRefresh();
 }
 
 window.addEventListener('hashchange', () => {
