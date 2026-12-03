@@ -124,7 +124,7 @@ function NewBoard() {
 }
 
 /** The sidebar beside Boards: whose boards the page shows (team server), then the boards themselves. */
-export function BoardsSidebar() {
+export function BoardsSidebar({ onSelect }: { onSelect?: () => void }) {
   const view = useApp((s) => s.view);
   const me = useApp((s) => s.me);
   const scope = useApp((s) => s.boardsScope);
@@ -137,6 +137,7 @@ export function BoardsSidebar() {
   const recent = useMemo(() => boardsOf(threads, me, me ? scope : 'all'), [threads, me, scope]);
   const onBoards = view.name === 'boards';
   const pick = (next: BoardsScope) => {
+    onSelect?.();
     setBoardsScope(next);
     navigate({ name: 'boards' });
   };
@@ -157,7 +158,14 @@ export function BoardsSidebar() {
           <div className="sidebar-section">
             <span>Recent</span>
           </div>
-          <BoardsPanel boards={recent} selectedId={view.name === 'thread' ? view.threadId : undefined} onOpen={(id) => navigate({ name: 'thread', threadId: id })} />
+          <BoardsPanel
+            boards={recent}
+            selectedId={view.name === 'thread' ? view.threadId : undefined}
+            onOpen={(id) => {
+              onSelect?.();
+              navigate({ name: 'thread', threadId: id });
+            }}
+          />
         </>
       ) : null}
     </>

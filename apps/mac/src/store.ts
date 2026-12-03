@@ -263,6 +263,8 @@ export interface AppState {
   /** Preview selected per thread. */
   preview: Record<string, string | undefined>;
   previewOpen: boolean;
+  /** Non-null while reading a doc opened via Docs (keeps Docs active in the sidebar and restores it on return). */
+  activeDoc: { id: string; threadId: string } | null;
   /** The chat slid out beside the open doc (⌘J). */
   chatBeside: boolean;
   /** Extra preview docs not produced by show_preview (subagent results opened from a card). */
@@ -668,6 +670,7 @@ let state: AppState = {
   preview: {},
   // On a phone the preview covers the thread, so it opens only when asked.
   previewOpen: false,
+  activeDoc: null,
   chatBeside: false,
   extraPreviews: {},
   closedPreviews: {},
@@ -1243,7 +1246,12 @@ export function navigate(view: View): void {
   // The share dialog stays open in its own thread (a reconnect navigates to the same view), not elsewhere.
   const keepShare = view.name === 'thread' && view.threadId === state.shareDialog;
   // Another thread (or agent) opens the way it was left: its doc, or its chat.
-  set({ view, navOpen: false, ...(keepShare ? {} : { shareDialog: null }), ...(sameThread ? {} : placeFor(view, state.preview)) });
+  set({
+    view,
+    navOpen: false,
+    ...(keepShare ? {} : { shareDialog: null }),
+    ...(sameThread ? {} : { ...placeFor(view, state.preview), activeDoc: null }),
+  });
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
@@ -2233,7 +2241,7 @@ function patchFrom(before: Record<string, DocSummary>, ids: string[]): void {
 export async function openDoc(doc: Pick<DocSummary, 'id' | 'threadId'>, alsoSeen: string[] = []): Promise<void> {
   navigate({ name: 'thread', threadId: doc.threadId });
   // This doc, not the one the thread was left on: nothing of that one shows (or carries over) meanwhile.
-  set({ previewOpen: false, chatBeside: false });
+  set({ previewOpen: false, chatBeside: false, activeDoc: { id: doc.id, threadId: doc.threadId } });
   if (!state.details[doc.threadId]) await loadThread(doc.threadId);
   // Read once its thread is here and still on screen; a thread that could not be loaded, or one left
   // while it loaded, leaves the doc new.
@@ -2352,7 +2360,7 @@ export function closePreview(threadId: string, id: string, shown: boolean, next?
         ? { extraPreviews: { ...s.extraPreviews, [threadId]: (s.extraPreviews[threadId] ?? []).filter((d) => d.id !== id) } }
         : { closedPreviews: { ...s.closedPreviews, [threadId]: { ...(s.closedPreviews[threadId] ?? {}), [id]: true as const } } }),
       ...(shown ? { preview: { ...s.preview, [threadId]: next } } : {}),
-      ...(shown && !next ? { previewOpen: false, chatBeside: false } : {}),
+      ...(shown && !next ? { previewOpen: false, chatBeside: false, activeDoc: null } : {}),
     };
   });
 }
@@ -2386,13 +2394,13 @@ export function openShareDialog(threadId: string | null): void {
 
 /** The selected doc is gone: back to the chat, and the next open takes the newest doc. */
 export function forgetPreview(threadId: string): void {
-  set((s) => ({ previewOpen: false, chatBeside: false, preview: { ...s.preview, [threadId]: undefined } }));
+  set((s) => ({ previewOpen: false, chatBeside: false, activeDoc: null, preview: { ...s.preview, [threadId]: undefined } }));
 }
 
 export function togglePreview(open?: boolean): void {
   set((s) => {
     const previewOpen = open ?? !s.previewOpen;
-    return { previewOpen, ...(previewOpen ? {} : { chatBeside: false }) };
+    return { previewOpen, ...(previewOpen ? {} : { chatBeside: false, activeDoc: null }) };
   });
 }
 

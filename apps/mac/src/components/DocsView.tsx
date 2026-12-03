@@ -385,16 +385,21 @@ const RECENT_DOCS = 6;
  * The sidebar beside Docs: whose docs the page shows (team server), then the newest ones, which open
  * in their thread.
  */
-export function DocsSidebar() {
+export function DocsSidebar({ onSelect }: { onSelect?: () => void }) {
   const view = useApp((s) => s.view);
   const me = useApp((s) => s.me);
   const scope = useApp((s) => s.docsScope);
   const docs = useApp((s) => s.docs);
-  const openThread = useApp((s) => (s.view.name === 'thread' && s.previewOpen ? s.view.threadId : null));
+  const openThread = useApp((s) => (s.view.name === 'thread' && (s.previewOpen || s.activeDoc) ? s.view.threadId : null));
+  // Load docs when the Docs panel opens (or peeks on hover) before the Docs page has ever mounted.
+  useEffect(() => {
+    if (docs === null) void loadDocs().catch(() => {});
+  }, [docs]);
   const counts = useMemo(() => (docs ? { team: groupDocs(docs, me, 'team').length, mine: groupDocs(docs, me, 'mine').length } : null), [docs, me]);
   const groups = useDocGroups();
   const onDocs = view.name === 'docs';
   const pick = (next: DocsScope) => {
+    onSelect?.();
     setDocsScope(next);
     navigate({ name: 'docs' });
   };
@@ -408,7 +413,16 @@ export function DocsSidebar() {
             <NavItem icon="user" label="From your threads" selected={onDocs && scope === 'mine'} suffix={count(counts?.mine)} onClick={() => pick('mine')} />
           </>
         ) : (
-          <NavItem icon="gallery" label="All docs" selected={onDocs} suffix={count(counts?.team)} onClick={() => navigate({ name: 'docs' })} />
+          <NavItem
+            icon="gallery"
+            label="All docs"
+            selected={onDocs}
+            suffix={count(counts?.team)}
+            onClick={() => {
+              onSelect?.();
+              navigate({ name: 'docs' });
+            }}
+          />
         )}
       </section>
       {groups?.length ? (
@@ -423,12 +437,13 @@ export function DocsSidebar() {
               label={g.doc.title}
               title={g.doc.title}
               selected={openThread === g.doc.threadId}
-              onClick={() =>
+              onClick={() => {
+                onSelect?.();
                 void openDoc(
                   g.doc,
                   g.versions.map((v) => v.id),
-                )
-              }
+                );
+              }}
             />
           ))}
         </section>
