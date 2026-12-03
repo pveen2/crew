@@ -21,7 +21,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { paths, sharedEngineHome } from '../config.ts';
+import { nodeChildEnv, paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate } from './process.ts';
 import { addUsage, readUsage, type EngineAdapter, type EngineEvent, type EngineResult, type EngineRunOptions } from './types.ts';
 import type { Usage } from '@crew/protocol';
@@ -69,7 +69,11 @@ export function blockedTools(opts: Pick<EngineRunOptions, 'webAccess'>): string[
  * edits whatever the allow rules say, so the hook checks them too: a read-only agent may not
  * write at all, a draft agent only inside its drafts/ folder.
  */
-export const WRITE_TOOLS = ['write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit'];
+export const WRITE_TOOLS = [
+  'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit',
+  // Any other tool whose name says it changes files, including ones a later agy adds.
+  '.*(write|edit|replace|delete|remove|move|rename|mkdir|create_file|create_dir).*',
+];
 
 /**
  * The hook: reads agy's tool call on stdin and answers deny for a blocked tool, or for a write
@@ -77,7 +81,7 @@ export const WRITE_TOOLS = ['write_file', 'write_to_file', 'replace_file_content
  * file or path must resolve inside it, and there must be one.
  */
 export const GUARD_SCRIPT = `
-const { resolve, sep } = require('node:path');
+const { basename, dirname, join, resolve, sep } = require('node:path');
 const { realpathSync } = require('node:fs');
 const [blockedRe, writeRe, given] = JSON.parse(process.argv[2]);
 // By the path as given and by its real one (/var is /private/var on macOS).
@@ -93,13 +97,27 @@ process.stdin.on('data', (c) => (input += c)).on('end', () => {
     if (!roots.length) return deny('This agent may not write files.');
     const args = call.args && typeof call.args === 'object' ? call.args : {};
     const paths = Object.entries(args).filter(([k, v]) => /file|path/i.test(k) && typeof v === 'string').map(([, v]) => resolve(String(JSON.parse(input).cwd ?? roots[0]), v));
-    const inside = (p) => roots.some((r) => p === r || p.startsWith(r + sep));
+    // The real path of the nearest folder that exists, so a symlink cannot lead out of drafts/.
+    const real = (p) => {
+      let dir = p;
+      const rest = [];
+      for (;;) {
+        try { return join(realpathSync(dir), ...rest); } catch {}
+        const up = dirname(dir);
+        if (up === dir) return p;
+        rest.unshift(basename(dir));
+        dir = up;
+      }
+    };
+    const inside = (p) => [p, real(p)].every((q) => roots.some((r) => q === r || q.startsWith(r + sep)));
     if (!paths.length || !paths.every(inside)) return deny('Write only inside your drafts/ folder.');
     return process.stdout.write(JSON.stringify({ decision: 'allow' }));
   }
   process.stdout.write('{}');
 });
 `;
+
+const nodeEnvPrefix = Object.entries(nodeChildEnv).map(([k, v]) => `${k}=${v} `).join('');
 
 const anchored = (names: string[]) => `^(${names.join('|')})$`;
 
@@ -114,7 +132,8 @@ function toolGuard(opts: Pick<EngineRunOptions, 'webAccess' | 'permissions' | 'w
       PreToolUse: [
         {
           matcher: anchored([...blockedTools(opts), ...WRITE_TOOLS]),
-          hooks: [{ type: 'command', command: `${q(process.execPath)} ${q(script)} ${q(config)}`, timeout: 10 }],
+          // In the installed Mac app process.execPath is Electron, which runs a script as Node only with ELECTRON_RUN_AS_NODE.
+          hooks: [{ type: 'command', command: `${nodeEnvPrefix}${q(process.execPath)} ${q(script)} ${q(config)}`, timeout: 10 }],
         },
       ],
     },

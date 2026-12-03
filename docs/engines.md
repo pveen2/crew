@@ -133,7 +133,9 @@ headless mode can default to `auto`, which approves workspace edits. A
 (`run/<session>/agy-guard.cjs`) before those tools: it refuses agy's subagents,
 the browser, tools that message, schedule or start work outside the turn,
 `search_web` and `read_url_content` without web access, and every file write
-except a draft agent's writes inside its `drafts/` folder. Slash commands in the
+except a draft agent's writes inside its `drafts/` folder (by real path, so a
+symlink cannot lead out). In the installed Mac app the script runs with
+`ELECTRON_RUN_AS_NODE=1`. Slash commands in the
 prompt are off (`--disable-slash-commands`).
 
 ## Thread titles

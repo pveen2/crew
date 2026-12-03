@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import type { Engine, Permissions } from '@crew/protocol';
 import {
   kindOf,
@@ -134,15 +135,22 @@ export function parseFrontmatter(text: string): Record<string, string> {
 }
 
 /**
- * Whether a SKILL.md may run in a helper agent (Claude Code's `context: fork`). Strict: any
- * `context` key in the frontmatter (quoted, commented or folded) counts, unless its value is
- * plainly `inline`.
+ * Whether a SKILL.md may run in a helper agent (Claude Code's `context: fork`). Read with a real
+ * YAML parser, so quoting, escapes, comments, folding and explicit keys all count: a top-level
+ * `context` that is not `inline` is a fork. Frontmatter that does not parse counts as one too.
  */
 export function skillForks(text: string): boolean {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-  const key = /^\s*["']?context["']?\s*:(.*)$/im.exec(fm);
-  if (!key) return false;
-  return !/^\s*["']?inline["']?\s*$/i.test(key[1]!);
+  const fm = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  if (fm === undefined) return false;
+  let data: unknown;
+  try {
+    data = parseYaml(fm);
+  } catch {
+    return true;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const context = (data as Record<string, unknown>).context;
+  return context !== undefined && context !== 'inline';
 }
 
 function readSkill(dir: string, name: string, shared: boolean): SkillDir {
