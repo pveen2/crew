@@ -182,6 +182,8 @@ export type View =
   | { name: 'done' }
   /** Docs: every doc agents made, newest first, one per thread. */
   | { name: 'docs' }
+  /** Boards: every open board, newest first. */
+  | { name: 'boards' }
   /** Every thread on the server, the team's too, open and done. */
   | { name: 'all' }
   | { name: 'team' }
@@ -292,6 +294,8 @@ export interface AppState {
   docsSeen: DocsSeen;
   /** Docs page: only docs from your threads, or the whole team's (team server). Kept on this Mac. */
   docsScope: DocsScope;
+  /** Boards page: every board, yours, or others' shared with you (team server). Kept on this device. */
+  boardsScope: BoardsScope;
   /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
@@ -319,7 +323,7 @@ function viewFromHash(): View {
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
-  if (name === 'docs' && !a) return { name };
+  if ((name === 'docs' || name === 'boards') && !a) return { name };
   // Screens that are gone (Threads, Inbox, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
@@ -406,6 +410,25 @@ export function setDocsScope(docsScope: DocsScope): void {
   set({ docsScope });
   try {
     localStorage.setItem(DOCS_SCOPE_KEY, docsScope);
+  } catch {
+    /* kept for this session */
+  }
+}
+
+export type BoardsScope = 'all' | 'mine' | 'shared';
+const BOARDS_SCOPE_KEY = 'crew.boards.scope';
+function loadBoardsScope(): BoardsScope {
+  try {
+    const kept = localStorage.getItem(BOARDS_SCOPE_KEY);
+    return kept === 'mine' || kept === 'shared' ? kept : 'all';
+  } catch {
+    return 'all';
+  }
+}
+export function setBoardsScope(boardsScope: BoardsScope): void {
+  set({ boardsScope });
+  try {
+    localStorage.setItem(BOARDS_SCOPE_KEY, boardsScope);
   } catch {
     /* kept for this session */
   }
@@ -659,6 +682,7 @@ let state: AppState = {
   docs: null,
   docsSeen: loadDocsSeen(),
   docsScope: loadDocsScope(),
+  boardsScope: loadBoardsScope(),
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},

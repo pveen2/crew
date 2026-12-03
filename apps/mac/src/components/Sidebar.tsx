@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
-import { createBoard, dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
+import { createBoard, dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, setBoardsScope, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
-import { BoardNamePopover, BoardPeekRow, BoardsPanel, NewBoardButton } from './Boards';
+import { BoardNamePopover, BoardPeekRow, NewBoardButton } from './Boards';
+import { BoardsSidebar } from './BoardsView';
+import { DocsSidebar } from './DocsView';
 
 /** Folded sidebar sections, kept on this device. */
 const FOLDED_KEY = 'crew.sidebar.folded';
@@ -76,11 +78,11 @@ type Peek = 'threads' | 'people' | 'boards' | null;
 
 /** What the panel beside the rail lists, kept on this device. */
 const TAB_KEY = 'crew.sidebar.tab';
-type Tab = 'threads' | 'people' | 'boards';
+type Tab = 'threads' | 'people' | 'boards' | 'docs';
 function loadTab(): Tab {
   try {
     const kept = localStorage.getItem(TAB_KEY);
-    return kept === 'people' || kept === 'boards' ? kept : 'threads';
+    return kept === 'people' || kept === 'boards' || kept === 'docs' ? kept : 'threads';
   } catch {
     return 'threads';
   }
@@ -98,7 +100,8 @@ const askedForThread = new Set<string>();
  * The nav, as in VS Code or Slack: an icon rail that always stays, and beside it a panel with the
  * list its selected icon stands for (your threads, or your conversations). ⌘B folds only the panel,
  * so the icons never move; folded, hovering an icon shows its list in a card.
- * Docs have their own page (the button under Search); closed threads and the agents are found with search, ⌘K.
+ * Boards and Docs are pages too: their icon opens the page, and the panel beside it shows whose boards or
+ * docs it lists, then the newest. Closed threads and the agents are found with search, ⌘K.
  */
 export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
@@ -140,12 +143,18 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     }
   };
 
-  // Sync the sidebar panel with the active view: opening a DM shows People; a board, Boards; a thread, Threads.
+  // Sync the sidebar panel with the active view: opening a DM shows People; a board or Boards, Boards;
+  // Docs, Docs; a thread, Threads.
   const openBoard = useApp((s) => (s.view.name === 'thread' ? Boolean((s.threads[s.view.threadId] ?? s.done[s.view.threadId] ?? s.details[s.view.threadId]?.thread)?.board) : false));
   useEffect(() => {
     if (me && (view.name === 'dm' || view.name === 'message')) setTab('people');
+    else if (view.name === 'boards' || view.name === 'docs') setTab(view.name);
     else if (view.name === 'thread') setTab(openBoard ? 'boards' : 'threads');
   }, [view.name, me, openBoard]);
+  // Docs and Boards again (⌘K, or the rail while another list shows): their list comes back too.
+  useEffect(() => {
+    if (view.name === 'boards' || view.name === 'docs') setTab(view.name);
+  }, [view]);
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);
@@ -208,22 +217,25 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const setPeek = threadsPeek.onOpenChange;
   const peek = threadsPeek.open;
   /**
-   * A list icon on the rail: folded, it opens the panel on that list; open, it switches the list,
-   * and pressing the list already shown folds the panel again (as in VS Code). In the drawer it
-   * only switches.
+   * A list icon on the rail switches the panel's list. It never folds or opens the panel: that is
+   * ⌘B (or the title bar's button), so going from Threads to People to Boards doesn't shift the page.
+   * Folded, a press pins the icon's card instead (HoverPeek), as hovering shows it.
    */
   const pickTab = (next: Tab) => {
+    if (!collapsed) setOpenPeek(null);
+    setTab(next);
+  };
+  /** Boards and Docs: the icon opens the page, with its list in the panel (open or folded, as it was). */
+  const pickPlace = (next: 'boards' | 'docs') => {
     setOpenPeek(null);
-    if (narrow) return setTab(next);
-    if (collapsed) {
-      setTab(next);
-      toggleSidebar(false);
-    } else if (tab === next) toggleSidebar(true);
-    else setTab(next);
+    setTab(next);
+    if (view.name !== next) navigate({ name: next });
   };
   /** "N more": the panel, on that list, with that group unfolded. */
   const showAll = (section: SectionId | 'boards') => {
     setOpenPeek(null);
+    // The card counts every board: its "N more" shows them all, whatever the panel was filtered to.
+    if (section === 'boards') setBoardsScope('all');
     setTab(section === 'people' ? 'people' : section === 'boards' ? 'boards' : 'threads');
     if (section !== 'boards' && folded[section]) toggleFolded(section);
     toggleSidebar(false);
@@ -313,7 +325,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
               aria-expanded={collapsed ? undefined : shown('threads')}
               className={cx('cr-icon-button cr-icon-button--md cr-icon-button--dark sidebar-rail-tab', shown('threads') && 'sidebar-rail-tab--shown', peek && 'cr-icon-button--pressed')}
               onClick={(e) => {
-                e.preventDefault();
+                // Folded: the press pins the card (HoverPeek); open: it only switches the list.
+                if (!collapsed) e.preventDefault();
                 pickTab('threads');
               }}
             >
@@ -350,9 +363,18 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         </HoverPeek>
         {me ? <RailPeople unread={unreadDms} folded={collapsed} shown={shown('people')} onPick={() => pickTab('people')} {...peekOf('people')} onMore={() => showAll('people')} /> : null}
         {/* Boards: moodboards of pinned images. A place, like Docs: after the conversations, before Docs. */}
-        <RailBoards folded={collapsed} shown={shown('boards')} active={openBoard} onPick={() => pickTab('boards')} {...peekOf('boards')} onMore={() => showAll('boards')} />
+        <RailBoards folded={collapsed} shown={shown('boards')} active={openBoard || view.name === 'boards'} onPick={() => pickPlace('boards')} {...peekOf('boards')} onMore={() => showAll('boards')} />
         {/* A place, like Threads and Chats, so below the line; last, as you look at it when you want to. The button has no unread dot (the cards do). */}
-        <IconButton tone="dark" size="md" icon="gallery" label="Docs" pressed={view.name === 'docs'} onClick={() => navigate({ name: 'docs' })} />
+        <IconButton
+          tone="dark"
+          size="md"
+          icon="gallery"
+          label="Docs"
+          className={cx('sidebar-rail-tab', shown('docs') && 'sidebar-rail-tab--shown')}
+          pressed={!shown('docs') && view.name === 'docs'}
+          aria-current={view.name === 'docs' ? 'page' : undefined}
+          onClick={() => pickPlace('docs')}
+        />
         <span className="cr-spacer" />
         {update ? <UpdateButton info={update} /> : null}
         {canStart ? (
@@ -382,7 +404,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="sidebar-panel" inert={panelInert}>
         <div className="sidebar-panel__head">
           <Text as="h2" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
-            {tab === 'people' ? 'People' : tab === 'boards' ? 'Boards' : 'Threads'}
+            {tab === 'people' ? 'People' : tab === 'boards' ? 'Boards' : tab === 'docs' ? 'Docs' : 'Threads'}
           </Text>
           {tab === 'boards' ? (
             <>
@@ -396,7 +418,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {tab === 'people' ? (
             <People />
           ) : tab === 'boards' ? (
-            <BoardsPanel selectedId={view.name === 'thread' ? view.threadId : undefined} onOpen={(id) => navigate({ name: 'thread', threadId: id })} />
+            <BoardsSidebar />
+          ) : tab === 'docs' ? (
+            <DocsSidebar />
           ) : (
             <>
               {waiting.length > 0 && (
@@ -711,7 +735,7 @@ function RailPeople({
   folded: boolean;
   /** The panel is open on People. */
   shown: boolean;
-  /** Pressed: the panel on People (see pickTab). */
+  /** Pressed: the panel on People, or its card while folded (see pickTab). */
   onPick: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -738,7 +762,8 @@ function RailPeople({
             (peek || (!shown && (view.name === 'message' || view.name === 'dm'))) && 'cr-icon-button--pressed',
           )}
           onClick={(e) => {
-            e.preventDefault();
+            // Folded: the press pins the card (HoverPeek); open: it only switches the list.
+            if (!folded) e.preventDefault();
             onPick();
           }}
         >

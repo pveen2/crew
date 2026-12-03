@@ -169,6 +169,15 @@ const paths = {
       <path d="m3 3 18 18" />
     </>
   ),
+  /** Rows: a list view (beside gallery, the grid view). */
+  list: <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />,
+  /** One person: yours. (Several people: agents.) */
+  user: (
+    <>
+      <circle cx="12" cy="8" r="3.5" />
+      <path d="M5 20a7 7 0 0 1 14 0" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;

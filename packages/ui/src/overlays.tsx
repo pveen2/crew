@@ -60,6 +60,7 @@ export function ActionMenu({
   label,
   side = 'bottom',
   align = 'end',
+  finalFocus,
 }: {
   trigger: ReactElement;
   items: ActionMenuItem[];
@@ -67,12 +68,14 @@ export function ActionMenu({
   label: string;
   side?: 'top' | 'bottom';
   align?: 'start' | 'end';
+  /** Where focus goes as the menu closes, when not back to its trigger (say the trigger is about to go). Nothing: the trigger. */
+  finalFocus?: () => HTMLElement | null | undefined;
 }) {
   if (!items.length) return null;
   return (
     <Menu onAction={(value) => items[Number(value)]?.onSelect()}>
       <MenuTrigger render={trigger} />
-      <MenuContent side={side} align={align} sideOffset={4} className="cr-pop cr-menu" aria-label={label}>
+      <MenuContent side={side} align={align} sideOffset={4} finalFocus={finalFocus} className="cr-pop cr-menu" aria-label={label}>
         {menuItems(items)}
       </MenuContent>
     </Menu>
@@ -84,12 +87,23 @@ export function ActionMenu({
  * Shift+F10). `children` is a single element that takes a ref. The app's own menu replaces the
  * Mac's there (the page handles the click, so Electron shows none).
  */
-export function ContextMenu({ children, items, label }: { children: ReactElement; items: ActionMenuItem[]; label: string }) {
+export function ContextMenu({
+  children,
+  items,
+  label,
+  finalFocus,
+}: {
+  children: ReactElement;
+  items: ActionMenuItem[];
+  label: string;
+  /** As ActionMenu's. */
+  finalFocus?: () => HTMLElement | null | undefined;
+}) {
   if (!items.length) return children;
   return (
     <Menu onAction={(value) => items[Number(value)]?.onSelect()}>
       <MenuContextTrigger render={children} />
-      <MenuContent sideOffset={2} className="cr-pop cr-menu" aria-label={label}>
+      <MenuContent sideOffset={2} finalFocus={finalFocus} className="cr-pop cr-menu" aria-label={label}>
         {menuItems(items)}
       </MenuContent>
     </Menu>
