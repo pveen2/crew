@@ -818,6 +818,11 @@ body,
   flex-direction: column;
   scroll-padding-bottom: 120px;
 }
+/* Not while writing in the box: it is sticky inside the pane, so its caret always sits in that
+   padding, and every key typed (or a click into it) scrolled the chat down to make room for it. */
+.pane-scroll:has(> .composer-dock:focus-within) {
+  scroll-padding-bottom: 0;
+}
 .pane-scroll:has(> .composer-dock) > .chat {
   flex: 0 0 auto;
 }
