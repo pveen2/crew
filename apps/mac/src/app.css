@@ -984,6 +984,10 @@ body,
 }
 /* A narrow window (the phone): just the faces, so Send stays in the bar. */
 @media (max-width: 600px) {
+  /* Even sides, so the faces sit in the middle without the name. */
+  .team-trigger {
+    padding: 0 var(--cr-space-150);
+  }
   .team-trigger > span:last-child {
     display: none;
   }
