@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { CrewEvent, InboxItem, Session, TurnStatus } from '@crew/protocol';
+import type { CrewEvent, InboxItem, Session, TurnStatus, Usage } from '@crew/protocol';
 import {
   BlockStack,
   Button,
@@ -57,7 +57,6 @@ import {
   threadIndex,
   useApp,
   type ThreadData,
-  type ThreadIndex,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
 import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
@@ -107,8 +106,29 @@ type Item =
    * dropped: an owner message the agent never got (the work was stopped).
    */
   | { kind: 'event'; event: CrewEvent; answer?: string; dropped?: boolean }
-  | { kind: 'work'; id: string; events: Array<Ev<'tool_call'> | Ev<'thinking'>> }
-  | { kind: 'subagents'; id: string; starts: Ev<'subagent_started'>[] };
+  /** results: the results of this group's own tool calls, by call id. */
+  | { kind: 'work'; id: string; events: Array<Ev<'tool_call'> | Ev<'thinking'>>; results: Map<string, Ev<'tool_result'>> }
+  | { kind: 'subagents'; id: string; starts: Ev<'subagent_started'>[]; infos: SubagentInfo[] };
+
+type SubStatus = TurnStatus | 'queued';
+
+/**
+ * What a specialist's line shows, taken from the thread when its rows are built. A row is given
+ * this and not the thread's data: a row that does not render again keeps what it was last given,
+ * and each would keep its own copy of a long thread's history.
+ */
+interface SubagentInfo {
+  start: Ev<'subagent_started'>;
+  done?: Ev<'subagent_done'>;
+  status: SubStatus;
+  /** The agent that asked it. */
+  askedBy?: string;
+  /** The last thing its turn did: a tool call, a message, or asking another agent. */
+  last?: CrewEvent;
+  /** The agents it asked in turn. */
+  nested: Ev<'subagent_started'>[];
+  usage?: Usage | null;
+}
 
 const itemKey = (i: Item) => (i.kind === 'event' ? `e${i.event.id}` : i.id);
 
@@ -119,10 +139,22 @@ function sameItem(a: Item, b: Item): boolean {
     // A message sent while the agent worked is a copy with the text the agent got: the same while that text is.
     return a.event.id === b.event.id && a.event.type === 'message' && b.event.type === 'message' && a.event.text === b.event.text;
   }
-  const x = a.kind === 'work' ? a.events : a.kind === 'subagents' ? a.starts : null;
-  const y = b.kind === 'work' ? b.events : b.kind === 'subagents' ? b.starts : null;
-  return a.kind === b.kind && !!x && !!y && x.length === y.length && x.every((e, i) => e === y[i]);
+  if (a.kind === 'work' && b.kind === 'work') {
+    return sameList(a.events, b.events) && a.results.size === b.results.size && [...a.results].every(([id, r]) => b.results.get(id) === r);
+  }
+  if (a.kind === 'subagents' && b.kind === 'subagents') {
+    return (
+      sameList(a.starts, b.starts) &&
+      a.infos.every((x, i) => {
+        const y = b.infos[i]!;
+        return x.done === y.done && x.status === y.status && x.askedBy === y.askedBy && x.last === y.last && x.usage === y.usage && sameList(x.nested, y.nested);
+      })
+    );
+  }
+  return false;
 }
+
+const sameList = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
  * The new list, with every row that did not change kept as the object it was. A thread's rows
@@ -149,8 +181,9 @@ function isSubagentTool(name: string, agents: Record<string, string>): boolean {
   return Object.keys(agents).some((a) => a.replace(/-/g, '_') === tool);
 }
 
-function buildItems(events: CrewEvent[], session: Session, team: Record<string, string>): Item[] {
+function buildItems(events: CrewEvent[], session: Session, team: Record<string, string>, sessions: ThreadData['sessions']): Item[] {
   const items: Item[] = [];
+  const index = threadIndex(events);
   // Who the lead asked in this thread counts too: an agent since taken off the team is still a
   // colleague here, not a raw "crew.store_manager" tool call next to its own row. Only through
   // Crew's own tools (mcp__crew__…), so an engine's built-in web_search is never taken for one.
@@ -194,13 +227,18 @@ function buildItems(events: CrewEvent[], session: Session, team: Record<string, 
     if (e.type === 'turn_started' && !e.callerRole && !e.resumed) continue;
     const last = items.at(-1);
     if (e.type === 'tool_call' || e.type === 'thinking') {
-      if (last?.kind === 'work') last.events.push(e);
-      else items.push({ kind: 'work', id: `work-${e.id}`, events: [e] });
+      const work = last?.kind === 'work' ? last : { kind: 'work' as const, id: `work-${e.id}`, events: [], results: new Map<string, Ev<'tool_result'>>() };
+      if (work !== last) items.push(work);
+      work.events.push(e);
+      const result = e.type === 'tool_call' ? index.results.get(e.callId) : undefined;
+      if (result) work.results.set(result.callId, result);
       continue;
     }
     if (e.type === 'subagent_started') {
-      if (last?.kind === 'subagents') last.starts.push(e);
-      else items.push({ kind: 'subagents', id: `sub-${e.id}`, starts: [e] });
+      const group = last?.kind === 'subagents' ? last : { kind: 'subagents' as const, id: `sub-${e.id}`, starts: [], infos: [] };
+      if (group !== last) items.push(group);
+      group.starts.push(e);
+      group.infos.push(subagentInfo(e, events, sessions));
       continue;
     }
     items.push(droppedIds.has(e.id) ? { kind: 'event', event: e, dropped: true } : { kind: 'event', event: e });
@@ -218,15 +256,17 @@ function toolLabel(name: string, input: unknown): string {
 // ---------------------------------------------------------------------------
 // "Worked 6s ›": the agent's own tool calls and thinking, collapsed.
 
-type WorkGroupProps = {
+const WorkGroup = memo(function WorkGroup({
+  events,
+  results,
+  live,
+}: {
   events: Array<Ev<'tool_call'> | Ev<'thinking'>>;
-  /** Every tool result of the thread, by its call. */
-  results: ThreadIndex['results'];
+  /** The results of these tool calls, by call id. */
+  results: Map<string, Ev<'tool_result'>>;
   /** The agent is working and this is the last thing in the chat. */
   live: boolean;
-};
-
-const WorkGroup = memo(function WorkGroup({ events, results, live }: WorkGroupProps) {
+}) {
   const calls = events.filter((e): e is Ev<'tool_call'> => e.type === 'tool_call');
   const pending = calls.some((c) => !results.has(c.callId));
   const running = live && pending;
@@ -269,22 +309,15 @@ const WorkGroup = memo(function WorkGroup({ events, results, live }: WorkGroupPr
       </BlockStack>
     </Disclosure>
   );
-}, sameWork);
-
-/** The results are the whole thread's and change with every event: only this group's own count. */
-function sameWork(a: WorkGroupProps, b: WorkGroupProps): boolean {
-  if (a.events !== b.events || a.live !== b.live) return false;
-  return a.results === b.results || a.events.every((e) => e.type !== 'tool_call' || a.results.get(e.callId) === b.results.get(e.callId));
-}
+});
 
 // ---------------------------------------------------------------------------
 // The agents the lead asked: one line each.
 
-type SubStatus = TurnStatus | 'queued';
-
-function subagentState(start: Ev<'subagent_started'>, data: ThreadData) {
-  const done = threadIndex(data.events).subagentDone.get(start.childTurnId);
-  const session = data.sessions[start.childSessionId];
+function subagentInfo(start: Ev<'subagent_started'>, events: CrewEvent[], sessions: ThreadData['sessions']): SubagentInfo {
+  const index = threadIndex(events);
+  const done = index.subagentDone.get(start.childTurnId);
+  const session = sessions[start.childSessionId];
   const status: SubStatus = done
     ? done.status
     : session?.status === 'interrupted'
@@ -294,7 +327,16 @@ function subagentState(start: Ev<'subagent_started'>, data: ThreadData) {
         : session?.status === 'queued'
           ? 'queued'
           : 'running';
-  return { done, session, status };
+  const childEvents = index.byTurn.get(start.childTurnId) ?? NO_EVENTS;
+  return {
+    start,
+    done,
+    status,
+    askedBy: sessions[start.sessionId]?.role,
+    last: childEvents.findLast((e) => e.type === 'tool_call' || e.type === 'message' || e.type === 'subagent_started'),
+    nested: childEvents.filter((e): e is Ev<'subagent_started'> => e.type === 'subagent_started'),
+    usage: index.turnDone.get(start.childTurnId)?.usage,
+  };
 }
 
 const STATUS_BADGE: Record<SubStatus, { tone: BadgeTone; label: string }> = {
@@ -315,19 +357,14 @@ function crewToolLine(name: string, agents: Record<string, string>): string | un
   return undefined;
 }
 
-function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'subagent_started'>; data: ThreadData }) {
+function SubagentRow({ threadId, info }: { threadId: string; info: SubagentInfo }) {
+  const { start, done, status, last, nested, usage: childUsage } = info;
   const label = useRoleLabel(start.role);
   const labels = useRoleLabels();
   const [open, setOpen] = useState(false);
   const now = useNow(1000, !open);
   const showSpend = useApp((s) => s.showSpend);
-  const { done, status } = subagentState(start, data);
   const waiting = useApp((s) => Object.values(s.inbox).some((i) => i.kind === 'approval' && i.sessionId === start.childSessionId));
-
-  const index = threadIndex(data.events);
-  const childEvents = index.byTurn.get(start.childTurnId) ?? NO_EVENTS;
-  const last = childEvents.findLast((e) => e.type === 'tool_call' || e.type === 'message' || e.type === 'subagent_started');
-  const nested = childEvents.filter((e): e is Ev<'subagent_started'> => e.type === 'subagent_started');
 
   let line: string;
   if (waiting && (status === 'running' || status === 'queued')) line = 'Waiting for your approval';
@@ -341,7 +378,6 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
 
   const badge = STATUS_BADGE[status];
   const time = status === 'running' ? duration(now - start.ts) : done && status === 'done' ? duration(done.durationMs) : '';
-  const childUsage = index.turnDone.get(start.childTurnId)?.usage;
   const spent = showSpend ? usageLabel(childUsage) : '';
   const detailsId = `sub-${start.childTurnId}`;
 
@@ -410,7 +446,7 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
         <div className="sub-line__details" id={detailsId}>
           <BlockStack gap="200">
             <Text variant="label" tone="secondary">
-              Brief from {labels[data.sessions[start.sessionId]?.role ?? ''] ?? 'the GM'} · {engineName(start.engine)} · {start.model}
+              Brief from {labels[info.askedBy ?? ''] ?? 'the GM'} · {engineName(start.engine)} · {start.model}
             </Text>
             <Markdown text={start.brief} className="md--small" />
             {nested.length ? (
@@ -442,10 +478,8 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
  * The agents the lead asked, one quiet line each, as Linear lists sub-issues. Those still working
  * (or stopped) show; the ones that finished fold into one line you can open.
  */
-type SubagentGroupProps = { threadId: string; starts: Ev<'subagent_started'>[]; data: ThreadData };
-
-const SubagentGroup = memo(function SubagentGroup({ threadId, starts, data }: SubagentGroupProps) {
-  const states = starts.map((s) => ({ start: s, ...subagentState(s, data) }));
+const SubagentGroup = memo(function SubagentGroup({ threadId, infos }: { threadId: string; infos: SubagentInfo[] }) {
+  const states = infos;
   const active = states.filter((s) => s.status === 'running' || s.status === 'queued' || s.status === 'interrupted' || s.status === 'error');
   const finished = states.filter((s) => !active.includes(s));
   const labels = useRoleLabels();
@@ -460,8 +494,7 @@ const SubagentGroup = memo(function SubagentGroup({ threadId, starts, data }: Su
       names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
     const first = Math.min(...finished.map((s) => s.start.ts));
     const lastEnd = Math.max(...finished.map((s) => s.done?.ts ?? s.start.ts));
-    const turnDone = threadIndex(data.events).turnDone;
-    const costs = finished.map((s) => turnDone.get(s.start.childTurnId)?.usage?.costUsd ?? null);
+    const costs = finished.map((s) => s.usage?.costUsd ?? null);
     const spent = showSpend && costs.some((c) => c !== null) ? money(costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)) : '';
     const id = `subs-${finished[0]!.start.id}`;
     summary = (
@@ -479,7 +512,7 @@ const SubagentGroup = memo(function SubagentGroup({ threadId, starts, data }: Su
         {open ? (
           <div id={id} className="sub-list">
             {finished.map((s) => (
-              <SubagentRow key={s.start.id} threadId={threadId} start={s.start} data={data} />
+              <SubagentRow key={s.start.id} threadId={threadId} info={s} />
             ))}
           </div>
         ) : null}
@@ -491,33 +524,14 @@ const SubagentGroup = memo(function SubagentGroup({ threadId, starts, data }: Su
       {active.length ? (
         <div className="sub-list">
           {active.map((s) => (
-            <SubagentRow key={s.start.id} threadId={threadId} start={s.start} data={data} />
+            <SubagentRow key={s.start.id} threadId={threadId} info={s} />
           ))}
         </div>
       ) : null}
       {summary}
     </div>
   );
-}, sameSubagents);
-
-/** The thread's data changes with every event: only what these agents' lines are made from counts. */
-function sameSubagents(a: SubagentGroupProps, b: SubagentGroupProps): boolean {
-  if (a.threadId !== b.threadId || a.starts !== b.starts) return false;
-  if (a.data === b.data) return true;
-  const x = threadIndex(a.data.events);
-  const y = threadIndex(b.data.events);
-  return a.starts.every((s) => {
-    const before = x.byTurn.get(s.childTurnId);
-    const after = y.byTurn.get(s.childTurnId);
-    return (
-      a.data.sessions[s.childSessionId] === b.data.sessions[s.childSessionId] &&
-      a.data.sessions[s.sessionId] === b.data.sessions[s.sessionId] &&
-      x.subagentDone.get(s.childTurnId) === y.subagentDone.get(s.childTurnId) &&
-      before?.length === after?.length &&
-      before?.at(-1) === after?.at(-1)
-    );
-  });
-}
+});
 
 // ---------------------------------------------------------------------------
 // "Needs you": the approval card, used for ask_owner questions.
@@ -1780,9 +1794,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // Rows that did not change stay the objects they were (keepItems), so they do not render again.
   const events = data?.events;
   const shownItems = useRef<Item[]>([]);
+  const sessions = data?.sessions;
   const items = useMemo(
-    () => (shownItems.current = keepItems(shownItems.current, events && session ? buildItems(events, session, labels) : [])),
-    [events, session, labels],
+    () => (shownItems.current = keepItems(shownItems.current, events && session && sessions ? buildItems(events, session, labels, sessions) : [])),
+    [events, session, labels, sessions],
   );
   const streamKeys = useApp((s) => s.streamKeys);
   const draft = useVisibleDraft(session, events);
@@ -1994,7 +2009,6 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const label = roleLabel(labels, session.role);
   const lastIndex = items.length - 1;
   const sessionRunning = session.status === 'running';
-  const results = threadIndex(data.events).results;
 
   const conversation = (
     <>
@@ -2041,9 +2055,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
                     streamKey={streamKeys[item.event.id]}
                   />
                 ) : item.kind === 'work' ? (
-                  <WorkGroup key={item.id} events={item.events} results={results} live={sessionRunning && i === lastIndex} />
+                  <WorkGroup key={item.id} events={item.events} results={item.results} live={sessionRunning && i === lastIndex} />
                 ) : item.kind === 'subagents' ? (
-                  <SubagentGroup key={item.id} threadId={threadId} starts={item.starts} data={data} />
+                  <SubagentGroup key={item.id} threadId={threadId} infos={item.infos} />
                 ) : (
                   <EventRow key={item.event.id} threadId={threadId} event={item.event} role={session.role} answer={item.answer} dropped={item.dropped} />
                 ),

@@ -458,7 +458,7 @@ export class Store {
     try {
       this.db.exec(`CREATE INDEX IF NOT EXISTS events_held ON events(thread_id, session_id) WHERE ${HELD}`);
     } catch {
-      // A body that is not JSON (never written by Crew): the query still works, by scanning.
+      // A body that is not JSON (never written by Crew): no index, and heldMessages reads the thread's messages as before.
     }
     this.db.exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, done_at INTEGER NOT NULL)');
     this.docsBackfilled = this.runOnce('docs-backfill', () => this.backfillShownDocs());
