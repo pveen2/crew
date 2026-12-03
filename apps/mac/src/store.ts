@@ -178,6 +178,51 @@ export interface ThreadData {
   events: CrewEvent[];
 }
 
+type EventOf<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
+
+/** Lookups into one thread's events, for the rows of its chat. */
+export interface ThreadIndex {
+  /** A tool call's result, by call id. */
+  results: Map<string, EventOf<'tool_result'>>;
+  /** How a specialist's turn ended, by that turn's id. */
+  subagentDone: Map<string, EventOf<'subagent_done'>>;
+  /** The end of a turn, by turn id. */
+  turnDone: Map<string, EventOf<'turn_done'>>;
+  /** A turn's events, in order. */
+  byTurn: Map<string, CrewEvent[]>;
+  /** Each session's latest turn_started. */
+  lastTurnStarted: Map<string, EventOf<'turn_started'>>;
+}
+
+const threadIndexes = new WeakMap<CrewEvent[], ThreadIndex>();
+/**
+ * The lookups for a thread's events, made once per list of events (a new list for every event that
+ * comes in) and shared by every row: a row that searched the events itself made a long thread
+ * slower with each row it had.
+ */
+export function threadIndex(events: CrewEvent[]): ThreadIndex {
+  let index = threadIndexes.get(events);
+  if (index) return index;
+  index = { results: new Map(), subagentDone: new Map(), turnDone: new Map(), byTurn: new Map(), lastTurnStarted: new Map() };
+  for (const e of events) {
+    if (e.turnId) {
+      const turn = index.byTurn.get(e.turnId);
+      if (turn) turn.push(e);
+      else index.byTurn.set(e.turnId, [e]);
+    }
+    if (e.type === 'tool_result') index.results.set(e.callId, e);
+    else if (e.type === 'turn_started') index.lastTurnStarted.set(e.sessionId, e);
+    // Of these the first one counts, as when the events were searched from the start.
+    else if (e.type === 'subagent_done') {
+      if (!index.subagentDone.has(e.childTurnId)) index.subagentDone.set(e.childTurnId, e);
+    } else if (e.type === 'turn_done') {
+      if (e.turnId && !index.turnDone.has(e.turnId)) index.turnDone.set(e.turnId, e);
+    }
+  }
+  threadIndexes.set(events, index);
+  return index;
+}
+
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
@@ -725,6 +770,18 @@ export function useApp<T>(select: (s: AppState) => T): T {
 
 export const getState = () => state;
 
+let loaded: Record<string, Pick<ThreadData, 'thread'>> = {};
+/**
+ * The threads whose details are loaded, without their events: the same object until one of the
+ * threads itself changes. For lists that only want a title (the sidebar, search): read from
+ * `details`, they rendered again for every event of every loaded thread.
+ */
+export function loadedThreads(s: AppState): Record<string, Pick<ThreadData, 'thread'>> {
+  const ids = Object.keys(s.details);
+  if (ids.length === Object.keys(loaded).length && ids.every((id) => loaded[id]?.thread === s.details[id]!.thread)) return loaded;
+  return (loaded = Object.fromEntries(ids.map((id) => [id, { thread: s.details[id]!.thread }])));
+}
+
 const eventListeners = new Set<(e: CrewEvent) => void>();
 /** Runs for every event that comes in live (of any thread, loaded or not); returns an unsubscribe. */
 export function onLiveEvent(listener: (e: CrewEvent) => void): () => void {
@@ -1120,6 +1177,7 @@ document.addEventListener('visibilitychange', () => {
 
 /** Numbers connect attempts: a newer one replaces an older one still in flight. */
 let attempt = 0;
+
 /** A socket that opened but whose snapshot does not come within this long is given up on. */
 const SNAPSHOT_DEADLINE_MS = 15_000;
 
@@ -1914,7 +1972,7 @@ export function forMe(item: InboxItem, me: string | null = state.me): boolean {
  * waits until it is loaded (it may be someone else's); a tag is always for me.
  */
 export function waitingByThread(
-  s: Pick<AppState, 'inbox' | 'threads' | 'done' | 'details' | 'me'> & { closing?: AppState['closing'] },
+  s: Pick<AppState, 'inbox' | 'threads' | 'done' | 'me'> & { details: Record<string, Pick<ThreadData, 'thread'>>; closing?: AppState['closing'] },
 ): { waiting: Array<{ threadId: string; items: InboxItem[] }>; unknown: string[] } {
   const byThread = new Map<string, InboxItem[]>();
   const unknown = new Set<string>();

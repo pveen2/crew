@@ -5,7 +5,7 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, toast, type IconName } from '@crew/ui';
 import { askNotificationPermission, notificationPermission } from '../notify';
-import { dmName, getSelectedListRow, isMine, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
+import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 import { pinCount } from './Boards';
 
@@ -148,7 +148,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const threads = useApp((s) => s.threads);
   const sharing = useApp((s) => s.sharing);
   const shares = useApp((s) => s.shares);
-  const details = useApp((s) => s.details);
+  const details = useApp(loadedThreads);
   const closing = useApp((s) => s.closing);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
@@ -177,7 +177,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     return () => cancelAnimationFrame(id);
   }, [page, open]);
 
+  // Closed: the list as it was (it is still there while the dialog fades), not built again for every
+  // change in every thread, which is most of what happens in the app.
+  const built = useRef<Array<{ label: string; entries: Entry[] }>>([]);
   const groups = useMemo(() => {
+    if (!open) return built.current;
     const now = Date.now();
     const icon = (name: IconName) => <Icon name={name} size={14} />;
     const typed = query.trim().length > 0;
@@ -434,7 +438,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
     const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
-    return [
+    return (built.current = [
       ...(settingNamed ? [settings] : []),
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
       // thread its own actions stay first: "done" then Enter marks it done, as before.
@@ -457,7 +461,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       // Best match first within a group (a title that starts with what you typed). Across groups the
       // order is as listed: Enter and the arrow keys follow what you see, top row first.
       .map((g) => (typed ? { ...g, entries: rankWithin(g.entries, query) } : g))
-      .filter((g) => g.entries.length);
+      .filter((g) => g.entries.length));
     // `open`: the row selected in a list is read when search opens.
   }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
 

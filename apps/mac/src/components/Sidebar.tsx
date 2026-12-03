@@ -5,6 +5,7 @@ import {
   dmName,
   dmUnread,
   ensureThreads,
+  loadedThreads,
   isMine,
   isPhone,
   navigate,
@@ -151,7 +152,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const threads = useApp((s) => s.threads);
-  const details = useApp((s) => s.details);
+  // Only the loaded threads themselves (for a title): not their events, which change all the time.
+  const details = useApp(loadedThreads);
   const docs = useApp((s) => s.docs);
   const activeDoc = useApp((s) => s.activeDoc);
   const dms = useApp((s) => s.dms);

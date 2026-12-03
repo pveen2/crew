@@ -86,6 +86,13 @@ function fitHeight(el: HTMLTextAreaElement, maxHeight: number) {
   el.style.height = Math.min(el.scrollHeight, maxHeight) + 'px';
 }
 
+/**
+ * The browser fits a textarea to its text itself (field-sizing: content, in components.css).
+ * Where it cannot, fitHeight does, which lays the page out twice for every key: in a long
+ * thread that was most of the time a keystroke took.
+ */
+const FITS_ITSELF = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content');
+
 /** The message box: an auto-growing textarea with slots, as in "Reply, or @ an agent". */
 export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
   { label, value, onChange, onSubmit, placeholder, disabled, autoFocus, leading, trailing, size = 'default', maxHeight = 220, enterSends = true, onPaste, mentions },
@@ -122,11 +129,11 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   // (a pane resized or a preview opened), since narrower means more lines.
   useLayoutEffect(() => {
     const el = inner.current;
-    if (el) fitHeight(el, maxHeight);
+    if (el && !FITS_ITSELF) fitHeight(el, maxHeight);
   }, [value, maxHeight]);
   useEffect(() => {
     const el = inner.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el || FITS_ITSELF || typeof ResizeObserver === 'undefined') return;
     let width = el.clientWidth;
     const observer = new ResizeObserver(() => {
       if (el.clientWidth === width) return; // our own height change, not a new width
@@ -144,6 +151,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         if (el && mentions && editor?.element !== el) setEditor(textFieldAdapter(el));
       }}
       rows={1}
+      style={FITS_ITSELF ? { maxHeight } : undefined}
       aria-label={label}
       value={value}
       disabled={disabled}
