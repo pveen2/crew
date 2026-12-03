@@ -2,6 +2,7 @@
 // the rail, and a board itself: its pins in a grid, with its chat beside it.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
@@ -36,35 +37,45 @@ export type PinWhat = Omit<PinRequest, 'board' | 'newBoard'>;
 // Images
 
 /** A thread file's blob: URL, once loaded. */
-function useAttachmentSrc(threadId: string, file: string | undefined): string {
-  const [src, setSrc] = useState('');
+function useAttachmentSrc(threadId: string, file: string | undefined): { src: string; failed: boolean } {
+  const [state, setState] = useState<{ key: string; src: string; failed: boolean }>({ key: '', src: '', failed: false });
+  const key = file ? `${threadId}:${file}` : '';
   useEffect(() => {
     if (!file) return;
     let live = true;
     attachmentUrl(threadId, file).then(
-      (u) => live && setSrc(u),
-      () => undefined,
+      (u) => live && setState({ key, src: u, failed: false }),
+      () => live && setState({ key, src: '', failed: true }),
     );
     return () => {
       live = false;
     };
-  }, [threadId, file]);
-  return src;
+  }, [threadId, file, key]);
+  if (!file || state.key !== key) return { src: '', failed: false };
+  return { src: state.src, failed: state.failed };
 }
 
 function PinMedia({ threadId, pin, className }: { threadId: string; pin: Pick<Pin, 'file' | 'mime' | 'name'>; className?: string }) {
-  const src = useAttachmentSrc(threadId, pin.file);
+  const { src, failed } = useAttachmentSrc(threadId, pin.file);
+  if (failed) {
+    return (
+      <span className={cx('pin-media pin-media--missing', className)} role="img" aria-label={`${pin.name} could not be loaded`}>
+        <Icon name="alert" size={14} />
+      </span>
+    );
+  }
   if (!src) return <span className={cx('pin-media pin-media--loading', className)} />;
   if (pin.mime.startsWith('video/')) return <video className={cx('pin-media', className)} src={src} muted loop playsInline autoPlay aria-label={pin.name} />;
   return <img className={cx('pin-media', className)} src={src} alt={pin.name} draggable={false} />;
 }
 
 /** A board's newest pins as a small collage (up to four), or an empty tile. */
-export function BoardCover({ board, size = 'md' }: { board: Thread; size?: 'sm' | 'md' }) {
-  const cover = board.pins?.cover ?? [];
+export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board: Thread; size?: 'sm' | 'md'; surface?: 'sidebar' | 'surface' }) {
+  const cover = (board.pins?.cover ?? []).slice(0, 4);
+  const countClass = cover.length > 0 ? `board-cover--n${cover.length}` : undefined;
   return (
-    <span className={cx('board-cover', `board-cover--${size}`, cover.length === 1 && 'board-cover--one')} aria-hidden>
-      {cover.length ? cover.slice(0, 4).map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} />) : <Icon name="pin" size={size === 'sm' ? 12 : 14} />}
+    <span className={cx('board-cover', `board-cover--${size}`, surface === 'surface' && 'board-cover--surface', countClass)} aria-hidden>
+      {cover.length ? cover.map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} />) : <Icon name="pin" size={size === 'sm' ? 12 : 14} />}
     </span>
   );
 }
@@ -77,7 +88,7 @@ export function BoardCover({ board, size = 'md' }: { board: Thread; size?: 'sm' 
  * no backdrop, Enter saves, Esc cancels. `suggest` is filled in, selected, to keep or type over.
  * Making a board and renaming one look the same.
  */
-function BoardNamePopover({
+export function BoardNamePopover({
   open,
   onOpen,
   onClose,
@@ -249,26 +260,29 @@ export function PinButton({
       });
     } catch (err) {
       toast.error({ title: 'Could not pin this', description: (err as Error).message });
-      // Naming a new board: the dialog shows why, and stays.
+      // Naming a new board: the popover shows why, and stays.
       if ('newBoard' in target) throw err;
     } finally {
       setBusy(false);
     }
   };
 
+  const mainLabel = last ? `Pin to ${last.title}` : 'Pin to a board';
+
   return (
-    <span ref={self} className={cx('pin-button', busy && 'is-busy', className)} style={style} onClick={(e) => e.stopPropagation()}>
-      <button
-        type="button"
-        className="pin-button__main cr-focusable"
-        aria-label={last ? `Pin to ${last.title}` : 'Pin to a board'}
-        title={last ? `Pin to ${last.title}` : 'Pin to a board'}
-        disabled={busy}
-        onClick={() => (last ? void pinTo({ board: last.id }) : setMenuOpen(true))}
-      >
-        <Icon name="pin" size={13} />
-        {busy ? 'Pinning…' : 'Pin'}
-      </button>
+    <span ref={self} className={cx('pin-button', engaged && 'is-busy', className)} style={style} onClick={(e) => e.stopPropagation()}>
+      <Tip content={mainLabel}>
+        <button
+          type="button"
+          className="pin-button__main cr-focusable"
+          aria-label={mainLabel}
+          disabled={busy}
+          onClick={() => (last ? void pinTo({ board: last.id }) : setMenuOpen(true))}
+        >
+          <Icon name="pin" size={13} />
+          {busy ? 'Pinning…' : 'Pin'}
+        </button>
+      </Tip>
       <Menu open={menuOpen} onOpenChange={setMenuOpen} onAction={(v) => (v === NEW_BOARD ? setNaming(true) : void pinTo({ board: String(v) }))}>
         <MenuTrigger
           render={
@@ -281,7 +295,7 @@ export function PinButton({
           <div className="pin-menu__heading">Pin to</div>
           {boards.map((b) => (
             <MenuItem key={b.id} value={b.id} label={b.title} className="cr-menu__item pin-menu__item">
-              <BoardCover board={b} size="sm" />
+              <BoardCover board={b} size="sm" surface="surface" />
               <span className="cr-menu__label">{b.title}</span>
               {b.id === last?.id ? <span className="pin-menu__hint">Last used</span> : null}
             </MenuItem>
@@ -353,6 +367,7 @@ export function PinLayer({
       setTarget(null);
     }, ms);
   };
+  useEffect(() => () => window.clearTimeout(hide.current), []);
   // A frame's document changes when it loads again: listen to the one it has now.
   const [doc, setDoc] = useState<Document | null>(null);
   useEffect(() => {
@@ -432,7 +447,8 @@ export function PinLayer({
         suggest={source.docTitle ?? source.threadTitle}
         onBusy={(b) => {
           engaged.current = b;
-          if (!b) hideSoon(600);
+          if (b) window.clearTimeout(hide.current);
+          else hideSoon(600);
         }}
       />
     </div>
@@ -440,7 +456,7 @@ export function PinLayer({
 }
 
 // ---------------------------------------------------------------------------
-// The Boards tab in the sidebar
+// The Boards tab in the sidebar (and folded rail peek)
 
 export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpen: (id: string) => void }) {
   const threads = useApp((s) => s.threads);
@@ -448,14 +464,21 @@ export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpe
     .filter((t) => t.board)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   return (
-    <section className="sidebar-group" aria-label="Boards">
+    <section className="sidebar-group" aria-label="Boards" data-section="boards">
       {boards.length === 0 ? (
         <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
           No boards yet. Hover an image in a doc and press Pin, or make one with +.
         </Text>
       ) : (
         boards.map((b) => (
-          <button key={b.id} type="button" data-thread-id={b.id} className={cx('board-row cr-focusable', b.id === selectedId && 'is-selected')} aria-current={b.id === selectedId ? 'page' : undefined} onClick={() => onOpen(b.id)}>
+          <button
+            key={b.id}
+            type="button"
+            data-thread-id={b.id}
+            className={cx('board-row cr-focusable', b.id === selectedId && 'is-selected')}
+            aria-current={b.id === selectedId ? 'page' : undefined}
+            onClick={() => onOpen(b.id)}
+          >
             <BoardCover board={b} />
             <span className="board-row__text">
               <span className="board-row__title">{b.title}</span>
@@ -468,26 +491,42 @@ export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpe
   );
 }
 
+/** A single board row inside the folded rail's light-surface HoverPeek card. */
+export function BoardPeekRow({ board, selected, onOpen }: { board: Thread; selected: boolean; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className={cx('board-row board-row--surface cr-focusable', selected && 'is-selected')}
+      aria-current={selected ? 'page' : undefined}
+      onClick={onOpen}
+    >
+      <BoardCover board={board} size="sm" surface="surface" />
+      <span className="board-row__text">
+        <span className="board-row__title">{board.title}</span>
+        <span className="board-row__sub numeric">{pinCount(board.pins?.count ?? 0)}</span>
+      </span>
+    </button>
+  );
+}
+
 /** The panel head's + on the Boards tab. */
 export function NewBoardButton() {
   const [open, setOpen] = useState(false);
   return (
-    <>
-      <BoardNamePopover
-        open={open}
-        onOpen={() => setOpen(true)}
-        onClose={() => setOpen(false)}
-        trigger={<IconButton tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} />}
-        onDone={async (name) => {
-          const b = await createBoard(name);
-          navigate({ name: 'thread', threadId: b.id });
-        }}
-      />
-    </>
+    <BoardNamePopover
+      open={open}
+      onOpen={() => setOpen(true)}
+      onClose={() => setOpen(false)}
+      trigger={<IconButton tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} />}
+      onDone={async (name) => {
+        const b = await createBoard(name);
+        navigate({ name: 'thread', threadId: b.id });
+      }}
+    />
   );
 }
 
-const pinCount = (n: number) => (n === 1 ? '1 pin' : `${n} pins`);
+export const pinCount = (n: number) => (n === 1 ? '1 pin' : `${n} pins`);
 
 /** A board's picks that are still on it: one a teammate took off meanwhile is no longer picked. */
 export function useLivePicks(boardId: string): string[] {
@@ -511,6 +550,17 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const [starting, setStarting] = useState(false);
   const titleButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
+  const wasChatShown = useRef(chatShown);
+  // Hiding the chat makes it inert; if focus was inside it (or dropped to body), move focus to the Chat toggle.
+  useEffect(() => {
+    const closed = wasChatShown.current && !chatShown;
+    wasChatShown.current = chatShown;
+    if (!closed) return;
+    const active = document.activeElement;
+    const lost = !active || active === document.body || Boolean(active.closest('.pane-chat-beside'));
+    if (!lost) return;
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.pane-board [data-chat-toggle]')?.focus());
+  }, [chatShown]);
 
   /**
    * A new thread with the picked pins in New thread's message box, with the checks a pick there
@@ -537,13 +587,13 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
       <PanelHeader size="lg">
         {chatShown ? null : (
           <Tip content="Show the board's chat" shortcut="mod+j">
-            <Button size="slim" icon="chats" onClick={onToggleChat}>
+            <Button size="slim" icon="chats" data-chat-toggle="" onClick={onToggleChat}>
               Chat
             </Button>
           </Tip>
         )}
         <span className="board-head">
-          <Text variant="headingSm" as="h1" leading="tight" truncate>
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
             <Tip content="Rename board">
               <button ref={titleButton} type="button" className="thread-title__rename cr-focusable" aria-expanded={renaming} onClick={() => setRenaming(true)}>
                 {board.title}
@@ -562,24 +612,18 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           <span className="board-head__count numeric">{pinCount(pins.length)}</span>
         </span>
         <span className="cr-spacer" />
-        {picks.length ? (
-          <>
-            <span className="board-head__picked numeric">{picks.length} selected</span>
-            <Button size="slim" onClick={() => clearPinPicks(board.id)}>
-              Clear
-            </Button>
-            <Button size="slim" variant="primary" disabled={starting} onClick={() => void startThread()}>
-              {starting ? 'Opening…' : `Start thread with ${picks.length}`}
-            </Button>
-          </>
-        ) : null}
         <BoardMenu board={board} onRename={() => setRenaming(true)} />
       </PanelHeader>
-      <div className="pane-scroll board-scroll">
+      <div className={cx('pane-scroll board-scroll', picks.length > 0 && 'board-scroll--with-bar')}>
         {pins.length === 0 ? (
           <div className="board-empty">
             <Icon name="pin" size={16} />
-            <Text tone="secondary">Nothing pinned yet. Hover an image in a doc or a message and press Pin.</Text>
+            <Text variant="bodyLg" weight="medium">
+              Nothing pinned yet
+            </Text>
+            <Text variant="bodySm" tone="secondary">
+              Hover an image in a doc or a message and press Pin to collect it here.
+            </Text>
           </div>
         ) : (
           <div className="board-grid">
@@ -589,6 +633,17 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </div>
         )}
       </div>
+      {picks.length > 0 ? (
+        <div className="board-selection-bar" role="region" aria-label="Selected pins">
+          <span className="board-selection-bar__count numeric">{picks.length} selected</span>
+          <Button size="slim" variant="tertiary" onClick={() => clearPinPicks(board.id)}>
+            Clear
+          </Button>
+          <Button size="slim" variant="primary" disabled={starting} onClick={() => void startThread()}>
+            {starting ? 'Opening…' : `Start thread with ${picks.length}`}
+          </Button>
+        </div>
+      ) : null}
     </Panel>
   );
 }
@@ -610,18 +665,47 @@ function BoardMenu({ board, onRename }: { board: Thread; onRename: () => void })
 function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: boolean }) {
   // A message carries images: a video is for the board (the lead sees it there), not for picking.
   const video = pin.mime.startsWith('video/');
+  const { src: fullSrc } = useAttachmentSrc(board.id, pin.file);
+  const [viewing, setViewing] = useState(false);
+  const zoomBtn = useRef<HTMLButtonElement>(null);
+  const closeBtn = useRef<HTMLButtonElement>(null);
   const src = pin.source;
   const from = src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : '');
   const openSource = () => {
     if (src?.threadId) navigate({ name: 'thread', threadId: src.threadId });
     else if (src?.url) openUrl(src.url);
   };
+
+  const dismiss = () => {
+    setViewing(false);
+    requestAnimationFrame(() => zoomBtn.current?.focus());
+  };
+
+  useEffect(() => {
+    if (!viewing) return;
+    closeBtn.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        closeBtn.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [viewing]);
+
   return (
     <div className={cx('pin-card', picked && 'is-picked')}>
       {video ? (
-        <span className="pin-card__pick pin-card__pick--video" title="Videos stay on the board: the lead sees them there.">
-          <PinMedia threadId={board.id} pin={pin} />
-        </span>
+        <Tip content="Videos stay on the board: the lead sees them there.">
+          <span className="pin-card__pick pin-card__pick--video">
+            <PinMedia threadId={board.id} pin={pin} />
+          </span>
+        </Tip>
       ) : (
         <button
           type="button"
@@ -629,6 +713,7 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
           aria-pressed={picked}
           aria-label={`${picked ? 'Unselect' : 'Select'} ${pin.name}`}
           onClick={() => togglePinPick(board.id, pin.file)}
+          onDoubleClick={() => fullSrc && setViewing(true)}
         >
           <PinMedia threadId={board.id} pin={pin} />
           <span className="pin-card__check" aria-hidden>
@@ -637,18 +722,56 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
         </button>
       )}
       {from ? (
-        <button type="button" className="pin-card__source cr-focusable" title={src?.url ?? from} onClick={openSource}>
-          {src?.url && !src.threadId ? <Icon name="link" size={11} /> : <Icon name="document" size={11} />}
-          <span>{from}</span>
-        </button>
+        <Tip content={src?.url ?? from}>
+          <button type="button" className="pin-card__source cr-focusable" onClick={openSource}>
+            {src?.url && !src.threadId ? <Icon name="link" size={11} /> : <Icon name="document" size={11} />}
+            <span>{from}</span>
+          </button>
+        </Tip>
       ) : null}
-      <IconButton
-        icon="close"
-        iconSize={12}
-        label="Remove from board"
-        className="pin-card__remove"
-        onClick={() => void unpin(board.id, pin.file).catch((err: Error) => toast.error({ title: 'Could not remove the pin', description: err.message }))}
-      />
+      <div className="pin-card__actions">
+        {!video && fullSrc ? (
+          <Tip content="View full size">
+            <button
+              ref={zoomBtn}
+              type="button"
+              className="pin-card__action cr-focusable"
+              aria-label={`View ${pin.name} full size`}
+              onClick={() => setViewing(true)}
+            >
+              <Icon name="expand" size={12} />
+            </button>
+          </Tip>
+        ) : null}
+        <Tip content="Remove from board">
+          <button
+            type="button"
+            className="pin-card__action cr-focusable"
+            aria-label="Remove from board"
+            onClick={() => void unpin(board.id, pin.file).catch((err: Error) => toast.error({ title: 'Could not remove the pin', description: err.message }))}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </Tip>
+      </div>
+      {viewing && fullSrc
+        ? createPortal(
+            <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={pin.name} onClick={dismiss}>
+              <IconButton
+                ref={closeBtn}
+                icon="close"
+                label="Close image"
+                className="image-lightbox__close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  dismiss();
+                }}
+              />
+              <img src={fullSrc} alt={pin.name} onClick={(e) => e.stopPropagation()} />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
@@ -668,11 +791,11 @@ export function PickedPins({ board }: { board: string }) {
   if (!picks.length) return null;
   const pins = pinsOf(events).filter((p) => picks.includes(p.file));
   return (
-    <div className="attach-tray picked-pins" aria-label="Pins going along">
+    <div className="attach-tray picked-pins" role="group" aria-label="Pins going along">
       {pins.map((p) => (
         <span key={p.file} className="attach-thumb" title={p.name}>
           <PinMedia threadId={board} pin={p} />
-          <IconButton icon="close" label={`Leave out ${p.name}`} className="attach-remove" onClick={() => togglePinPick(board, p.file)} />
+          <IconButton icon="close" iconSize={12} label={`Leave out ${p.name}`} className="attach-remove" onClick={() => togglePinPick(board, p.file)} />
         </span>
       ))}
     </div>

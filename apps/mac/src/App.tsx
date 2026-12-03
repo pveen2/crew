@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
-import { Banner, BlockStack, Button, IconButton, Text, Toasts } from '@crew/ui';
+import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
@@ -29,6 +29,7 @@ export function App() {
   const signedOut = useApp((s) => s.signedOut);
   const [searching, setSearching] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
+  const navToggleRef = useRef<HTMLButtonElement>(null);
   usePinWhileFolding(workspace, collapsed);
   // A tool the team uses that is not signed in: its agents cannot work until it is.
   const connections = useApp((s) => s.connections);
@@ -88,10 +89,11 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       // Signed out (web): the shortcuts would act on a Crew that is gone.
       if (getState().signedOut) return;
-      // Escape closes the mobile navigation drawer when open.
+      // Escape closes the mobile navigation drawer when open and restores focus to its toggle.
       if (e.key === 'Escape' && !e.defaultPrevented && getState().navOpen && isPhone()) {
         e.preventDefault();
         toggleNav(false);
+        requestAnimationFrame(() => navToggleRef.current?.focus());
         return;
       }
       const mod = isModKey(e) && !e.altKey;
@@ -151,10 +153,12 @@ export function App() {
       <header className="titlebar cr-drag">
         <span className="titlebar-lights" aria-hidden />
         <IconButton
+          ref={navToggleRef}
           tone="dark"
           size="md"
           icon="sidebar"
-          label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          label={phone ? (navOpen ? 'Close navigation' : 'Open navigation') : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-expanded={phone ? navOpen : !collapsed}
           shortcut="mod+b"
           // On a phone the sidebar opens over the page instead of folding.
           onClick={() => (isPhone() ? toggleNav() : toggleSidebar())}
@@ -276,9 +280,17 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
 function SignedOutPage({ team, leaving }: { team: string; leaving: boolean }) {
   return (
     <div className="signed-out cr-root">
-      <BlockStack gap="300" inlineAlign="center" className="signed-out__box">
-        <Text variant="headingLg">{leaving ? 'Signing out…' : 'Signed out'}</Text>
-        <Text tone="secondary">{leaving ? `Signing you out of ${team}.` : `You are signed out of ${team}.`}</Text>
+      <BlockStack gap="400" inlineAlign="center" className="signed-out__box">
+        <span className="brand-tile signed-out__brand" aria-hidden>
+          {team.slice(0, 1).toUpperCase()}
+        </span>
+        <BlockStack gap="150" inlineAlign="center">
+          <InlineStack gap="200" blockAlign="center">
+            {leaving ? <Spinner size={14} label="Signing out" /> : null}
+            <Text variant="headingLg">{leaving ? 'Signing out…' : 'Signed out'}</Text>
+          </InlineStack>
+          <Text tone="secondary">{leaving ? `Signing you out of ${team}.` : `You are signed out of ${team}.`}</Text>
+        </BlockStack>
         {/* Only once the logout went through: before that, the old login would still let you in. */}
         <Button variant="primary" disabled={leaving} onClick={() => location.replace('/')}>
           Sign in

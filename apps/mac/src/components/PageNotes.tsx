@@ -6,7 +6,7 @@
 // popover, the tray and the keys. Notes live here, per browser tab, until they are sent.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { Button, Icon, Text, Tip, toast } from '@crew/ui';
+import { Button, Icon, Tip, toast } from '@crew/ui';
 import { Popover, PopoverContent } from '@ui-sdk/react/popover';
 import { Toggle } from '@ui-sdk/react/toggle';
 import { useShortcut } from '@ui-sdk/react/shortcuts';

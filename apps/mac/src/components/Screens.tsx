@@ -251,6 +251,8 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
     // A thread in both maps for a moment (a late load of it after it closed): once, the newer copy, else the done one.
     const byId = new Map<string, Thread>();
     for (const t of [...Object.values(done), ...Object.values(open)]) {
+      // Open boards live under Boards; closed ones stay reachable in Done / Search.
+      if (t.board && !t.archived) continue;
       const seen = byId.get(t.id);
       if (!seen || t.updatedAt > seen.updatedAt) byId.set(t.id, t);
     }
