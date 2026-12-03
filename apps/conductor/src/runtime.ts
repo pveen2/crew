@@ -1767,6 +1767,7 @@ export class Runtime {
         denyPaths: denyPaths(),
         // Off by default for an agent that can read store or customer data, so it cannot send that data out.
         webAccess: agent.webAccess,
+        engineSubagents: agent.engineSubagents,
         signal: controller.signal,
         onEvent,
         onSpawn: (pid: number) => this.store.setTurnPid(turnId, pid),

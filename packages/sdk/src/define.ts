@@ -91,6 +91,14 @@ export interface AgentDefinition {
    * an agent that can read store or customer data must not be able to send it out.
    */
   webAccess?: boolean;
+  /**
+   * Specialists only: may start its engine's own helper agents for parallel work (Claude Code's
+   * Agent tool, Codex multi-agent, Grok and Antigravity subagents), for example to search a big
+   * repo without filling its own context. Helpers get the same tools, sandbox and web access as
+   * the specialist, and their work stays inside its card. Default false: every engine's own
+   * subagents are turned off, and the lead delegates only to the team's specialists.
+   */
+  engineSubagents?: boolean;
   /** Pause or refuse a Crew tool call. Return undefined to let the tool's own default apply. */
   approval?: (ctx: ApprovalContext) => ApprovalDecision;
   /** Lead only. */

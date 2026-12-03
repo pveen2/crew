@@ -109,7 +109,7 @@ export const grok: EngineAdapter = {
       '--trust',
       '--permission-mode', 'dontAsk',
       '--tools', tools.join(','),
-      '--no-subagents',
+      ...(opts.engineSubagents ? [] : ['--no-subagents']),
       ...(opts.webAccess ? [] : ['--disable-web-search']),
       '--max-turns', '80',
       ...leaderSocket(),

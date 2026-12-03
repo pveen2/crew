@@ -16,7 +16,8 @@
 //   read_file(<session folder>), mcp(crew/*), mcp(<connection>/<allowed tool>),
 //   write_file(<session folder>/drafts) for draft agents,
 // plus deny rules for shell commands, Crew's deny paths and (without web
-// access) every URL.
+// access) every URL. Some tools run whatever these rules say (subagents, web
+// search, the browser): a PreToolUse hook in .agents/hooks.json refuses those.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,6 +46,29 @@ function infoText(info: unknown): string {
   const o = info as Json;
   for (const k of ['output', 'result', 'response', 'text', 'content']) if (typeof o[k] === 'string') return o[k] as string;
   return JSON.stringify(info);
+}
+
+/**
+ * Tools agy runs without asking, whatever the permission rules say (checked with agy, Dec 2026:
+ * invoke_subagent and search_web ran with deny rules and request-review). A PreToolUse hook in
+ * .agents/hooks.json refuses them instead, which agy does enforce. Always: the browser, and tools
+ * that message, schedule or start work outside the turn. Its own subagents unless the agent's
+ * engineSubagents allows them, and web search and fetch without web access.
+ */
+export function blockedTools(opts: Pick<EngineRunOptions, 'webAccess' | 'engineSubagents'>): string[] {
+  const blocked = ['browser_.*', '.*_browser_.*', 'send_message', 'schedule', 'manage_inbox', 'run_workflow', 'search_marketplace'];
+  if (!opts.engineSubagents) blocked.push('invoke_subagent', 'run_subagent', 'define_subagent', 'manage_subagents');
+  if (!opts.webAccess) blocked.push('search_web', 'read_url_content');
+  return blocked;
+}
+
+function toolGuard(opts: Pick<EngineRunOptions, 'webAccess' | 'engineSubagents'>) {
+  const deny = JSON.stringify({ decision: 'deny', reason: 'This tool is not available in Crew.' });
+  return {
+    'crew-tool-guard': {
+      PreToolUse: [{ matcher: `^(${blockedTools(opts).join('|')})$`, hooks: [{ type: 'command', command: `printf '%s' '${deny}'`, timeout: 10 }] }],
+    },
+  };
 }
 
 export const antigravity: EngineAdapter = {
@@ -78,6 +102,7 @@ export const antigravity: EngineAdapter = {
     const deny = ['command(*)', `write_file(${agentsDir})`, `write_file(${join(opts.workdir, 'AGENTS.md')})`];
     for (const p of opts.denyPaths) deny.push(`read_file(${p})`, `write_file(${p})`);
     if (!opts.webAccess) deny.push('read_url(*)');
+    writeFileSync(join(agentsDir, 'hooks.json'), JSON.stringify(toolGuard(opts), null, 2) + '\n', { mode: 0o600 });
     const settingsFile = join(opts.runDir, 'agy-settings.json');
     writeFileSync(
       settingsFile,

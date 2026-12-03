@@ -63,6 +63,12 @@ export interface EngineRunOptions {
   oneShot?: boolean;
   /** Web search and fetch. Off for roles that can read store or customer data. */
   webAccess: boolean;
+  /**
+   * The engine's own helper agents (Claude Code's Agent tool, Codex multi-agent, Grok and
+   * Antigravity subagents). Off unless the agent's engineSubagents says so; every engine turns
+   * them off explicitly then, so no default of the CLI decides.
+   */
+  engineSubagents?: boolean;
   signal: AbortSignal;
   onEvent: (e: EngineEvent) => void;
   onSpawn?: (pid: number) => void;

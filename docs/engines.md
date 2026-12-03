@@ -107,6 +107,28 @@ with their argument schemas) and `<name>_call(tool, arguments)` instead of
 every schema (`apps/conductor/src/lazy-mcp.ts`, the same on every engine). Only
 allowed tools that the server marks read-only can be called.
 
+## Engine subagents
+
+Each CLI can start helper agents of its own. Crew turns them off, so the lead
+delegates only to the team's specialists and every hand-off shows as a card. A
+specialist may get them back with `engineSubagents: true` in its `agent.ts`
+(never the lead), for example a Developer searching a big repo without filling
+its own context. Helpers run in the specialist's process with its tools,
+sandbox and web access; their steps stay inside its card, which shows
+"Helper: …" while one works.
+
+| Engine | Off (default) | On |
+| --- | --- | --- |
+| Claude Code | no `Agent` tool | `Agent` in `--tools`; `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` keeps helpers in the turn (2.1.332 starts them in the background otherwise) |
+| Codex | `features.multi_agent=false` (on by default in 0.172) | `features.multi_agent=true` |
+| Grok | `--no-subagents` | flag left out |
+| Antigravity | refused by a `PreToolUse` hook in `.agents/hooks.json` (agy ignores deny rules for `invoke_subagent`) | hook leaves them through |
+
+The same Antigravity hook always refuses the browser and tools that message,
+schedule or start work outside the turn, and refuses `search_web` and
+`read_url_content` without web access: agy runs those whatever the permission
+rules say.
+
 ## Thread titles
 
 A new thread first shows its opening line. In the background a small model on

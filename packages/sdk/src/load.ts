@@ -62,6 +62,8 @@ export interface LoadedAgent {
   reasoning?: Reasoning;
   permissions: Permissions;
   webAccess: boolean;
+  /** The engine's own helper agents (AgentDefinition.engineSubagents). Never for the lead. */
+  engineSubagents: boolean;
   description: string;
   instructions: string;
   skills: SkillDir[];
@@ -206,6 +208,7 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
   if (!isLead && def.name && def.name !== name) throw new Error(`${where}: a subagent is named by its folder; remove name "${def.name}"`);
   if (!isLead && !def.description) throw new Error(`${where}: a subagent needs a description (the lead reads it to decide whom to call)`);
   if (!isLead && def.limits) throw new Error(`${where}: limits belong on the lead (agent/agent.ts)`);
+  if (isLead && def.engineSubagents) throw new Error(`${where}: the lead delegates to the team's specialists; give engineSubagents to a specialist`);
   const permissions = def.permissions ?? 'read-only';
   if (permissions !== 'read-only' && permissions !== 'draft' && permissions !== 'code') {
     throw new Error(`${where}: permissions must be 'read-only', 'draft' or 'code'`);
@@ -233,6 +236,7 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     reasoning,
     permissions,
     webAccess: def.webAccess ?? Object.keys(connections).length === 0,
+    engineSubagents: !isLead && def.engineSubagents === true,
     description: def.description ?? '',
     instructions,
     skills: await loadSkills(root, join(dir, 'skills')),
