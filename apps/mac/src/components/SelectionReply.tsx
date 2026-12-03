@@ -60,7 +60,7 @@ export function QuoteCards({ quotes, onRemove }: { quotes: string[]; onRemove?: 
           {/* Sent: as Markdown, so a quote typed by hand keeps its links and formatting. */}
           {onRemove ? <span className="quote-card__text">{q}</span> : <Markdown text={q} className="quote-card__text md--small" />}
           <span className="quote-card__tag">
-            <Icon name="comment" size={12} />
+            <Icon name="chats" size={12} />
             Selection
           </span>
           {onRemove ? <IconButton icon="close" label="Remove quote" className="attach-remove quote-card__remove" onClick={() => onRemove(i)} /> : null}
@@ -168,10 +168,10 @@ export function SelectionReply({ threadId, scroller }: { threadId: string; scrol
       onMouseDown={(e) => e.preventDefault()}
     >
       <button type="button" className="selection-reply__button cr-focusable" onClick={reply}>
-        <Icon name="comment" size={13} />
+        <Icon name="reply" size={13} />
         Reply
       </button>
     </div>,
-    document.body,
+    document.querySelector('.cr-root') ?? document.body,
   );
 }

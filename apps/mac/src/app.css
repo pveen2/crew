@@ -1447,20 +1447,22 @@ body,
   border-radius: var(--cr-radius-400);
   background: var(--cr-color-bg-surface);
   box-shadow: var(--cr-shadow-overlay);
+  font-family: var(--cr-font-family);
   user-select: none;
 }
 .selection-reply__button {
   display: inline-flex;
   align-items: center;
-  gap: var(--cr-space-100);
+  gap: var(--cr-space-150);
   height: var(--cr-height-control-xs);
-  padding: 0 var(--cr-space-250);
+  padding: 0 var(--cr-space-200);
   border: 0;
   border-radius: var(--cr-radius-300);
   background: transparent;
   color: var(--cr-color-text);
   font: inherit;
   font-size: var(--cr-font-size-313);
+  font-weight: var(--cr-font-weight-medium);
   cursor: pointer;
 }
 .selection-reply__button:hover {
