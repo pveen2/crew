@@ -534,7 +534,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <IconButton
           tone="dark"
           size="md"
-          icon="plus"
+          icon="compose"
           label="New thread"
           shortcut="mod+n"
           pressed={view.name === 'new'}

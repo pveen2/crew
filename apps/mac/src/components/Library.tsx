@@ -40,9 +40,10 @@ export function LibraryHeader({
 }: {
   title: string;
   count: number;
-  query: string;
-  onQuery: (q: string) => void;
-  searchLabel: string;
+  /** Leave these out for a page without search. */
+  query?: string;
+  onQuery?: (q: string) => void;
+  searchLabel?: string;
   action?: ReactNode;
 }) {
   return (
@@ -52,20 +53,22 @@ export function LibraryHeader({
       </Text>
       {count ? <span className="library-head__count numeric">{count}</span> : null}
       <span className="cr-spacer" />
-      <TextField
-        className="library-head__search"
-        label={searchLabel}
-        icon="search"
-        placeholder={searchLabel}
-        value={query}
-        onChange={onQuery}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && query) {
-            e.preventDefault();
-            onQuery('');
-          }
-        }}
-      />
+      {onQuery && searchLabel ? (
+        <TextField
+          className="library-head__search"
+          label={searchLabel}
+          icon="search"
+          placeholder={searchLabel}
+          value={query ?? ''}
+          onChange={onQuery}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && query) {
+              e.preventDefault();
+              onQuery('');
+            }
+          }}
+        />
+      ) : null}
       {action}
     </div>
   );

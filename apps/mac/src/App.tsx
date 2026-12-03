@@ -167,7 +167,7 @@ export function App() {
         />
         <span className="titlebar-team">{teamName}</span>
         <span className="cr-spacer" />
-        <IconButton tone="dark" size="md" icon="plus" label="New thread" shortcut="mod+n" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
+        <IconButton tone="dark" size="md" icon="compose" label="New thread" shortcut="mod+n" className="titlebar-new" onClick={() => navigate({ name: 'new' })} />
       </header>
       <ServerLoginDialog />
       <LinkPrompt />
