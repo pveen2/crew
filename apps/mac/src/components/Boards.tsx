@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
-import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
+import { ActionMenu, Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input, InputGroup } from '@ui-sdk/react/input';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
@@ -629,11 +629,85 @@ function AddToBoard({ onPick, disabled }: { onPick: (files: File[]) => void; dis
         tone="outline"
         size="md"
         label="Add images"
-        title={disabled ? 'This board is closed' : 'Add images or videos (or drop them on the board)'}
+        title={disabled ? 'This board is closed' : 'Add images or videos (or drop or paste them on the board)'}
         disabled={disabled}
         onClick={() => input.current?.click()}
       />
     </>
+  );
+}
+
+/** Typing goes there: a paste is for that field, not for the board. */
+const isEditable = (t: EventTarget | null) => Boolean((t as Element | null)?.closest?.('input, textarea, [contenteditable]:not([contenteditable="false"])'));
+
+/**
+ * Images pasted on a board (⌘V, not in a text field), shown before they go on it: Add to board, or
+ * Cancel. Enter adds.
+ */
+function PasteToBoard({
+  board,
+  files,
+  skipped,
+  onAdd,
+  onClose,
+}: {
+  board: Thread;
+  files: File[];
+  /** Pasted files a board cannot take (a HEIC, a PDF): said, not shown. */
+  skipped: number;
+  onAdd: (files: File[]) => void;
+  onClose: () => void;
+}) {
+  const [kept, setKept] = useState(files);
+  // Made and let go in one effect: a URL made during render would be let go by an effect run twice.
+  const [urls, setUrls] = useState<Map<File, string>>(() => new Map());
+  useEffect(() => {
+    const made = new Map(files.map((f) => [f, URL.createObjectURL(f)] as const));
+    setUrls(made);
+    return () => made.forEach((u) => URL.revokeObjectURL(u));
+  }, [files]);
+  const n = kept.length;
+  return (
+    <Modal open onClose={onClose} title={`Add to ${board.title}`} className="paste-to-board" initialFocus="[data-paste-add]">
+      <div className={cx('paste-to-board__previews', n === 1 && 'paste-to-board__previews--one')}>
+        {kept.map((f, i) => (
+          <span key={i + f.name} className="paste-to-board__preview">
+            {!urls.get(f) ? null : f.type.startsWith('video/') ? (
+              <video src={urls.get(f)} muted loop playsInline autoPlay aria-label={f.name} />
+            ) : (
+              <img src={urls.get(f)} alt={f.name} />
+            )}
+            {n > 1 ? (
+              <IconButton icon="close" iconSize={12} label={`Leave out ${f.name}`} className="paste-to-board__remove" onClick={() => {
+                  setKept((k) => k.filter((x) => x !== f));
+                  // Its × goes with it (and with one left, every ×): focus on Add, so Enter still adds.
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>('.paste-to-board [data-paste-add]')?.focus());
+                }}
+              />
+            ) : null}
+          </span>
+        ))}
+      </div>
+      {skipped ? (
+        <Text as="p" variant="bodySm" tone="secondary" className="paste-to-board__note">
+          {skipped === 1 ? '1 file was left out' : `${skipped} files were left out`}: only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) go on a board.
+        </Text>
+      ) : null}
+      <div className="paste-to-board__foot">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          variant="primary"
+          data-paste-add=""
+          disabled={!n}
+          onClick={() => {
+            onAdd(kept);
+            onClose();
+          }}
+        >
+          {n > 1 ? `Add ${n} to board` : 'Add to board'}
+        </Button>
+      </div>
+    </Modal>
   );
 }
 
@@ -651,6 +725,22 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const canAdd = !board.archived;
   // Files dragged over the board: it shows where they go. (Over the chat beside it, they go to its message.)
   const [dragOver, setDragOver] = useState(false);
+  // Images pasted with ⌘V while the board (not a text field) has focus: previewed before they go on it.
+  const [pasted, setPasted] = useState<{ files: File[]; skipped: number } | null>(null);
+  useEffect(() => {
+    if (!canAdd) return;
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const all = [...(e.clipboardData?.files ?? [])];
+      if (!all.length) return;
+      e.preventDefault();
+      const files = all.filter((f) => PIN_ACCEPT.includes(f.type));
+      if (files.length) setPasted({ files, skipped: all.length - files.length });
+      else toast.error({ title: 'Could not add to the board', description: PIN_ONLY });
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [canAdd]);
   const wasChatShown = useRef(chatShown);
   // Hiding the chat makes it inert; if focus was inside it (or dropped to body), move focus to the Chat toggle.
   useEffect(() => {
@@ -750,7 +840,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             </Text>
             <Text variant="bodySm" tone="secondary">
               {canAdd
-                ? 'Drop images here or press + to add them. You can also hover an image in a doc or a message and press Pin.'
+                ? 'Drop or paste images here, or press + to add them. You can also hover an image in a doc or a message and press Pin.'
                 : 'This board is closed. Reopen it from ⋯ to add images.'}
             </Text>
           </div>
@@ -773,6 +863,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </Button>
         </div>
       ) : null}
+      {pasted ? <PasteToBoard board={board} files={pasted.files} skipped={pasted.skipped} onAdd={(files) => void addFiles(files)} onClose={() => setPasted(null)} /> : null}
       {dragOver ? (
         <div className="board-drop" aria-hidden>
           <span className="board-drop__label">

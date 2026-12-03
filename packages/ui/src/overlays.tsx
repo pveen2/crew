@@ -205,6 +205,7 @@ export function Modal({
   children,
   dismissible = true,
   className,
+  initialFocus,
 }: {
   open: boolean;
   onClose: () => void;
@@ -213,6 +214,8 @@ export function Modal({
   children: ReactNode;
   dismissible?: boolean;
   className?: string;
+  /** What gets focus when it opens (a CSS selector): else its first button. (React's autoFocus is not seen.) */
+  initialFocus?: string;
 }) {
   return (
     // In the app's root (its type and colours), not where it is opened from: a dialog opened from the
@@ -224,7 +227,7 @@ export function Modal({
       container={typeof document === 'undefined' ? undefined : (document.querySelector('.cr-root') ?? document.body)}
     >
       <DialogBackdrop className="cr-modal-backdrop" />
-      <DialogContent className={cx('cr-modal', className)}>
+      <DialogContent className={cx('cr-modal', className)} initialFocus={initialFocus}>
         <DialogTitle className="cr-modal__title">{title}</DialogTitle>
         {description ? <DialogDescription className="cr-modal__description">{description}</DialogDescription> : null}
         {children}

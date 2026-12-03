@@ -4695,6 +4695,67 @@ body,
   }
 }
 
+/* Images pasted on a board, before they go on it. */
+.paste-to-board__previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--cr-space-200);
+  max-height: 50vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.paste-to-board__preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface-tertiary);
+  overflow: hidden;
+}
+.paste-to-board__previews--one {
+  grid-template-columns: 1fr;
+}
+.paste-to-board__previews--one .paste-to-board__preview {
+  aspect-ratio: auto;
+  max-height: 50vh;
+}
+.paste-to-board__preview :is(img, video) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.paste-to-board__previews--one .paste-to-board__preview :is(img, video) {
+  max-height: 50vh;
+  object-fit: contain;
+}
+.paste-to-board__remove.cr-icon-button {
+  position: absolute;
+  top: var(--cr-space-150);
+  right: var(--cr-space-150);
+  width: var(--cr-size-face-md);
+  height: var(--cr-size-face-md);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-overlay-control);
+  backdrop-filter: blur(8px);
+  color: var(--cr-color-text-on-overlay);
+}
+.paste-to-board__remove.cr-icon-button:hover {
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+}
+.paste-to-board__note {
+  margin: var(--cr-space-300) 0 0;
+}
+.paste-to-board__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--cr-space-200);
+  margin-top: var(--cr-space-400);
+}
+
 /* Files dragged over a board: where they will go. */
 .board-drop {
   position: absolute;
