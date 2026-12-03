@@ -1289,15 +1289,7 @@ export async function connect(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Actions
 
-/**
- * Threads kept loaded, the ones loaded last: going back to one shows at once (they stay current,
- * their events come in over the socket). The last few always stay; beyond those, only while the
- * loaded threads together stay under a number of events, so a few very long threads do not hold
- * hundreds of megabytes.
- */
-const MAX_CACHED_THREADS = 24;
-const ALWAYS_CACHED_THREADS = 8;
-const MAX_CACHED_EVENTS = isPhone() ? 6_000 : 24_000;
+const MAX_CACHED_THREADS = 8;
 
 export async function loadThread(threadId: string): Promise<void> {
   let d: ThreadDetailResponse;
@@ -1316,17 +1308,7 @@ export async function loadThread(threadId: string): Promise<void> {
     // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
     const open = s.view.name === 'thread' ? s.view.threadId : null;
     const others = Object.keys(s.details).filter((id) => id !== threadId && id !== open);
-    const openToo = open && open !== threadId && s.details[open] ? [open] : [];
-    // Newest first: the last few whatever their length (as many as were always kept), then more while they fit.
-    const always = ALWAYS_CACHED_THREADS - (open && open !== threadId ? 2 : 1);
-    let room = MAX_CACHED_EVENTS - d.events.length - newer.length - openToo.reduce((n, id) => n + s.details[id]!.events.length, 0);
-    const recent: string[] = [];
-    for (const id of others.slice(-(MAX_CACHED_THREADS - 1 - openToo.length)).reverse()) {
-      room -= s.details[id]!.events.length;
-      if (recent.length >= always && room < 0) break;
-      recent.unshift(id);
-    }
-    const kept = [...recent, ...openToo];
+    const kept = [...others.slice(-(MAX_CACHED_THREADS - (open && open !== threadId ? 2 : 1))), ...(open && open !== threadId && s.details[open] ? [open] : [])];
     const details = Object.fromEntries(kept.map((id) => [id, s.details[id]!]));
     const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
     return {
