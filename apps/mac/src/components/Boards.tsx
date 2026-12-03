@@ -644,7 +644,20 @@ const isEditable = (t: EventTarget | null) => Boolean((t as Element | null)?.clo
  * Images pasted on a board (⌘V, not in a text field), shown before they go on it: Add to board, or
  * Cancel. Enter adds.
  */
-function PasteToBoard({ board, files, onAdd, onClose }: { board: Thread; files: File[]; onAdd: (files: File[]) => void; onClose: () => void }) {
+function PasteToBoard({
+  board,
+  files,
+  skipped,
+  onAdd,
+  onClose,
+}: {
+  board: Thread;
+  files: File[];
+  /** Pasted files a board cannot take (a HEIC, a PDF): said, not shown. */
+  skipped: number;
+  onAdd: (files: File[]) => void;
+  onClose: () => void;
+}) {
   const [kept, setKept] = useState(files);
   // Made and let go in one effect: a URL made during render would be let go by an effect run twice.
   const [urls, setUrls] = useState<Map<File, string>>(() => new Map());
@@ -665,11 +678,21 @@ function PasteToBoard({ board, files, onAdd, onClose }: { board: Thread; files: 
               <img src={urls.get(f)} alt={f.name} />
             )}
             {n > 1 ? (
-              <IconButton icon="close" iconSize={12} label={`Leave out ${f.name}`} className="paste-to-board__remove" onClick={() => setKept((k) => k.filter((x) => x !== f))} />
+              <IconButton icon="close" iconSize={12} label={`Leave out ${f.name}`} className="paste-to-board__remove" onClick={() => {
+                  setKept((k) => k.filter((x) => x !== f));
+                  // Its × goes with it (and with one left, every ×): focus on Add, so Enter still adds.
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>('.paste-to-board [data-paste-add]')?.focus());
+                }}
+              />
             ) : null}
           </span>
         ))}
       </div>
+      {skipped ? (
+        <Text as="p" variant="bodySm" tone="secondary" className="paste-to-board__note">
+          {skipped === 1 ? '1 file was left out' : `${skipped} files were left out`}: only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) go on a board.
+        </Text>
+      ) : null}
       <div className="paste-to-board__foot">
         <Button onClick={onClose}>Cancel</Button>
         <Button
@@ -703,15 +726,17 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   // Files dragged over the board: it shows where they go. (Over the chat beside it, they go to its message.)
   const [dragOver, setDragOver] = useState(false);
   // Images pasted with ⌘V while the board (not a text field) has focus: previewed before they go on it.
-  const [pasted, setPasted] = useState<File[] | null>(null);
+  const [pasted, setPasted] = useState<{ files: File[]; skipped: number } | null>(null);
   useEffect(() => {
     if (!canAdd) return;
     const onPaste = (e: ClipboardEvent) => {
       if (e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      const files = [...(e.clipboardData?.files ?? [])].filter((f) => PIN_ACCEPT.includes(f.type));
-      if (!files.length) return;
+      const all = [...(e.clipboardData?.files ?? [])];
+      if (!all.length) return;
       e.preventDefault();
-      setPasted(files);
+      const files = all.filter((f) => PIN_ACCEPT.includes(f.type));
+      if (files.length) setPasted({ files, skipped: all.length - files.length });
+      else toast.error({ title: 'Could not add to the board', description: PIN_ONLY });
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
@@ -838,7 +863,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </Button>
         </div>
       ) : null}
-      {pasted ? <PasteToBoard board={board} files={pasted} onAdd={(files) => void addFiles(files)} onClose={() => setPasted(null)} /> : null}
+      {pasted ? <PasteToBoard board={board} files={pasted.files} skipped={pasted.skipped} onAdd={(files) => void addFiles(files)} onClose={() => setPasted(null)} /> : null}
       {dragOver ? (
         <div className="board-drop" aria-hidden>
           <span className="board-drop__label">

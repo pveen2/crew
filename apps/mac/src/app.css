@@ -4741,6 +4741,9 @@ body,
   background: var(--cr-color-bg-fill-brand);
   color: var(--cr-color-text-on-fill);
 }
+.paste-to-board__note {
+  margin: var(--cr-space-300) 0 0;
+}
 .paste-to-board__foot {
   display: flex;
   justify-content: flex-end;

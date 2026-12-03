@@ -1070,12 +1070,15 @@ function ThreadComposer({
   data,
   rootId,
   onSending,
+  focusOnOpen = true,
 }: {
   threadId: string;
   session: Session;
   data: ThreadData;
   rootId: string;
   onSending?: () => void;
+  /** Takes focus when it opens: not beside a board that just opened, whose paste is for the board. */
+  focusOnOpen?: boolean;
 }) {
   const [text, setText] = useState(() => composerDrafts.get(session.id)?.text ?? '');
   const images = useAttachments(composerDrafts.get(session.id)?.files);
@@ -1143,10 +1146,9 @@ function ThreadComposer({
     [leadOwns, team, options, me, people],
   );
 
-  // Not on a phone: the keyboard would come up over the conversation you just opened. Not on a board
-  // either: the board is what is open, and an image pasted there goes on it (not into this message).
+  // Not on a phone: the keyboard would come up over the conversation you just opened.
   useEffect(() => {
-    if (!isPhone() && !onBoard) ref.current?.focus();
+    if (!isPhone() && focusOnOpen) ref.current?.focus();
   }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // A question answered in a card above: typing goes on here.
   useEffect(() => {
@@ -1652,6 +1654,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // On a phone the chat is a full-screen overlay, so start on the board itself.
   const boardMode = Boolean(thread?.board) && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
   const [boardChat, setBoardChat] = useState(() => !isPhone());
+  // The board's chat opened by hand (⌘J, Chat): its message box takes focus. Opened with the board,
+  // the board has it, so an image pasted there goes on the board.
+  const [boardChatAsked, setBoardChatAsked] = useState(false);
+  useEffect(() => setBoardChatAsked(false), [threadId]);
   const [boardChatMounted, setBoardChatMounted] = useState(() => !isPhone());
   if (boardChat && !boardChatMounted) setBoardChatMounted(true);
   useEffect(() => {
@@ -1695,7 +1701,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const onKey = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
-      if (!e.repeat) setBoardChat((c) => !c);
+      if (e.repeat) return;
+      setBoardChatAsked(true);
+      setBoardChat((c) => !c);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -1910,7 +1918,15 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
           ) : null}
           <ThreadWaiting threadId={threadId} session={session} rootId={rootId} />
           {/* Keyed by session: a draft never follows you to another agent. */}
-          <ThreadComposer key={session.id} threadId={threadId} session={session} data={data} rootId={rootId} onSending={() => toBottom()} />
+          <ThreadComposer
+            key={session.id}
+            threadId={threadId}
+            session={session}
+            data={data}
+            rootId={rootId}
+            onSending={() => toBottom()}
+            focusOnOpen={!boardMode || boardChatAsked}
+          />
         </div>
       </div>
     </>
@@ -1929,7 +1945,11 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             ) : null}
           </>
         ) : null}
-        <BoardPage board={thread} chatShown={boardChat} onToggleChat={() => setBoardChat(true)} />
+        <BoardPage board={thread} chatShown={boardChat} onToggleChat={() => {
+            setBoardChatAsked(true);
+            setBoardChat(true);
+          }}
+        />
       </>
     );
   }
