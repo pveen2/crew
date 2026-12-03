@@ -5,6 +5,8 @@ import {
   dmName,
   dmUnread,
   ensureThreads,
+  loadedThreads,
+  prefetchThread,
   isMine,
   isPhone,
   navigate,
@@ -149,7 +151,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const view = useApp((s) => s.view);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const threads = useApp((s) => s.threads);
-  const details = useApp((s) => s.details);
+  // Only the loaded threads themselves (for a title): not their events, which change all the time.
+  const details = useApp(loadedThreads);
   const docs = useApp((s) => s.docs);
   const activeDoc = useApp((s) => s.activeDoc);
   const dms = useApp((s) => s.dms);
@@ -814,6 +817,14 @@ function UpdateButton({ info }: { info: UpdateInfo }) {
  * A thread in the list: its title and when; under it what is happening (or what it asks of you)
  * and what it spent; on the right the agents in it, and who started it when that is someone else.
  */
+/** The row the pointer is on is fetched ahead once it has been there a moment: not every row it crosses. */
+let resting = 0;
+const restOff = () => window.clearTimeout(resting);
+function restOn(threadId: string): void {
+  restOff();
+  resting = window.setTimeout(() => prefetchThread(threadId), 60);
+}
+
 function ThreadRow({
   surface,
   title,
@@ -868,6 +879,9 @@ function ThreadRow({
       // The title wraps to a second line, so a long name reads in full (the faces stay on its first line).
       className={strong ? 'thread-list-item sidebar-waiting' : 'thread-list-item'}
       data-thread-id={thread?.id}
+      // The pointer rests on it: fetch the thread now, so the click that follows shows it at once.
+      onPointerEnter={thread && !selected ? () => restOn(thread.id) : undefined}
+      onPointerLeave={restOff}
       title={title}
       tooltip={title}
       unread={unread}

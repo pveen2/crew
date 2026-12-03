@@ -940,6 +940,13 @@
   color: var(--cr-color-text);
   line-height: var(--cr-line-height-normal);
 }
+/* As tall as its text, up to the max-height the component sets (Composer in fields.tsx sizes it
+   by hand where this is not supported). */
+@supports (field-sizing: content) {
+  .cr-composer textarea {
+    field-sizing: content;
+  }
+}
 .cr-composer--tall textarea {
   min-height: calc(var(--cr-height-control-xl) * 3);
   padding: var(--cr-space-200) var(--cr-space-150);

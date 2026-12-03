@@ -177,6 +177,51 @@ export interface ThreadData {
   events: CrewEvent[];
 }
 
+type EventOf<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
+
+/** Lookups into one thread's events, for the rows of its chat. */
+export interface ThreadIndex {
+  /** A tool call's result, by call id. */
+  results: Map<string, EventOf<'tool_result'>>;
+  /** How a specialist's turn ended, by that turn's id. */
+  subagentDone: Map<string, EventOf<'subagent_done'>>;
+  /** The end of a turn, by turn id. */
+  turnDone: Map<string, EventOf<'turn_done'>>;
+  /** A turn's events, in order. */
+  byTurn: Map<string, CrewEvent[]>;
+  /** Each session's latest turn_started. */
+  lastTurnStarted: Map<string, EventOf<'turn_started'>>;
+}
+
+const threadIndexes = new WeakMap<CrewEvent[], ThreadIndex>();
+/**
+ * The lookups for a thread's events, made once per list of events (a new list for every event that
+ * comes in) and shared by every row: a row that searched the events itself made a long thread
+ * slower with each row it had.
+ */
+export function threadIndex(events: CrewEvent[]): ThreadIndex {
+  let index = threadIndexes.get(events);
+  if (index) return index;
+  index = { results: new Map(), subagentDone: new Map(), turnDone: new Map(), byTurn: new Map(), lastTurnStarted: new Map() };
+  for (const e of events) {
+    if (e.turnId) {
+      const turn = index.byTurn.get(e.turnId);
+      if (turn) turn.push(e);
+      else index.byTurn.set(e.turnId, [e]);
+    }
+    if (e.type === 'tool_result') index.results.set(e.callId, e);
+    else if (e.type === 'turn_started') index.lastTurnStarted.set(e.sessionId, e);
+    // Of these the first one counts, as when the events were searched from the start.
+    else if (e.type === 'subagent_done') {
+      if (!index.subagentDone.has(e.childTurnId)) index.subagentDone.set(e.childTurnId, e);
+    } else if (e.type === 'turn_done') {
+      if (e.turnId && !index.turnDone.has(e.turnId)) index.turnDone.set(e.turnId, e);
+    }
+  }
+  threadIndexes.set(events, index);
+  return index;
+}
+
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
@@ -716,6 +761,18 @@ export function useApp<T>(select: (s: AppState) => T): T {
 
 export const getState = () => state;
 
+let loaded: Record<string, Pick<ThreadData, 'thread'>> = {};
+/**
+ * The threads whose details are loaded, without their events: the same object until one of the
+ * threads itself changes. For lists that only want a title (the sidebar, search): read from
+ * `details`, they rendered again for every event of every loaded thread.
+ */
+export function loadedThreads(s: AppState): Record<string, Pick<ThreadData, 'thread'>> {
+  const ids = Object.keys(s.details);
+  if (ids.length === Object.keys(loaded).length && ids.every((id) => loaded[id]?.thread === s.details[id]!.thread)) return loaded;
+  return (loaded = Object.fromEntries(ids.map((id) => [id, { thread: s.details[id]!.thread }])));
+}
+
 const eventListeners = new Set<(e: CrewEvent) => void>();
 /** Runs for every event that comes in live (of any thread, loaded or not); returns an unsubscribe. */
 export function onLiveEvent(listener: (e: CrewEvent) => void): () => void {
@@ -869,6 +926,7 @@ function onMessage(msg: ServerMessage): void {
       });
       break;
     case 'session':
+      if (!state.details[msg.session.threadId]) loadingThread(msg.session.threadId)?.push(msg.session);
       set((s) => {
         const d = s.details[msg.session.threadId];
         if (!d) return {};
@@ -911,6 +969,7 @@ function onMessage(msg: ServerMessage): void {
     case 'event': {
       const e = msg.event;
       for (const l of eventListeners) l(e);
+      if (!state.details[e.threadId]) loadingThread(e.threadId)?.push(e);
       set((s) => {
         const d = s.details[e.threadId];
         const patch: Partial<AppState> = {};
@@ -940,6 +999,12 @@ function onMessage(msg: ServerMessage): void {
       break;
     }
   }
+}
+
+/** What the socket delivers for a thread while its first load is on its way: kept, and added when the load is in. */
+function loadingThread(threadId: string): Array<CrewEvent | Session> | undefined {
+  const entry = threadLoads.get(threadId);
+  return entry?.attempt === attempt ? entry.early : undefined;
 }
 
 let ws: WebSocket | null = null;
@@ -1149,6 +1214,9 @@ export async function connect(): Promise<void> {
       dmHasMore: currentDm && s.dmHasMore[currentDm] !== undefined ? { [currentDm]: s.dmHasMore[currentDm]! } : {},
       drafts: {},
     }));
+    // The thread (or DM) on screen is asked for along with the state, not after it: one round trip less
+    // before the app shows. Whichever answers first is applied first; neither depends on the other.
+    const opening = currentThread ? loadThread(currentThread) : currentDm ? loadDm(currentDm) : undefined;
     await refreshState();
     // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
     // (Also from an attempt that was replaced: its snapshot is in the store already.)
@@ -1156,8 +1224,7 @@ export async function connect(): Promise<void> {
     if (!current()) return;
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
-    if (currentThread) await loadThread(currentThread);
-    if (currentDm) await loadDm(currentDm);
+    await opening;
   } catch {
     window.clearTimeout(deadline);
     if (mine === attempt && ws === socket) {
@@ -1185,31 +1252,126 @@ export async function connect(): Promise<void> {
   }
   navigate(state.view);
   void loadConnections();
+  prefetchRecent();
 }
 
 // ---------------------------------------------------------------------------
 // Actions
 
-const MAX_CACHED_THREADS = 8;
+/**
+ * Threads kept loaded: the ones opened or fetched ahead last. They stay current (their events come
+ * in over the socket), so going back to one shows at once. Bounded by events too: a few very long
+ * threads should not hold hundreds of megabytes.
+ */
+const MAX_CACHED_THREADS = 24;
+const MAX_CACHED_EVENTS = isPhone() ? 6_000 : 24_000;
 
-export async function loadThread(threadId: string): Promise<void> {
+/**
+ * The loads under way, by thread: opening a thread that is being fetched ahead waits for that one.
+ * `attempt`: the connection it was started on. A load from before a reconnect is not waited for
+ * (its answer is dropped: the socket may have missed events since it was made).
+ */
+const threadLoads = new Map<string, { attempt: number; load: Promise<void>; early: Array<CrewEvent | Session> }>();
+
+export function loadThread(threadId: string): Promise<void> {
+  const under = threadLoads.get(threadId);
+  if (under?.attempt === attempt) return under.load;
+  const entry = { attempt, early: [] as Array<CrewEvent | Session>, load: Promise.resolve() };
+  entry.load = fetchThread(threadId, entry).finally(() => {
+    if (threadLoads.get(threadId) === entry) threadLoads.delete(threadId);
+  });
+  threadLoads.set(threadId, entry);
+  return entry.load;
+}
+
+/** Is this the thread on screen? */
+const onScreen = (threadId: string) => state.view.name === 'thread' && state.view.threadId === threadId;
+
+/** Not loaded, not being loaded, and nothing known to be wrong with it. */
+const wanted = (threadId: string) =>
+  state.connection === 'online' && !state.details[threadId] && !state.loadErrors[threadId] && threadLoads.get(threadId)?.attempt !== attempt;
+
+/** A load nobody asked for: when it fails, the thread just loads (and says why not) when it is opened. */
+async function quietLoad(threadId: string): Promise<void> {
+  await loadThread(threadId);
+  if (state.loadErrors[threadId] && !onScreen(threadId)) {
+    set((s) => {
+      const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
+      return { loadErrors };
+    });
+  }
+}
+
+let hoverLoads = 0;
+/**
+ * Loads a thread before it is asked for: the pointer rests on its row, so a click is likely next
+ * and then shows the thread at once. Two at a time at most (a pointer crossing the list touches many rows).
+ */
+export function prefetchThread(threadId: string): void {
+  if (hoverLoads >= 2 || !wanted(threadId)) return;
+  hoverLoads++;
+  void quietLoad(threadId).finally(() => hoverLoads--);
+}
+
+/**
+ * After connecting, the threads at the top of the sidebar (mine, open, changed last) are loaded
+ * one after the other, so the ones you are most likely to open next are there already.
+ */
+const PREFETCH_ON_CONNECT = 6;
+function prefetchRecent(): void {
+  // Not on a phone: it may be on mobile data, and has no pointer to say which thread comes next.
+  if (isPhone()) return;
+  const mine = attempt;
+  const recent = Object.values(state.threads)
+    .filter((t) => !t.board && isMine(t, state.me))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, PREFETCH_ON_CONNECT)
+    .map((t) => t.id);
+  const run = async () => {
+    // Stops when the connection is replaced: the next one starts its own round.
+    for (const id of recent) if (mine === attempt && wanted(id)) await quietLoad(id);
+  };
+  // After the thread on screen and its first paint: this is for the next click, not this one.
+  const idle = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+  if (idle) idle(() => void run(), { timeout: 2000 });
+  else setTimeout(() => void run(), 300);
+}
+
+async function fetchThread(threadId: string, entry: { attempt: number; early: Array<CrewEvent | Session> }): Promise<void> {
   let d: ThreadDetailResponse;
   try {
     d = await api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`);
   } catch (err) {
-    set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: (err as Error).message } }));
+    if (entry.attempt === attempt) set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: (err as Error).message } }));
     return;
   }
+  // Reconnected meanwhile: this answer may miss what happened in between. The new connection loads the thread again when it is wanted.
+  if (entry.attempt !== attempt) return;
   set((s) => {
-    const lastPreview = [...d.events].reverse().find((e) => e.type === 'preview');
-    // Events the socket delivered after this snapshot was taken stay.
+    const lastPreview = d.events.findLast((e) => e.type === 'preview');
+    // Events the socket delivered after this snapshot was taken stay: the ones added to the loaded
+    // thread, and (loading it for the first time) the ones that came in while it was on its way.
     const lastId = d.events.at(-1)?.id ?? 0;
-    const newer = (s.details[threadId]?.events ?? []).filter((e) => e.id > lastId);
+    const have = new Set((s.details[threadId]?.events ?? []).map((e) => e.id));
+    const early = entry.early.filter((e): e is CrewEvent => 'type' in e && !have.has(e.id));
+    const newer = [...(s.details[threadId]?.events ?? []), ...early].filter((e) => e.id > lastId).sort((a, b) => a.id - b.id);
+    const sessions = Object.fromEntries(d.sessions.map((x) => [x.id, x]));
+    // A session that changed while the answer was on its way (the agent finished): the later one counts.
+    for (const x of entry.early) if (!('type' in x) && x.updatedAt >= (sessions[x.id]?.updatedAt ?? 0)) sessions[x.id] = x;
     // Bound the cache: keep the most recently loaded threads only.
     // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
     const open = s.view.name === 'thread' ? s.view.threadId : null;
     const others = Object.keys(s.details).filter((id) => id !== threadId && id !== open);
-    const kept = [...others.slice(-(MAX_CACHED_THREADS - (open && open !== threadId ? 2 : 1))), ...(open && open !== threadId && s.details[open] ? [open] : [])];
+    const openToo = open && open !== threadId && s.details[open] ? [open] : [];
+    // The most recently loaded ones that fit, newest first, beside this one and the one on screen.
+    let room = MAX_CACHED_EVENTS - d.events.length - openToo.reduce((n, id) => n + s.details[id]!.events.length, 0);
+    const recent: string[] = [];
+    for (const id of others.slice(-(MAX_CACHED_THREADS - 1 - openToo.length)).reverse()) {
+      room -= s.details[id]!.events.length;
+      if (room < 0) break;
+      recent.unshift(id);
+    }
+    const kept = [...recent, ...openToo];
     const details = Object.fromEntries(kept.map((id) => [id, s.details[id]!]));
     const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
     return {
@@ -1219,7 +1381,7 @@ export async function loadThread(threadId: string): Promise<void> {
         ...details,
         [threadId]: {
           thread: d.thread,
-          sessions: Object.fromEntries(d.sessions.map((x) => [x.id, x])),
+          sessions,
           turns: Object.fromEntries(d.turns.map((x) => [x.id, x])),
           events: [...d.events, ...newer],
         },
@@ -1873,7 +2035,7 @@ export function forMe(item: InboxItem, me: string | null = state.me): boolean {
  * waits until it is loaded (it may be someone else's); a tag is always for me.
  */
 export function waitingByThread(
-  s: Pick<AppState, 'inbox' | 'threads' | 'done' | 'details' | 'me'> & { closing?: AppState['closing'] },
+  s: Pick<AppState, 'inbox' | 'threads' | 'done' | 'me'> & { details: Record<string, Pick<ThreadData, 'thread'>>; closing?: AppState['closing'] },
 ): { waiting: Array<{ threadId: string; items: InboxItem[] }>; unknown: string[] } {
   const byThread = new Map<string, InboxItem[]>();
   const unknown = new Set<string>();

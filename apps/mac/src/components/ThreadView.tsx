@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CrewEvent, InboxItem, Session, TurnStatus } from '@crew/protocol';
 import {
   BlockStack,
@@ -54,8 +54,10 @@ import {
   openShareDialog,
   togglePreview,
   clearPinPicks,
+  threadIndex,
   useApp,
   type ThreadData,
+  type ThreadIndex,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
 import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
@@ -98,10 +100,43 @@ import { modelLabel } from '../models';
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
 
 type Item =
-  /** answer: for a needs_you card, the owner's reply to it (shown in the card, not as a bubble). */
-  | { kind: 'event'; event: CrewEvent; answer?: string }
+  /**
+   * answer: for a needs_you card, the owner's reply to it (shown in the card, not as a bubble).
+   * dropped: an owner message the agent never got (the work was stopped).
+   */
+  | { kind: 'event'; event: CrewEvent; answer?: string; dropped?: boolean }
   | { kind: 'work'; id: string; events: Array<Ev<'tool_call'> | Ev<'thinking'>> }
   | { kind: 'subagents'; id: string; starts: Ev<'subagent_started'>[] };
+
+const itemKey = (i: Item) => (i.kind === 'event' ? `e${i.event.id}` : i.id);
+
+function sameItem(a: Item, b: Item): boolean {
+  if (a.kind === 'event' && b.kind === 'event') {
+    if (a.answer !== b.answer || a.dropped !== b.dropped) return false;
+    if (a.event === b.event) return true;
+    // A message sent while the agent worked is a copy with the text the agent got: the same while that text is.
+    return a.event.id === b.event.id && a.event.type === 'message' && b.event.type === 'message' && a.event.text === b.event.text;
+  }
+  const x = a.kind === 'work' ? a.events : a.kind === 'subagents' ? a.starts : null;
+  const y = b.kind === 'work' ? b.events : b.kind === 'subagents' ? b.starts : null;
+  return a.kind === b.kind && !!x && !!y && x.length === y.length && x.every((e, i) => e === y[i]);
+}
+
+/**
+ * The new list, with every row that did not change kept as the object it was. A thread's rows
+ * are built again for each event that comes in; this way only the rows it touched render again
+ * (they are memo components), however long the thread is.
+ */
+function keepItems(prev: Item[], next: Item[]): Item[] {
+  if (!prev.length) return next;
+  const old = new Map(prev.map((i) => [itemKey(i), i]));
+  return next.map((n) => {
+    const p = old.get(itemKey(n));
+    return p && sameItem(p, n) ? p : n;
+  });
+}
+
+const NO_EVENTS: CrewEvent[] = [];
 
 /** Crew's own tools show up as cards, not as tool calls. */
 const HIDDEN_TOOLS = /(^|__)(show_preview|ask_owner|save_artifact)$/;
@@ -119,14 +154,15 @@ function buildItems(events: CrewEvent[], session: Session, team: Record<string, 
   // Crew's own tools (mcp__crew__…), so an engine's built-in web_search is never taken for one.
   const pastAgents = new Set(events.flatMap((e) => (e.type === 'subagent_started' && !Object.hasOwn(team, e.role) ? [e.role.replace(/-/g, '_')] : [])));
   const isAsk = (name: string) => isSubagentTool(name, team) || (name.startsWith('mcp__crew__') && pastAgents.has(name.slice('mcp__crew__'.length)));
-  const chat = chatEvents(events, session);
+  const droppedIds = new Set<number>();
+  const chat = chatEvents(events, session, droppedIds);
   // A reply to a question card shows inside that card. Not when it carries
   // images or was never delivered: then it stays a bubble of its own.
   const asked = new Set(chat.flatMap((e) => (e.type === 'needs_you' ? [e.inboxId] : [])));
   const answers = new Map<string, { eventId: number; text: string }>();
   for (const e of chat) {
     if (e.type !== 'message' || !e.replyTo || !asked.has(e.replyTo) || answers.has(e.replyTo) || e.attachments?.length) continue;
-    if (deliveryOf(e, events, session).state === 'dropped') continue;
+    if (droppedIds.has(e.id)) continue;
     answers.set(e.replyTo, { eventId: e.id, text: e.text });
   }
   const inCard = new Set([...answers.values()].map((a) => a.eventId));
@@ -165,7 +201,7 @@ function buildItems(events: CrewEvent[], session: Session, team: Record<string, 
       else items.push({ kind: 'subagents', id: `sub-${e.id}`, starts: [e] });
       continue;
     }
-    items.push({ kind: 'event', event: e });
+    items.push(droppedIds.has(e.id) ? { kind: 'event', event: e, dropped: true } : { kind: 'event', event: e });
   }
   return items;
 }
@@ -180,15 +216,18 @@ function toolLabel(name: string, input: unknown): string {
 // ---------------------------------------------------------------------------
 // "Worked 6s ›": the agent's own tool calls and thinking, collapsed.
 
-function WorkGroup({ events, data, sessionRunning, isLast }: { events: Array<Ev<'tool_call'> | Ev<'thinking'>>; data: ThreadData; sessionRunning: boolean; isLast: boolean }) {
-  const results = useMemo(() => {
-    const m = new Map<string, Ev<'tool_result'>>();
-    for (const e of data.events) if (e.type === 'tool_result') m.set(e.callId, e);
-    return m;
-  }, [data.events]);
+type WorkGroupProps = {
+  events: Array<Ev<'tool_call'> | Ev<'thinking'>>;
+  /** Every tool result of the thread, by its call. */
+  results: ThreadIndex['results'];
+  /** The agent is working and this is the last thing in the chat. */
+  live: boolean;
+};
+
+const WorkGroup = memo(function WorkGroup({ events, results, live }: WorkGroupProps) {
   const calls = events.filter((e): e is Ev<'tool_call'> => e.type === 'tool_call');
   const pending = calls.some((c) => !results.has(c.callId));
-  const running = sessionRunning && isLast && pending;
+  const running = live && pending;
   const end = Math.max(...events.map((e) => e.ts), ...calls.map((c) => results.get(c.callId)?.ts ?? 0));
   const failed = calls.filter((c) => results.get(c.callId)?.isError).length;
 
@@ -228,6 +267,12 @@ function WorkGroup({ events, data, sessionRunning, isLast }: { events: Array<Ev<
       </BlockStack>
     </Disclosure>
   );
+}, sameWork);
+
+/** The results are the whole thread's and change with every event: only this group's own count. */
+function sameWork(a: WorkGroupProps, b: WorkGroupProps): boolean {
+  if (a.events !== b.events || a.live !== b.live) return false;
+  return a.results === b.results || a.events.every((e) => e.type !== 'tool_call' || a.results.get(e.callId) === b.results.get(e.callId));
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +281,7 @@ function WorkGroup({ events, data, sessionRunning, isLast }: { events: Array<Ev<
 type SubStatus = TurnStatus | 'queued';
 
 function subagentState(start: Ev<'subagent_started'>, data: ThreadData) {
-  const done = data.events.find((e): e is Ev<'subagent_done'> => e.type === 'subagent_done' && e.childTurnId === start.childTurnId);
+  const done = threadIndex(data.events).subagentDone.get(start.childTurnId);
   const session = data.sessions[start.childSessionId];
   const status: SubStatus = done
     ? done.status
@@ -277,8 +322,9 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
   const { done, status } = subagentState(start, data);
   const waiting = useApp((s) => Object.values(s.inbox).some((i) => i.kind === 'approval' && i.sessionId === start.childSessionId));
 
-  const childEvents = data.events.filter((e) => e.turnId === start.childTurnId);
-  const last = [...childEvents].reverse().find((e) => e.type === 'tool_call' || e.type === 'message' || e.type === 'subagent_started');
+  const index = threadIndex(data.events);
+  const childEvents = index.byTurn.get(start.childTurnId) ?? NO_EVENTS;
+  const last = childEvents.findLast((e) => e.type === 'tool_call' || e.type === 'message' || e.type === 'subagent_started');
   const nested = childEvents.filter((e): e is Ev<'subagent_started'> => e.type === 'subagent_started');
 
   let line: string;
@@ -293,7 +339,7 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
 
   const badge = STATUS_BADGE[status];
   const time = status === 'running' ? duration(now - start.ts) : done && status === 'done' ? duration(done.durationMs) : '';
-  const childUsage = data.events.find((e): e is Ev<'turn_done'> => e.type === 'turn_done' && e.turnId === start.childTurnId)?.usage;
+  const childUsage = index.turnDone.get(start.childTurnId)?.usage;
   const spent = showSpend ? usageLabel(childUsage) : '';
   const detailsId = `sub-${start.childTurnId}`;
 
@@ -394,7 +440,9 @@ function SubagentRow({ threadId, start, data }: { threadId: string; start: Ev<'s
  * The agents the lead asked, one quiet line each, as Linear lists sub-issues. Those still working
  * (or stopped) show; the ones that finished fold into one line you can open.
  */
-function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: Ev<'subagent_started'>[]; data: ThreadData }) {
+type SubagentGroupProps = { threadId: string; starts: Ev<'subagent_started'>[]; data: ThreadData };
+
+const SubagentGroup = memo(function SubagentGroup({ threadId, starts, data }: SubagentGroupProps) {
   const states = starts.map((s) => ({ start: s, ...subagentState(s, data) }));
   const active = states.filter((s) => s.status === 'running' || s.status === 'queued' || s.status === 'interrupted' || s.status === 'error');
   const finished = states.filter((s) => !active.includes(s));
@@ -410,9 +458,8 @@ function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: E
       names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
     const first = Math.min(...finished.map((s) => s.start.ts));
     const lastEnd = Math.max(...finished.map((s) => s.done?.ts ?? s.start.ts));
-    const costs = finished.map(
-      (s) => data.events.find((e): e is Ev<'turn_done'> => e.type === 'turn_done' && e.turnId === s.start.childTurnId)?.usage?.costUsd ?? null,
-    );
+    const turnDone = threadIndex(data.events).turnDone;
+    const costs = finished.map((s) => turnDone.get(s.start.childTurnId)?.usage?.costUsd ?? null);
     const spent = showSpend && costs.some((c) => c !== null) ? money(costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)) : '';
     const id = `subs-${finished[0]!.start.id}`;
     summary = (
@@ -449,6 +496,25 @@ function SubagentGroup({ threadId, starts, data }: { threadId: string; starts: E
       {summary}
     </div>
   );
+}, sameSubagents);
+
+/** The thread's data changes with every event: only what these agents' lines are made from counts. */
+function sameSubagents(a: SubagentGroupProps, b: SubagentGroupProps): boolean {
+  if (a.threadId !== b.threadId || a.starts !== b.starts) return false;
+  if (a.data === b.data) return true;
+  const x = threadIndex(a.data.events);
+  const y = threadIndex(b.data.events);
+  return a.starts.every((s) => {
+    const before = x.byTurn.get(s.childTurnId);
+    const after = y.byTurn.get(s.childTurnId);
+    return (
+      a.data.sessions[s.childSessionId] === b.data.sessions[s.childSessionId] &&
+      a.data.sessions[s.sessionId] === b.data.sessions[s.sessionId] &&
+      x.subagentDone.get(s.childTurnId) === y.subagentDone.get(s.childTurnId) &&
+      before?.length === after?.length &&
+      before?.at(-1) === after?.at(-1)
+    );
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -746,24 +812,27 @@ function waitingMessages(events: CrewEvent[], session: Session): Array<{ event: 
  * is left out while it waits (it is a chip above the composer), and then shows
  * where the agent picked it up, with the text it got.
  */
-function chatEvents(events: CrewEvent[], session: Session): CrewEvent[] {
+function chatEvents(events: CrewEvent[], session: Session, dropped?: Set<number>): CrewEvent[] {
   const placed: Array<{ key: number; event: CrewEvent }> = [];
   for (const e of events) {
     if (e.sessionId !== session.id) continue;
     if (e.type === 'message' && e.delivery) {
       const info = deliveryOf(e, events, session);
-      if (info.state === 'dropped') placed.push({ key: e.id, event: { ...e, text: info.text } });
+      if (info.state === 'dropped') {
+        dropped?.add(e.id);
+        placed.push({ key: e.id, event: { ...e, text: info.text } });
+      }
       else if (info.state === null) placed.push({ key: (info.landedAt ?? e.id) - 0.5, event: { ...e, text: info.text } });
       continue;
     }
     placed.push({ key: e.id, event: e });
   }
-  return placed.sort((a, b) => a.key - b.key).map((p) => p.event);
+  // Mostly in order already (only a message that waited moves): sort only then.
+  const sorted = placed.every((p, i) => i === 0 || placed[i - 1]!.key <= p.key);
+  return (sorted ? placed : placed.sort((a, b) => a.key - b.key)).map((p) => p.event);
 }
 
-function OwnerMessage({ threadId, event, session }: { threadId: string; event: Ev<'message'>; session: Session }) {
-  const events = useApp((s) => s.details[threadId]?.events);
-  const dropped = events ? deliveryOf(event, events, session).state === 'dropped' : false;
+function OwnerMessage({ threadId, event, dropped }: { threadId: string; event: Ev<'message'>; dropped: boolean }) {
   const me = useApp((s) => s.me);
   const colleague = me && event.by && !sameEmail(event.by, me) ? event.by : null;
   const name = usePersonName(colleague);
@@ -798,9 +867,10 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
 }
 
 /** Messages waiting for the agent, above the composer. Queued ones can still be edited or taken back. */
-function WaitingMessages({ data, session }: { data: ThreadData; session: Session }) {
+function WaitingMessages({ threadId, session }: { threadId: string; session: Session }) {
   const label = useRoleLabel(session.role);
-  const waiting = useMemo(() => waitingMessages(data.events, session), [data.events, session]);
+  const events = useApp((s) => s.details[threadId]?.events);
+  const waiting = useMemo(() => (events ? waitingMessages(events, session) : []), [events, session]);
   if (!waiting.length) return null;
   return (
     <BlockStack gap="100" className="waiting-list">
@@ -907,14 +977,27 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
   );
 }
 
-function EventRow({ threadId, event, session, answer }: { threadId: string; event: CrewEvent; session: Session; answer?: string }) {
+const EventRow = memo(function EventRow({
+  threadId,
+  event,
+  role,
+  answer,
+  dropped = false,
+}: {
+  threadId: string;
+  event: CrewEvent;
+  /** The agent whose chat this is. */
+  role: string;
+  answer?: string;
+  dropped?: boolean;
+}) {
   const callerLabel = useRoleLabel(event.type === 'turn_started' ? (event.callerRole ?? '') : '');
   switch (event.type) {
     case 'message':
-      if (event.role === 'user') return <OwnerMessage threadId={threadId} event={event} session={session} />;
+      if (event.role === 'user') return <OwnerMessage threadId={threadId} event={event} dropped={dropped} />;
       return <AgentMarkdown text={event.text} />;
     case 'needs_you':
-      return <NeedsYouCard threadId={threadId} event={event} role={session.role} answer={answer} />;
+      return <NeedsYouCard threadId={threadId} event={event} role={role} answer={answer} />;
     case 'approval':
       return <InlineApproval inboxId={event.inboxId} />;
     case 'approval_done': {
@@ -967,13 +1050,23 @@ function EventRow({ threadId, event, session, answer }: { threadId: string; even
     default:
       return null;
   }
-}
+});
+
+/**
+ * An agent's message in the chat. While it is being written (`draftOf`: its session) the text comes
+ * straight from the store, so each piece renders this message alone, not the thread. The finished
+ * message takes the draft's place under the same key: one element, nothing jumps or remounts.
+ */
+const AgentMessage = memo(function AgentMessage({ text, streamKey, draftOf }: { text?: string; streamKey?: string; draftOf?: string }) {
+  const live = useApp((s) => (draftOf ? s.drafts[draftOf]?.text : undefined));
+  return <AgentMarkdown text={live ?? text ?? ''} streamKey={streamKey} streaming={draftOf !== undefined} />;
+});
 
 // ---------------------------------------------------------------------------
 // Composer: "Reply, or @ an agent", with the agent chip that also does Step in.
 
-function sessionOptions(data: ThreadData, rootId: string, labels: Record<string, string>) {
-  const list = Object.values(data.sessions).sort((a, b) => a.depth - b.depth || a.createdAt - b.createdAt);
+function sessionOptions(sessions: ThreadData['sessions'], rootId: string, labels: Record<string, string>) {
+  const list = Object.values(sessions).sort((a, b) => a.depth - b.depth || a.createdAt - b.createdAt);
   const seen = new Map<string, number>();
   return list.map((s) => {
     const n = (seen.get(s.role) ?? 0) + 1;
@@ -1069,17 +1162,22 @@ const composerDrafts = new Map<string, { text: string; files: File[]; quotes?: s
 /** No pins picked (a stable empty list, so the composer does not re-render for nothing). */
 const NO_PICKS: string[] = [];
 
-function ThreadComposer({
+/**
+ * Not given the thread's events (the lines above the box read those themselves): the box does
+ * not render again for every step an agent takes while you type.
+ */
+const ThreadComposer = memo(function ThreadComposer({
   threadId,
   session,
-  data,
+  sessions,
   rootId,
   onSending,
   focusOnOpen = true,
 }: {
   threadId: string;
   session: Session;
-  data: ThreadData;
+  /** The thread's agents, by session id. */
+  sessions: ThreadData['sessions'];
   rootId: string;
   onSending?: () => void;
   /** Takes focus when it opens: not beside a board that just opened, whose paste is for the board. */
@@ -1104,12 +1202,12 @@ function ThreadComposer({
   const online = useApp((s) => s.connection === 'online');
   const working = session.status === 'running' || session.status === 'queued';
   const ref = useRef<HTMLTextAreaElement>(null);
-  const options = useMemo(() => sessionOptions(data, rootId, labels), [data, rootId, labels]);
+  const options = useMemo(() => sessionOptions(sessions, rootId, labels), [sessions, rootId, labels]);
   // In a thread the lead owns, @ lists the whole team: the question stays here
   // and the lead starts that specialist. Otherwise @ talks to an agent in the thread.
   const roles = useApp((s) => s.roles);
   const benched = useApp((s) => (s.threads[threadId] ?? s.details[threadId]?.thread)?.benched);
-  const root = data.sessions[rootId];
+  const root = sessions[rootId];
   const leadOwns = !!root && roles.some((r) => r.isLead && r.name === root.role);
   const team = useMemo(
     () => (leadOwns ? roles.filter((r) => r.isLead || !benched?.includes(r.name)).sort((a, b) => Number(b.isLead) - Number(a.isLead)) : []),
@@ -1214,7 +1312,7 @@ function ThreadComposer({
         setError(resolved.error);
         return;
       }
-      target = data.sessions[resolved.sessionId]!;
+      target = sessions[resolved.sessionId]!;
       body = resolved.rest;
       toAgent = true;
     }
@@ -1255,9 +1353,9 @@ function ThreadComposer({
   return (
     <BlockStack gap="200" {...images.dropProps}>
       <TypingLine threadId={threadId} />
-      <WaitingMessages data={data} session={session} />
+      <WaitingMessages threadId={threadId} session={session} />
       <SessionStatus session={session} />
-      {session.depth === 0 ? <HeldLine threadId={threadId} data={data} session={session} label={label} /> : null}
+      {session.depth === 0 ? <HeldLine threadId={threadId} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
       {onBoard ? <PickedPins board={threadId} /> : null}
       <QuoteCards quotes={quotes} onRemove={(i) => setQuotes((q) => q.filter((_, j) => j !== i))} />
@@ -1306,7 +1404,7 @@ function ThreadComposer({
       )}
     </BlockStack>
   );
-}
+});
 
 /** A colleague's face, with a green dot while they have this thread (or DM) open. */
 export function LiveFace({ threadId, email, size }: { threadId: string; email: string; size: number }) {
@@ -1358,20 +1456,22 @@ export function TypingLine({ threadId }: { threadId: string }) {
 }
 
 /** The agent holds off because people tagged each other: who it waits for, and Go ahead. */
-function HeldLine({ threadId, data, session, label }: { threadId: string; data: ThreadData; session: Session; label: string }) {
+function HeldLine({ threadId, session, label }: { threadId: string; session: Session; label: string }) {
   const people = useApp((s) => s.people);
   const online = useApp((s) => s.connection === 'online');
   const [busy, setBusy] = useState(false);
+  const events = useApp((s) => s.details[threadId]?.events);
   const waiting = useMemo(() => {
+    if (!events) return [];
     // Released or taken back by the last delivery event, unless that put it back ('rehold').
     const last = new Map<number, string>();
-    for (const e of data.events) if (e.type === 'message_delivery' && e.sessionId === session.id) last.set(e.messageId, e.state);
-    const held = data.events.filter(
+    for (const e of events) if (e.type === 'message_delivery' && e.sessionId === session.id) last.set(e.messageId, e.state);
+    const held = events.filter(
       (e): e is Ev<'message'> =>
         e.type === 'message' && e.sessionId === session.id && e.delivery === 'held' && (!last.has(e.id) || last.get(e.id) === 'rehold'),
     );
     return [...new Set(held.flatMap((e) => e.mentions ?? []))];
-  }, [data.events, session.id]);
+  }, [events, session.id]);
   if (!waiting.length) return null;
   return (
     <InlineStack gap="150" blockAlign="center" className="session-status held-line">
@@ -1403,13 +1503,14 @@ function HeldLine({ threadId, data, session, label }: { threadId: string; data: 
  * when it restates a question just asked: buildItems leaves that out once
  * finished, so it is not shown while written either.
  */
-function useVisibleDraft(session: Session | undefined, events: CrewEvent[] | undefined): { key: string; text: string } | null {
-  const draft = useApp((s) => (session ? s.drafts[session.id] : undefined));
+function useVisibleDraft(session: Session | undefined, events: CrewEvent[] | undefined): string | null {
+  // Its key only (the same for as long as it is written): the text is read by the message itself.
+  const draft = useApp((s) => (session ? s.drafts[session.id]?.key : undefined));
   const restates = useMemo(() => {
     if (!events || !session) return false;
     // The same events and rule as buildItems: the last of these decides.
     const chat = chatEvents(events, session);
-    const currentTurn = [...events].reverse().find((e) => e.sessionId === session.id && e.type === 'turn_started')?.turnId;
+    const currentTurn = threadIndex(events).lastTurnStarted.get(session.id)?.turnId;
     for (let i = chat.length - 1; i >= 0; i--) {
       const e = chat[i]!;
       // Only a question from the turn being written, and not in a turn the owner wrote into (the text may answer them).
@@ -1425,21 +1526,12 @@ function useVisibleDraft(session: Session | undefined, events: CrewEvent[] | und
 function WorkingLine({ session, data, writing }: { session: Session; data: ThreadData; writing: boolean }) {
   const label = useRoleLabel(session.role);
   // writing: the answer shows as it is written; the caret at its end says the agent is busy.
-  const startedAt = useMemo(() => {
-    const t = [...data.events].reverse().find((e) => e.sessionId === session.id && e.type === 'turn_started');
-    return t?.ts ?? session.updatedAt;
-  }, [data.events, session.id, session.updatedAt]);
+  const startedAt = threadIndex(data.events).lastTurnStarted.get(session.id)?.ts ?? session.updatedAt;
   // Waiting on an agent it asked: that agent's line already shows a spinner.
-  const waitingOnAgent = useMemo(
-    () =>
-      data.events.some(
-        (e) =>
-          e.type === 'subagent_started' &&
-          e.sessionId === session.id &&
-          !data.events.some((d) => d.type === 'subagent_done' && d.childTurnId === e.childTurnId),
-      ),
-    [data.events, session.id],
-  );
+  const waitingOnAgent = useMemo(() => {
+    const done = threadIndex(data.events).subagentDone;
+    return data.events.some((e) => e.type === 'subagent_started' && e.sessionId === session.id && !done.has(e.childTurnId));
+  }, [data.events, session.id]);
   if (writing || waitingOnAgent || (session.status !== 'running' && session.status !== 'queued')) return null;
   return (
     <InlineStack gap="150" className="working-line">
@@ -1668,9 +1760,15 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
-  const items = useMemo(() => (data && session ? buildItems(data.events, session, labels) : []), [data, session, labels]);
+  // Rows that did not change stay the objects they were (keepItems), so they do not render again.
+  const events = data?.events;
+  const shownItems = useRef<Item[]>([]);
+  const items = useMemo(
+    () => (shownItems.current = keepItems(shownItems.current, events && session ? buildItems(events, session, labels) : [])),
+    [events, session, labels],
+  );
   const streamKeys = useApp((s) => s.streamKeys);
-  const draft = useVisibleDraft(session, data?.events);
+  const draft = useVisibleDraft(session, events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
   const reading = previewOpen && docs.length > 0;
@@ -1824,6 +1922,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     setShowJump(false);
   }, [sessionId]);
   // Sending: back down to the answer, also when scrolled up.
+  // The composer keeps the one function, whatever render it came from: it does not render again for it.
+  const sending = useRef<() => void>(() => undefined);
+  const onSending = useCallback(() => sending.current(), []);
   const toBottom = (smooth = false) => {
     stick.current = true;
     setShowJump(false);
@@ -1840,6 +1941,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       el.scrollTop = el.scrollHeight;
     }
   };
+
+  sending.current = () => toBottom();
 
   if (!thread || !data || !session) {
     const missing = loadError || (data && !session);
@@ -1874,6 +1977,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const label = roleLabel(labels, session.role);
   const lastIndex = items.length - 1;
   const sessionRunning = session.status === 'running';
+  const results = threadIndex(data.events).results;
 
   const conversation = (
     <>
@@ -1914,21 +2018,21 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
               ...items.map((item, i) =>
                 item.kind === 'event' && item.event.type === 'message' && item.event.role === 'assistant' ? (
                   // A streamed message keeps its draft's key: the same element, so nothing jumps.
-                  <AgentMarkdown
+                  <AgentMessage
                     key={streamKeys[item.event.id] ?? item.event.id}
                     text={item.event.text}
                     streamKey={streamKeys[item.event.id]}
                   />
                 ) : item.kind === 'work' ? (
-                  <WorkGroup key={item.id} events={item.events} data={data} sessionRunning={sessionRunning} isLast={i === lastIndex} />
+                  <WorkGroup key={item.id} events={item.events} results={results} live={sessionRunning && i === lastIndex} />
                 ) : item.kind === 'subagents' ? (
                   <SubagentGroup key={item.id} threadId={threadId} starts={item.starts} data={data} />
                 ) : (
-                  <EventRow key={item.event.id} threadId={threadId} event={item.event} session={session} answer={item.answer} />
+                  <EventRow key={item.event.id} threadId={threadId} event={item.event} role={session.role} answer={item.answer} dropped={item.dropped} />
                 ),
               ),
               // The message being written, in the same list, so the finished one takes its place.
-              draft ? <AgentMarkdown key={draft.key} text={draft.text} streamKey={draft.key} streaming /> : null,
+              draft ? <AgentMessage key={draft} streamKey={draft} draftOf={session.id} /> : null,
             ]
           )}
           <WorkingLine session={session} data={data} writing={Boolean(draft)} />
@@ -1947,9 +2051,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             key={session.id}
             threadId={threadId}
             session={session}
-            data={data}
+            sessions={data.sessions}
             rootId={rootId}
-            onSending={() => toBottom()}
+            onSending={onSending}
             focusOnOpen={!boardMode || boardChatAsked}
           />
         </div>

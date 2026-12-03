@@ -73,8 +73,29 @@ function enhanceMarkdownDom(html: string): string {
   return tpl.innerHTML;
 }
 
-function markdownHtml(text: string): string {
-  return enhanceMarkdownDom(DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MARKDOWN_POLICY));
+/**
+ * Markdown already rendered, by its text: going back to a thread shows its messages without
+ * parsing and sanitizing each one again (most of the time it takes to show a long thread).
+ * Bounded by characters; the oldest go first (a Map keeps the order things were added in).
+ */
+const rendered = new Map<string, string>();
+let renderedChars = 0;
+const RENDERED_MAX_CHARS = 8_000_000;
+
+/** `keep` false: a piece of a message still being written, which is never asked for again. */
+function markdownHtml(text: string, keep = true): string {
+  const cached = rendered.get(text);
+  if (cached !== undefined) return cached;
+  const html = enhanceMarkdownDom(DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MARKDOWN_POLICY));
+  if (!keep) return html;
+  rendered.set(text, html);
+  renderedChars += text.length + html.length;
+  for (const [key, value] of rendered) {
+    if (renderedChars <= RENDERED_MAX_CHARS) break;
+    rendered.delete(key);
+    renderedChars -= key.length + value.length;
+  }
+  return html;
 }
 
 function onMarkdownClick(e: MouseEvent<HTMLDivElement>): void {
@@ -261,7 +282,7 @@ export function splitMarkdownBlocks(text: string): string[] {
 
 /** One block of a message being written. Unchanged blocks are not parsed again. */
 const MarkdownBlock = memo(function MarkdownBlock({ text, fresh }: { text: string; fresh: boolean }) {
-  const html = useMemo(() => markdownHtml(text), [text]);
+  const html = useMemo(() => markdownHtml(text, false), [text]);
   return <div className={fresh ? 'md-block md-block--new' : 'md-block'} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
