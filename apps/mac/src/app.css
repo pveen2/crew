@@ -1108,20 +1108,25 @@ body,
   font-weight: var(--cr-font-weight-semibold);
   line-height: var(--cr-line-height-snug);
 }
-/* A whole document is long-form reading: it keeps the larger size the
-   chat replies used to have. .doc-page (later) sets its own. */
-.md--doc {
-  font-size: var(--cr-font-size-375);
-  line-height: 1.65;
-}
-.md.md--doc table {
-  font-size: var(--cr-font-size-313);
-}
+/* A whole document keeps chat's body size and line height, with a document
+   heading scale shared by in-app and shared Markdown docs. */
 .md--doc h1 {
   font-size: var(--cr-font-size-500);
+  line-height: var(--cr-line-height-tight);
+  letter-spacing: -0.02em;
+  margin-bottom: 0.6em;
 }
 .md--doc h2 {
   font-size: var(--cr-font-size-400);
+  letter-spacing: -0.01em;
+  margin-top: 1.8em;
+}
+.md--doc h3 {
+  font-size: var(--cr-font-size-375);
+  margin-top: 1.6em;
+}
+.md--doc h4 {
+  font-size: var(--cr-font-size-350);
 }
 .md code {
   font-family: var(--cr-font-family-mono);
@@ -2676,7 +2681,7 @@ body,
 /* ------------------------------------------------------------------ reading */
 
 /* A Markdown document reads as a page: no frame around it, one centred column
-   of about 70 characters, a little larger than chat text. */
+   at the same text size as chat. */
 .doc-frame--page {
   margin: 0;
   border-radius: 0;
@@ -2686,28 +2691,8 @@ body,
   padding: var(--cr-space-600) var(--cr-space-700) var(--cr-space-1000);
 }
 .doc-page {
-  max-width: 68ch;
+  max-width: var(--cr-width-content);
   margin: 0 auto;
-  font-size: var(--cr-font-size-400);
-  line-height: 1.7;
-}
-.doc-page h1 {
-  font-size: 26px;
-  line-height: var(--cr-line-height-tight);
-  letter-spacing: -0.02em;
-  margin-bottom: 0.6em;
-}
-.doc-page h2 {
-  font-size: var(--cr-font-size-500);
-  letter-spacing: -0.01em;
-  margin-top: 1.8em;
-}
-.doc-page h3 {
-  font-size: 17px;
-  margin-top: 1.6em;
-}
-.doc-page li + li {
-  margin-top: 0.6em;
 }
 @media (max-width: 760px) {
   .doc-frame--page .doc-scroll {
@@ -3100,11 +3085,10 @@ body,
   padding: var(--cr-space-500) var(--cr-space-700) var(--cr-space-400);
 }
 .doc-page-meta > .preview-bar {
-  max-width: 68ch;
+  max-width: var(--cr-width-content);
   margin: 0 auto;
   /* The bar sets its padding inline; here it lines up with the text instead. */
   padding: 0 !important;
-  font-size: var(--cr-font-size-400);
 }
 .doc-page-meta + .doc-frame--page .doc-scroll,
 .doc-page-meta + .select-ask-area .doc-scroll {
