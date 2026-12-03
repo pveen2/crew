@@ -543,6 +543,8 @@ const NO_PICKS: string[] = [];
 /** What a board takes, as the conductor checks it. */
 const PIN_ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm'];
 const MAX_PIN_BYTES = 25 * 1024 * 1024;
+/** Larger images are not even decoded to be made smaller. */
+const MAX_SHRINK_BYTES = 50 * 1024 * 1024;
 const PIN_ONLY = 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can go on a board.';
 
 /** A drag that carries files, or an image's web address (dragged from a browser). */
@@ -582,8 +584,9 @@ function useBoardUpload(board: Thread) {
       ok.map((f) => ({
         name: f.name,
         get: async () => {
-          const file = f.type.startsWith('image/') ? await shrinkImage(f) : f;
-          if (!file.size) throw new Error('The file is empty.');
+          if (!f.size) throw new Error('The file is empty.');
+          // A board keeps the original (its full size, its transparency); only one too large is made smaller.
+          const file = f.size > MAX_PIN_BYTES && f.size <= MAX_SHRINK_BYTES && f.type.startsWith('image/') ? await shrinkImage(f) : f;
           if (file.size > MAX_PIN_BYTES) throw new Error('Larger than 25 MB.');
           return { upload: { name: file.name, mime: file.type, data: await blobBase64(file) } };
         },
@@ -595,11 +598,9 @@ function useBoardUpload(board: Thread) {
   /** A drop: files from the computer, else an image dragged out of a web page. */
   const addDrop = (dt: DataTransfer) => {
     if (dt.files.length) return addFiles([...dt.files]);
-    const url = dt
-      .getData('text/uri-list')
-      .split(/\r?\n/)
-      .find((l) => /^https?:/i.test(l.trim()))
-      ?.trim();
+    // A linked image (a thumbnail that opens its page) carries the link as the address, the image in its HTML.
+    const img = new DOMParser().parseFromString(dt.getData('text/html') || '', 'text/html').querySelector('img')?.getAttribute('src');
+    const url = [img ?? '', ...dt.getData('text/uri-list').split(/\r?\n/)].map((l) => l.trim()).find((l) => /^https?:/i.test(l));
     if (!url) return pinAll([], [PIN_ONLY]);
     return pinAll([{ name: hostOf(url), get: async () => ({ upload: await fetchWebMedia(url), source: { url } }) }], []);
   };
@@ -687,24 +688,26 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
       as="main"
       className="pane-main pane-board"
       aria-label="Board"
+      // Only drags over the board itself: not over a dialog it opened (a portal, whose events reach it too).
       onDragEnter={(e) => {
-        if (canAdd && carriesMedia(e.dataTransfer)) setDragOver(true);
+        if (canAdd && e.currentTarget.contains(e.target as Node) && carriesMedia(e.dataTransfer)) setDragOver(true);
       }}
       onDragOver={(e) => {
-        if (!canAdd || !carriesMedia(e.dataTransfer)) return;
+        if (!e.currentTarget.contains(e.target as Node) || !carriesMedia(e.dataTransfer)) return;
+        // Claimed even when closed, so it does not land in the chat's message: there it is just not allowed.
         e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-        if (!dragOver) setDragOver(true);
+        e.dataTransfer.dropEffect = canAdd ? 'copy' : 'none';
+        if (canAdd && !dragOver) setDragOver(true);
       }}
       onDragLeave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
       }}
       onDrop={(e) => {
         setDragOver(false);
-        if (!canAdd || !carriesMedia(e.dataTransfer)) return;
+        if (!e.currentTarget.contains(e.target as Node) || !carriesMedia(e.dataTransfer)) return;
         // Handled here: the window's drop handler would put it in the chat's message instead.
         e.preventDefault();
-        void addDrop(e.dataTransfer);
+        if (canAdd) void addDrop(e.dataTransfer);
       }}
     >
       <PanelHeader size="lg">
@@ -746,7 +749,9 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
               Nothing pinned yet
             </Text>
             <Text variant="bodySm" tone="secondary">
-              Drop images here or press + to add them. You can also hover an image in a doc or a message and press Pin.
+              {canAdd
+                ? 'Drop images here or press + to add them. You can also hover an image in a doc or a message and press Pin.'
+                : 'This board is closed. Reopen it from ⋯ to add images.'}
             </Text>
           </div>
         ) : (
