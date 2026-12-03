@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Ready-made connections and tools for Crew teams: Shopify, a headless browser, X search, Studio images, Meta ads, DataForSEO, Google Search Console.",
+  "description": "Ready-made connections and tools for Crew teams: Shopify, a headless browser, X search, Studio images, image and video generation, Meta ads, DataForSEO, Google Search Console.",
   "exports": {
     "./shopify": "./src/shopify/index.ts",
     "./browser": "./src/browser/connection.ts",
@@ -11,7 +11,8 @@
     "./studio": "./src/studio/index.ts",
     "./meta": "./src/meta/index.ts",
     "./dataforseo": "./src/dataforseo/index.ts",
-    "./search-console": "./src/search-console/index.ts"
+    "./search-console": "./src/search-console/index.ts",
+    "./media": "./src/media/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

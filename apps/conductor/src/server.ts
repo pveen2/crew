@@ -5,7 +5,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, CreateBoardRequest, CreateThreadRequest, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import type { ClientMessage, CreateBoardRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import { MediaError } from '@crew/kit/media';
 import type { Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
@@ -293,6 +294,54 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         const kind = kinds[a as keyof typeof kinds];
         const threadId = a === 'threads' || a === 'attachments' ? id : kind ? runtime.threadOf(kind, id) : undefined;
         if (threadId && !runtime.canSee(threadId, email)) return send(res, 404, { error: 'Not found' });
+      }
+
+      // Create (images and videos; on a team server the whole team's):
+      //   GET  /api/media?filter=all|saved|videos&before=<cursor>   newest first, with the models set up
+      //   POST /api/media { prompt, model, aspectRatio, count, … }   make images
+      //   POST /api/media/<id>/derive { task, … }                   variations, upscale, video, video change/upscale
+      //   POST /api/media/<id>/save { saved }   POST /api/media/<id>/delete   GET /api/media/<id>/file
+      if (a === 'media') {
+        try {
+          const media = runtime.media;
+          // Pins to work from, and the board results go to, must be ones this person can see.
+          const boardOk = (board: unknown) => board === undefined || board === null || board === '' || (runtime.canSee(String(board), email) && !runtime.isDm(String(board)));
+          const refsOk = (refs: Array<MediaRef | undefined>) => refs.every((r) => !r || !('board' in r) || boardOk(r.board));
+          if (req.method === 'GET' && !id) {
+            const filter = url.searchParams.get('filter');
+            const page = media.list({ filter: filter === 'saved' || filter === 'videos' ? filter : 'all', before: url.searchParams.get('before') ?? undefined });
+            return send(res, 200, { ...page, models: media.models(), counts: media.counts() } satisfies MediaListResponse);
+          }
+          if (req.method === 'POST' && !id) {
+            const body = await readJson<GenerateImagesRequest>(req);
+            if (!boardOk(body.board) || !refsOk([body.source, ...(Array.isArray(body.references) ? body.references : [])])) return send(res, 404, { error: 'No such board' });
+            return send(res, 200, { items: media.generate(body, email) });
+          }
+          if (id && req.method === 'POST' && action === 'derive') {
+            const body = await readJson<DeriveMediaRequest>(req);
+            if (!boardOk(body.board)) return send(res, 404, { error: 'No such board' });
+            return send(res, 200, { items: media.derive(id, body, email) });
+          }
+          if (id && req.method === 'POST' && action === 'save') {
+            const body = await readJson<{ saved?: unknown }>(req);
+            return send(res, 200, { item: media.setSaved(id, body.saved !== false) });
+          }
+          if (id && req.method === 'POST' && action === 'delete') {
+            media.remove(id);
+            return send(res, 200, { ok: true });
+          }
+          if (id && req.method === 'GET' && action === 'file') {
+            const file = media.file(id);
+            if (!file) return send(res, 404, { error: 'Not found' });
+            res.writeHead(200, { 'content-type': file.mime, 'content-length': String(file.data.length), 'cache-control': 'private, max-age=31536000, immutable' });
+            res.end(file.data);
+            return;
+          }
+          return send(res, 404, { error: 'Not found' });
+        } catch (err) {
+          if (err instanceof MediaError) return send(res, 400, { error: err.message });
+          throw err;
+        }
       }
 
       // Boards (moodboards): POST /api/boards { title } makes one; POST /api/pins pins an image to one

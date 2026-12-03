@@ -28,6 +28,8 @@ import {
   useApp,
 } from '../store';
 import { addToDraft, shrinkImage } from './attachments';
+import { BoardMaking } from './Create';
+import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
 
@@ -719,6 +721,12 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const pins = pinsOf(events);
   const picks = useLivePicks(board.id);
   const [starting, setStarting] = useState(false);
+  // Images being made for this board: shown in the grid until they land as pins.
+  const making = useMedia((s) => Object.values(s.items).some((i) => i.boardId === board.id && i.status !== 'ready'));
+  const canGenerate = useMedia((s) => Boolean(s.models?.image.length));
+  useEffect(() => {
+    if (!mediaState().models) void loadMedia('all');
+  }, []);
   const titleButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
   const { adding, addFiles, addDrop } = useBoardUpload(board);
@@ -832,7 +840,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
         <BoardMenu board={board} onRename={() => setRenaming(true)} />
       </PanelHeader>
       <div className={cx('pane-scroll board-scroll', picks.length > 0 && 'board-scroll--with-bar')}>
-        {pins.length === 0 ? (
+        {pins.length === 0 && !making ? (
           <div className="board-empty">
             <Icon name="pin" size={16} />
             <Text variant="bodyLg" weight="medium">
@@ -846,6 +854,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </div>
         ) : (
           <div className="board-grid">
+            <BoardMaking board={board.id} />
             {pins.map((p) => (
               <PinCard key={p.file} board={board} pin={p} picked={picks.includes(p.file)} />
             ))}
@@ -858,6 +867,19 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           <Button size="slim" variant="tertiary" onClick={() => clearPinPicks(board.id)}>
             Clear
           </Button>
+          {canGenerate && !board.archived ? (
+            <Button
+              size="slim"
+              icon="sparkle"
+              onClick={() => {
+                setBoardMode(board.id, 'generate');
+                if (!chatShown) onToggleChat();
+                requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.pane-chat-beside .create-composer textarea')?.focus());
+              }}
+            >
+              Generate from these
+            </Button>
+          ) : null}
           <Button size="slim" variant="primary" disabled={starting} onClick={() => void startThread()}>
             {starting ? 'Opening…' : `Start thread with ${picks.length}`}
           </Button>
@@ -898,9 +920,11 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
   const zoomBtn = useRef<HTMLButtonElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
   const src = pin.source;
-  const from = src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : '');
+  const generated = Boolean(src?.mediaId);
+  const from = generated ? 'Generated' : (src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : ''));
   const openSource = () => {
-    if (src?.threadId) navigate({ name: 'thread', threadId: src.threadId });
+    if (src?.mediaId) navigate({ name: 'create', item: src.mediaId });
+    else if (src?.threadId) navigate({ name: 'thread', threadId: src.threadId });
     else if (src?.url) openUrl(src.url);
   };
 
@@ -950,9 +974,9 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
         </button>
       )}
       {from ? (
-        <Tip content={src?.url ?? from}>
+        <Tip content={generated ? (src?.prompt ? `Made in Create: ${src.prompt}` : 'Made in Create') : (src?.url ?? from)}>
           <button type="button" className="pin-card__source cr-focusable" onClick={openSource}>
-            {src?.url && !src.threadId ? <Icon name="link" size={11} /> : <Icon name="document" size={11} />}
+            {generated ? <Icon name="sparkle" size={11} /> : src?.url && !src.threadId ? <Icon name="link" size={11} /> : <Icon name="document" size={11} />}
             <span>{from}</span>
           </button>
         </Tip>

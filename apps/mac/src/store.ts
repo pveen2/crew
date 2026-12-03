@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
+import { onMediaMessage, reloadMedia, type MediaFilter } from './media';
 import type {
   SearchHit,
   AgentActivity,
@@ -229,6 +230,8 @@ export type View =
   | { name: 'docs' }
   /** Boards: every open board, newest first. */
   | { name: 'boards' }
+  /** Create: images and videos made here (a filter, and one opened in full). */
+  | { name: 'create'; filter?: MediaFilter; item?: string }
   /** Every thread on the server, the team's too, open and done. */
   | { name: 'all' }
   | { name: 'team' }
@@ -371,6 +374,10 @@ function viewFromHash(): View {
   if (name === 'message') return { name };
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
   if ((name === 'docs' || name === 'boards') && !a) return { name };
+  if (name === 'create') {
+    const filter = a === 'saved' || a === 'videos' ? a : undefined;
+    return { name, ...(filter ? { filter } : {}), ...(b ? { item: b } : {}) };
+  }
   // Screens that are gone (Threads, Inbox, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
   return { name: 'new', role: (name === 'new' && a) || undefined };
@@ -384,6 +391,8 @@ function hashOf(view: View): string {
       return `#dm/${encodeURIComponent(view.dmId)}`;
     case 'new':
       return view.role ? `#new/${encodeURIComponent(view.role)}` : '#new';
+    case 'create':
+      return view.item ? `#create/${view.filter ?? 'all'}/${encodeURIComponent(view.item)}` : view.filter ? `#create/${view.filter}` : '#create';
     default:
       return `#${view.name}`;
   }
@@ -854,6 +863,33 @@ async function api<T>(method: string, path: string, body?: unknown, retried = fa
 
 const isJson = (res: Response) => /\bjson\b/i.test(res.headers.get('content-type') ?? '');
 
+/** A call to the conductor's API, signed in (for modules outside the store, like Create). */
+export function apiCall<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return api<T>(method, path, body);
+}
+
+/** Bytes from the conductor (an image or video), signed in, as attachmentBlob fetches them. Not cached. */
+export async function fetchBlob(path: string, retried = false): Promise<Blob> {
+  if (!conn) throw new Error('Not connected to Crew');
+  const target = conn;
+  const res = await fetch(target.url + path, {
+    headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
+    redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
+  });
+  if (res.type === 'opaqueredirect' || (res.status === 403 && !/^(image|video)\//.test(res.headers.get('content-type') ?? ''))) {
+    const next = retried ? null : await reauth();
+    if (next && next.url === target.url && conn?.url === target.url) return fetchBlob(path, true);
+    throw new Error(SIGNED_OUT);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+}
+
+/** The conductor this app talks to (to keep cached previews apart per server). */
+export function conductorUrl(): string {
+  return conn?.url ?? '';
+}
+
 let refreshTimer: number | undefined;
 function scheduleStateRefresh(): void {
   window.clearTimeout(refreshTimer);
@@ -952,6 +988,9 @@ function onMessage(msg: ServerMessage): void {
       break;
     case 'online':
       set({ online: msg.people });
+      break;
+    case 'media':
+      onMediaMessage(msg.item, msg.deleted === true);
       break;
     case 'dm_message': {
       const m = msg.message;
@@ -1224,6 +1263,8 @@ export async function connect(): Promise<void> {
     if (!current()) return;
     // Docs: search (⌘K) and the Team page list them.
     void loadDocs().catch(() => undefined);
+    // Create, if it was open: what finished while offline.
+    void reloadMedia().catch(() => undefined);
     await opening;
   } catch {
     window.clearTimeout(deadline);

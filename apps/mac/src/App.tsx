@@ -12,6 +12,7 @@ import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
 import { DocsView } from './components/DocsView';
 import { BoardsView } from './components/BoardsView';
+import { CreateView } from './components/Create';
 import { SettingsView } from './components/SettingsView';
 import { AllThreadsView, DoneView, NewThreadView, StartingThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
@@ -217,6 +218,7 @@ export function App() {
           {view.name === 'done' && <DoneView />}
           {view.name === 'docs' && <DocsView />}
           {view.name === 'boards' && <BoardsView />}
+          {view.name === 'create' && <CreateView filter={view.filter} item={view.item} />}
           {view.name === 'all' && <AllThreadsView />}
           {view.name === 'team' && <TeamView />}
           {view.name === 'settings' && <SettingsView />}
