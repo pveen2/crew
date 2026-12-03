@@ -2,7 +2,7 @@ import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon, SegmentedControl, Text, TextField } from '@crew/ui';
 
 /**
- * Docs and Boards share one page: a title with its count, search and the page's action, then a bar
+ * Docs and Boards share one page: a title with its count and (Docs) search, then a bar
  * (tabs, and the grid / list switch), then the rows or the cards. Who they are from is picked in the
  * sidebar, as in a file browser.
  */
@@ -36,7 +36,6 @@ export function LibraryHeader({
   query,
   onQuery,
   searchLabel,
-  action,
 }: {
   title: string;
   count: number;
@@ -44,7 +43,6 @@ export function LibraryHeader({
   query?: string;
   onQuery?: (q: string) => void;
   searchLabel?: string;
-  action?: ReactNode;
 }) {
   return (
     <div className="library-head">
@@ -69,7 +67,6 @@ export function LibraryHeader({
           }}
         />
       ) : null}
-      {action}
     </div>
   );
 }
