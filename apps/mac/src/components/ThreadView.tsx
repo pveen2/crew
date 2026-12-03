@@ -1143,10 +1143,11 @@ function ThreadComposer({
     [leadOwns, team, options, me, people],
   );
 
-  // Not on a phone: the keyboard would come up over the conversation you just opened.
+  // Not on a phone: the keyboard would come up over the conversation you just opened. Not on a board
+  // either: the board is what is open, and an image pasted there goes on it (not into this message).
   useEffect(() => {
-    if (!isPhone()) ref.current?.focus();
-  }, [session.id]);
+    if (!isPhone() && !onBoard) ref.current?.focus();
+  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // A question answered in a card above: typing goes on here.
   useEffect(() => {
     const onFocus = (e: Event) => {
