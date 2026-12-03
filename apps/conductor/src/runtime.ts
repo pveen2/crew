@@ -51,6 +51,7 @@ import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
+import { Media } from './media.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
 import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
@@ -113,6 +114,7 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** What can be pinned to a board: images, and short videos. */
 const PIN_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm' };
 const MAX_PIN_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_PIN_BYTES = 100 * 1024 * 1024;
 /** How many pins a board's cover shows (the newest). */
 const COVER_PINS = 4;
 
@@ -133,13 +135,22 @@ function cleanSource(src: PinSource | undefined): PinSource | undefined {
     ...(text(src.docTitle) ? { docTitle: text(src.docTitle) } : {}),
     ...(url ? { url } : {}),
     ...(typeof src.file === 'string' && /^[\w][\w.-]{0,120}$/.test(src.file) ? { file: src.file } : {}),
+    ...(typeof src.mediaId === 'string' && /^m_[\w-]{1,40}$/.test(src.mediaId) ? { mediaId: src.mediaId } : {}),
+    ...(text(src.prompt) ? { prompt: text(src.prompt) } : {}),
   };
   return Object.keys(out).length ? out : undefined;
 }
 
 /** One line per pin for the agent: its file, and where the owner found it. */
 function pinLine(p: Pin): string {
-  const from = [p.source?.docTitle && `doc "${p.source.docTitle}"`, p.source?.threadTitle && `thread "${p.source.threadTitle}"`, p.source?.url].filter(Boolean).join(', ');
+  const from = [
+    p.source?.mediaId && (p.source.prompt ? `made in Create from the prompt "${p.source.prompt}"` : 'made in Create'),
+    p.source?.docTitle && `doc "${p.source.docTitle}"`,
+    p.source?.threadTitle && `thread "${p.source.threadTitle}"`,
+    p.source?.url,
+  ]
+    .filter(Boolean)
+    .join(', ');
   return `attachments/${p.file}${p.mime.startsWith('video/') ? ' (video)' : ''}${from ? ` (from ${from})` : ''}`;
 }
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
@@ -363,9 +374,21 @@ export class Runtime {
   private shuttingDown = false;
 
   private readonly store: Store;
+  /** Create: images and videos made here. */
+  readonly media: Media;
 
   constructor(store: Store) {
     this.store = store;
+    this.media = new Media(store.db, {
+      broadcast: (msg) => this.broadcast(msg),
+      pin: (req, by) => this.pin(req, by),
+      boardFile: (boardId, file) =>
+        this.store.thread(boardId)?.board && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
+      boardOpen: (boardId) => {
+        const t = this.store.thread(boardId);
+        return Boolean(t?.board && !t.archived);
+      },
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1291,6 +1314,7 @@ export class Runtime {
     let data: Buffer;
     let mime: string;
     let name: string;
+    let fromMedia = false;
     if (req.from) {
       const found = this.attachmentFile(String(req.from.threadId), String(req.from.file));
       if (!found) throw new Error('That image is no longer there.');
@@ -1300,13 +1324,20 @@ export class Runtime {
       mime = String(req.upload.mime);
       data = Buffer.from(req.upload.data, 'base64');
       name = String(req.upload.name || 'image');
+    } else if (req.media) {
+      const found = this.media.file(String(req.media));
+      if (!found) throw new Error('That image is no longer there.');
+      ({ data, mime } = found);
+      name = found.mime.startsWith('video/') ? 'created-video' : 'created-image';
+      fromMedia = true;
     } else {
       throw new Error('Nothing to pin.');
     }
     const ext = PIN_TYPES[mime];
     if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
     if (!data.length) throw new Error('That image is empty.');
-    if (data.length > MAX_PIN_BYTES) throw new Error('That file is larger than 25 MB.');
+    // Made in Create: a 4K image can be larger than an upload may be, and it should still land.
+    if (data.length > (fromMedia ? MAX_MEDIA_PIN_BYTES : MAX_PIN_BYTES)) throw new Error('That file is larger than 25 MB.');
 
     let board = req.board ? this.store.thread(req.board) : undefined;
     if (req.board && !board?.board) throw new Error('No such board.');

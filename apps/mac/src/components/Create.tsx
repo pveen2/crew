@@ -1,0 +1,975 @@
+// Create: make images (and videos from them) with the models the server has keys for. One grid of
+// everything, newest first, with the composer floating at the bottom; an image opens in full with
+// its actions written out. On a board the same composer makes images from the picked pins, and
+// they land on the board.
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
+import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution } from '@crew/protocol';
+import { MEDIA_RATIOS } from '@crew/protocol';
+import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
+import { blobBase64, navigate, personName, useApp } from '../store';
+import {
+  deleteMedia,
+  deriveMedia,
+  editInComposer,
+  generateImages,
+  loadChoices,
+  loadMedia,
+  mediaBlob,
+  mediaFull,
+  mediaOf,
+  mediaThumb,
+  posterOf,
+  saveChoices,
+  saveMedia,
+  useMedia,
+  type ComposerChoices,
+  type MediaFilter,
+} from '../media';
+import { PinButton, useLivePicks } from './Boards';
+import { shrinkImage } from './attachments';
+import { age, useNow } from './common';
+
+const FILTER_TITLES: Record<MediaFilter, string> = { all: 'All', saved: 'Saved', videos: 'Videos' };
+const ratioCss = (r: MediaRatio) => r.replace(':', ' / ');
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+/** A short line for an item: its prompt, or what was done. */
+export function mediaTitle(item: MediaItem): string {
+  const p = item.prompt.trim().replace(/\s+/g, ' ');
+  if (item.task === 'upscale') return p ? `Upscaled: ${p}` : 'Upscaled image';
+  if (item.task === 'video-upscale') return `Video upscaled to ${item.resolution ?? 'HD'}`;
+  if (item.kind === 'video') return p ? `Video: ${p}` : 'Video from an image';
+  return p || 'Image';
+}
+
+// ---------------------------------------------------------------------------
+// The page
+
+export function CreateView({ filter = 'all', item }: { filter?: MediaFilter; item?: string }) {
+  const items = useMedia((s) => s.items);
+  const models = useMedia((s) => s.models);
+  const page = useMedia((s) => s.pages[filter]);
+  const loading = useMedia((s) => Boolean(s.loading[filter]));
+  const error = useMedia((s) => s.error);
+  const counts = useMedia((s) => s.counts);
+  const online = useApp((s) => s.connection === 'online');
+  useEffect(() => {
+    if (online) void loadMedia(filter);
+  }, [filter, online]);
+  const list = useMemo(() => mediaOf(items, filter), [items, filter]);
+  const open = item ? items[item] : undefined;
+
+  // An item opened from a link that is not loaded yet (older than the first page): load it.
+  useEffect(() => {
+    if (item && !items[item] && page?.more && !loading) void loadMedia(filter, { more: true });
+  }, [item, items, page, loading, filter]);
+
+  if (item && open) return <MediaDetail item={open} list={list} filter={filter} />;
+
+  const count = filter === 'all' ? counts.all : filter === 'saved' ? counts.saved : counts.videos;
+  const off = models && !models.image.length;
+  return (
+    <Panel as="main" className="pane-main create" aria-label="Create">
+      <PanelHeader size="lg">
+        <Text variant="headingMd" as="h1" leading="tight">
+          {FILTER_TITLES[filter]}
+        </Text>
+        {count ? <span className="board-head__count numeric">{filter === 'all' && counts.videos ? `${count - counts.videos} images · ${counts.videos} videos` : count}</span> : null}
+      </PanelHeader>
+      <div className="pane-scroll create-scroll">
+        {off ? (
+          <div className="create-off">
+            {/* Without keys nothing new can be made, but what was made stays to look at and download. */}
+            <Icon name="sparkle" size={16} />
+            <Text variant="bodyLg" weight="medium">
+              Image generation is not set up
+            </Text>
+            <Text variant="bodySm" tone="secondary">
+              Add GEMINI_API_KEY (Google, also for video) or OPENAI_API_KEY to the server’s .env.local, then restart Crew.
+            </Text>
+          </div>
+        ) : null}
+        {off && !list.length ? null : list.length === 0 && page ? (
+          <div className="create-empty">
+            <Text variant="bodySm" tone="secondary">
+              {filter === 'saved' ? 'Nothing saved yet. Press ♡ on an image to keep it here.' : filter === 'videos' ? 'No videos yet. Open an image and press Make video.' : 'Describe an image below to make your first one.'}
+            </Text>
+          </div>
+        ) : (
+          <MediaGrid items={list} />
+        )}
+        {error ? <Text tone="critical" variant="bodySm" className="create-error">{error}</Text> : null}
+        {page?.more ? <LoadMore loading={loading} onMore={() => void loadMedia(filter, { more: true })} /> : null}
+      </div>
+      {off ? null : (
+        <div className="create-dock">
+          <GenerateComposer />
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** Loads older ones as the end of the grid comes into view, or on a click. */
+function LoadMore({ loading, onMore }: { loading: boolean; onMore: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onMoreRef = useRef(onMore);
+  onMoreRef.current = onMore;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && onMoreRef.current(), { rootMargin: '400px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="create-more">
+      <Button size="slim" variant="tertiary" disabled={loading} onClick={onMore}>
+        {loading ? 'Loading…' : 'Show older'}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * A masonry grid that fills row by row: each tile goes to the shortest column (the ratios are
+ * known), so the newest are at the top.
+ */
+function MediaGrid({ items, tile }: { items: MediaItem[]; tile?: (i: MediaItem) => ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(4);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => setCols(Math.max(2, Math.min(6, Math.floor((el.clientWidth + 12) / 182))));
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const columns = useMemo(() => {
+    const out: MediaItem[][] = Array.from({ length: cols }, () => []);
+    const heights = new Array<number>(cols).fill(0);
+    for (const i of items) {
+      const [w, h] = i.aspectRatio.split(':').map(Number) as [number, number];
+      const c = heights.indexOf(Math.min(...heights));
+      out[c]!.push(i);
+      heights[c]! += h / w + 0.06;
+    }
+    return out;
+  }, [items, cols]);
+  return (
+    <div ref={ref} className="create-grid" style={{ '--create-cols': cols } as CSSProperties}>
+      {columns.map((col, c) => (
+        <div key={c} className="create-grid__col">
+          {col.map((i) => (tile ? <div key={i.id}>{tile(i)}</div> : <MediaTile key={i.id} item={i} />))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A preview from the cache (or made now). For a video: its source image. */
+function useThumb(id: string | undefined): string {
+  const [src, setSrc] = useState<{ id: string; url: string }>({ id: '', url: '' });
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    mediaThumb(id).then(
+      (url) => live && setSrc({ id, url }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return id && src.id === id ? src.url : '';
+}
+
+function useFull(id: string | undefined): string {
+  const [src, setSrc] = useState<{ id: string; url: string }>({ id: '', url: '' });
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    mediaFull(id).then(
+      (url) => live && setSrc({ id, url }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return id && src.id === id ? src.url : '';
+}
+
+function MediaTile({ item, onOpen }: { item: MediaItem; onOpen?: () => void }) {
+  const ready = item.status === 'ready';
+  const video = item.kind === 'video';
+  // A video's tile shows the image it was made from; the video plays when it is opened.
+  const poster = useMedia((s) => posterOf(item, s.items));
+  const thumb = useThumb(ready ? poster : undefined);
+  const [busy, setBusy] = useState(false);
+  const open = onOpen ?? (() => navigate({ name: 'create', filter: currentFilter(), item: item.id }));
+  return (
+    <div className={cx('create-tile', `create-tile--${item.status}`, busy && 'is-busy')} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
+      {item.status === 'pending' ? (
+        <span className="create-tile__making">
+          <Spinner size={12} label="Making" />
+          {video ? 'Making video, about a minute…' : 'Making…'}
+          <Button size="slim" variant="plain" className="create-tile__cancel" onClick={() => void deleteMedia(item.id).catch((err: Error) => toast.error({ title: 'Could not cancel it', description: err.message }))}>
+            Cancel
+          </Button>
+        </span>
+      ) : item.status === 'failed' ? (
+        <span className="create-tile__failed">
+          <Icon name="alert" size={14} />
+          <span>{item.error ?? 'This one failed.'}</span>
+          <Button size="slim" variant="plain" onClick={() => void deleteMedia(item.id).catch((err: Error) => toast.error({ title: 'Could not remove it', description: err.message }))}>
+            Remove
+          </Button>
+        </span>
+      ) : (
+        <button type="button" className="create-tile__open cr-focusable" aria-label={`Open ${mediaTitle(item)}`} onClick={open}>
+          {thumb ? <img src={thumb} alt="" draggable={false} /> : <span className="create-tile__loading" />}
+          {video ? (
+            <span className="create-tile__badge">
+              <Icon name="play" size={11} />
+              {item.durationSeconds ? `${item.durationSeconds}s` : 'Video'}
+            </span>
+          ) : null}
+        </button>
+      )}
+      {ready ? (
+        <div className="create-tile__actions">
+          <SaveButton item={item} />
+          <PinButton onBusy={setBusy} suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const pinWhat = (item: MediaItem) => ({ media: item.id, source: { mediaId: item.id, ...(item.prompt ? { prompt: item.prompt.slice(0, 200) } : {}) } });
+
+function currentFilter(): MediaFilter | undefined {
+  const m = /^#create\/(saved|videos)/.exec(location.hash);
+  return (m?.[1] as MediaFilter | undefined) ?? undefined;
+}
+
+function SaveButton({ item, labelled }: { item: MediaItem; labelled?: boolean }) {
+  const toggle = () => void saveMedia(item.id, !item.saved).catch((err: Error) => toast.error({ title: 'Could not save it', description: err.message }));
+  if (labelled) {
+    return (
+      <button type="button" className={cx('create-action cr-focusable', item.saved && 'is-saved')} onClick={toggle}>
+        <Icon name="heart" size={14} />
+        {item.saved ? 'Saved' : 'Save'}
+      </button>
+    );
+  }
+  return (
+    <Tip content={item.saved ? 'Saved: press to unsave' : 'Save'}>
+      <button type="button" className={cx('create-save cr-focusable', item.saved && 'is-saved')} aria-pressed={item.saved} aria-label={item.saved ? 'Unsave' : 'Save'} onClick={toggle}>
+        <Icon name="heart" size={13} />
+      </button>
+    </Tip>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The sidebar beside Create
+
+export function CreateSidebar({ onSelect }: { onSelect?: () => void }) {
+  const view = useApp((s) => s.view);
+  const counts = useMedia((s) => s.counts);
+  const items = useMedia((s) => s.items);
+  const online = useApp((s) => s.connection === 'online');
+  useEffect(() => {
+    if (online) void loadMedia('all');
+  }, [online]);
+  const filter = view.name === 'create' ? (view.filter ?? 'all') : null;
+  const pick = (f: MediaFilter) => {
+    onSelect?.();
+    navigate({ name: 'create', ...(f === 'all' ? {} : { filter: f }) });
+  };
+  // What is being made: one row per request.
+  const making = useMemo(() => {
+    const jobs = new Map<string, MediaItem[]>();
+    for (const i of Object.values(items)) if (i.status === 'pending') jobs.set(i.jobId, [...(jobs.get(i.jobId) ?? []), i]);
+    return [...jobs.values()].sort((a, b) => b[0]!.createdAt - a[0]!.createdAt);
+  }, [items]);
+  const count = (n: number) => (n ? <span className="sidebar-nav-count numeric">{n}</span> : null);
+  return (
+    <>
+      <section className="sidebar-group" aria-label="What Create shows">
+        <NavItem icon="gallery" label="All" selected={filter === 'all'} suffix={count(counts.all)} onClick={() => pick('all')} />
+        <NavItem icon="heart" label="Saved" selected={filter === 'saved'} suffix={count(counts.saved)} onClick={() => pick('saved')} />
+        <NavItem icon="play" label="Videos" selected={filter === 'videos'} suffix={count(counts.videos)} onClick={() => pick('videos')} />
+      </section>
+      {making.length ? (
+        <>
+          <div className="sidebar-section">
+            <span>Making now</span>
+          </div>
+          <section className="sidebar-group" aria-label="Making now">
+            {making.map((job) => (
+              <button
+                key={job[0]!.jobId}
+                type="button"
+                className="create-making-row cr-focusable"
+                onClick={() => {
+                  onSelect?.();
+                  navigate({ name: 'create' });
+                }}
+              >
+                <Spinner size={11} label="Making" />
+                <span className="create-making-row__text">{mediaTitle(job[0]!)}</span>
+                {job.length > 1 ? <span className="sidebar-nav-count numeric">{job.length}</span> : null}
+              </button>
+            ))}
+          </section>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The composer: here at the bottom of Create, and in a board's chat (Generate)
+
+interface ComposerRef {
+  key: string;
+  ref: MediaRef;
+  /** Preview. */
+  url: string;
+  name: string;
+  /** A blob: URL this composer made (revoked when it goes). */
+  own?: boolean;
+}
+
+let refKeys = 0;
+
+export function GenerateComposer({ board, autoFocus }: { board?: string; autoFocus?: boolean }) {
+  const models = useMedia((s) => s.models);
+  const editing = useMedia((s) => s.editing);
+  const online = useApp((s) => s.connection === 'online');
+  const [text, setText] = useState('');
+  const [choices, setChoices] = useState<ComposerChoices>(() => loadChoices(models));
+  const [source, setSource] = useState<ComposerRef | null>(null);
+  const [refs, setRefs] = useState<ComposerRef[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  // On a board, the picked pins go along as references.
+  const picks = useLivePicks(board ?? '');
+  const boardRefs = board ? picks : [];
+
+  useEffect(() => {
+    if (!models) void loadMedia('all');
+  }, [models]);
+  // The models arrived (or changed): a kept choice the server no longer offers falls back.
+  useEffect(() => {
+    if (models && !models.image.some((m) => m.id === choices.model)) setChoices((c) => ({ ...c, model: models.defaultImage ?? '' }));
+  }, [models]); // eslint-disable-line react-hooks/exhaustive-deps
+  const choose = (patch: Partial<ComposerChoices>) =>
+    setChoices((c) => {
+      const next = { ...c, ...patch };
+      saveChoices(next);
+      return next;
+    });
+
+  // Change… in the detail view: this image becomes the one to edit, in its ratio.
+  useEffect(() => {
+    if (!editing || board) return;
+    let live = true;
+    void mediaThumb(editing.id).then((url) => {
+      if (!live) return;
+      // Taken only once it is in the composer (an effect that ran twice must not lose it).
+      editInComposer(null);
+      setSource({ key: `r${++refKeys}`, ref: { media: editing.id }, url, name: mediaTitle(editing) });
+      choose({ aspectRatio: editing.aspectRatio });
+      requestAnimationFrame(() => area.current?.focus());
+    });
+    return () => {
+      live = false;
+    };
+  }, [editing, board]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Previews made here go when they are removed, or when the composer goes.
+  const ownUrls = useRef(new Set<string>());
+  useEffect(() => () => ownUrls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  const drop = (r: ComposerRef | null) => {
+    if (r?.own) {
+      URL.revokeObjectURL(r.url);
+      ownUrls.current.delete(r.url);
+    }
+  };
+
+  const total = refs.length + (source ? 1 : 0) + boardRefs.length;
+  const addFiles = async (files: File[]) => {
+    setError('');
+    const images = files.filter((f) => IMAGE_TYPES.includes(f.type));
+    if (images.length < files.length) setError('Only PNG, JPEG and WebP images can be used here.');
+    const room = Math.max(0, 8 - total);
+    if (images.length > room) setError('Use at most 8 images to work from.');
+    const added: ComposerRef[] = [];
+    for (const f of images.slice(0, room)) {
+      const small = await shrinkImage(f);
+      const url = URL.createObjectURL(small);
+      ownUrls.current.add(url);
+      added.push({ key: `r${++refKeys}`, ref: { upload: { name: small.name, mime: small.type, data: await blobBase64(small) } }, url, name: f.name, own: true });
+    }
+    setRefs((r) => [...r, ...added]);
+  };
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...e.clipboardData.files];
+    if (!files.length) return;
+    e.preventDefault();
+    void addFiles(files);
+  };
+  const dropProps = {
+    onDragOver: (e: DragEvent) => {
+      if ([...e.dataTransfer.items].some((i) => i.kind === 'file')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    onDrop: (e: DragEvent) => {
+      if (!e.dataTransfer.files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void addFiles([...e.dataTransfer.files]);
+    },
+  };
+
+  const submit = async () => {
+    const prompt = text.trim();
+    if (!prompt || busy || !choices.model) return;
+    setBusy(true);
+    setError('');
+    try {
+      await generateImages({
+        prompt,
+        model: choices.model,
+        aspectRatio: choices.aspectRatio,
+        imageSize: choices.imageSize,
+        count: choices.count,
+        ...(source ? { source: source.ref } : {}),
+        references: [...refs.map((r) => r.ref), ...boardRefs.map((file) => ({ board: board!, file }))],
+        ...(board ? { board } : {}),
+      });
+      setText('');
+      if (!board) navigate({ name: 'create' });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modelOptions = (models?.image ?? []).map((m) => ({ value: m.id, label: m.label, group: m.provider === 'openai' ? 'OpenAI' : 'Google' }));
+  const disabled = !online || !models?.image.length;
+  return (
+    <div className="create-composer" {...dropProps}>
+      {source || refs.length ? (
+        <div className="attach-tray create-refs" role="group" aria-label="Images to work from">
+          {source ? (
+            <span className="attach-thumb create-ref create-ref--source" title={source.name}>
+              <img src={source.url} alt="" />
+              <span className="create-ref__label">Editing</span>
+              <IconButton
+                icon="close"
+                iconSize={12}
+                label="Stop editing this image"
+                className="attach-remove"
+                onClick={() => {
+                  drop(source);
+                  setSource(null);
+                }}
+              />
+            </span>
+          ) : null}
+          {refs.map((r) => (
+            <span key={r.key} className="attach-thumb create-ref" title={r.name}>
+              <img src={r.url} alt="" />
+              <IconButton
+                icon="close"
+                iconSize={12}
+                label={`Leave out ${r.name}`}
+                className="attach-remove"
+                onClick={() => {
+                  drop(r);
+                  setRefs((list) => list.filter((x) => x.key !== r.key));
+                }}
+              />
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {error ? (
+        <Text tone="critical" variant="bodySm" className="create-composer__error">
+          {error}
+        </Text>
+      ) : null}
+      <Composer
+        ref={area}
+        size="tall"
+        autoFocus={autoFocus}
+        label="Describe the image"
+        value={text}
+        onChange={setText}
+        onSubmit={() => void submit()}
+        onPaste={onPaste}
+        disabled={disabled}
+        placeholder={
+          source ? 'What should change in this image?' : board && boardRefs.length ? 'Describe the image to make from the picked pins…' : 'Describe the image, the camera feel and the background…'
+        }
+        leading={
+          <>
+            <input
+              ref={input}
+              type="file"
+              accept={IMAGE_TYPES.join(',')}
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) void addFiles([...e.target.files]);
+                e.target.value = '';
+              }}
+            />
+            <IconButton icon="plus" label="Add images to work from" title="Add images to work from (or paste / drop them)" disabled={disabled} onClick={() => input.current?.click()} />
+          </>
+        }
+        trailing={
+          <span className="create-settings">
+            {modelOptions.length > 1 ? (
+              <ChipSelect label="Model" value={choices.model} options={modelOptions} onChange={(model) => choose({ model })} disabled={disabled} />
+            ) : null}
+            <ChipSelect<MediaRatio> label="Shape" value={choices.aspectRatio} options={MEDIA_RATIOS.map((r) => ({ value: r, label: r }))} onChange={(aspectRatio) => choose({ aspectRatio })} disabled={disabled} />
+            <ChipSelect
+              label="How many"
+              value={String(choices.count) as '1' | '2' | '3' | '4'}
+              options={(['1', '2', '3', '4'] as const).map((n) => ({ value: n, label: n === '1' ? '1 image' : `${n} images` }))}
+              display={String(choices.count)}
+              onChange={(n) => choose({ count: Number(n) })}
+              disabled={disabled}
+            />
+            <ChipSelect<MediaImageSize>
+              label="Size"
+              value={choices.imageSize}
+              options={[
+                { value: '1K', label: '1K' },
+                { value: '2K', label: '2K' },
+                { value: '4K', label: '4K (slower)' },
+              ]}
+              display={choices.imageSize}
+              onChange={(imageSize) => choose({ imageSize })}
+              disabled={disabled}
+            />
+            <Button variant="primary" size="slim" icon="sparkle" disabled={disabled || busy || !text.trim()} onClick={() => void submit()}>
+              {busy ? 'Starting…' : `Generate ${choices.count}`}
+            </Button>
+          </span>
+        }
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// One image or video, in full
+
+function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[]; filter: MediaFilter }) {
+  const items = useMedia((s) => s.items);
+  const models = useMedia((s) => s.models);
+  const people = useApp((s) => s.people);
+  const me = useApp((s) => s.me);
+  const threads = useApp((s) => s.threads);
+  const now = useNow(60_000);
+  const video = item.kind === 'video';
+  const full = useFull(item.status === 'ready' ? item.id : undefined);
+  const [making, setMaking] = useState<'video' | 'change' | null>(null);
+  const [busy, setBusy] = useState('');
+  const back = () => navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }) });
+  const go = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }), item: to.id });
+  const ready = list.filter((i) => i.status === 'ready');
+  const at = ready.findIndex((i) => i.id === item.id);
+
+  // ← and → step through the grid, Esc goes back to it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (e.key === 'ArrowLeft') go(ready[at - 1]);
+      else if (e.key === 'ArrowRight') go(ready[at + 1]);
+      else if (e.key === 'Escape') back();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // Its versions: what it was made from, what was made with it, and those made alongside it.
+  const versions = useMemo(() => {
+    const all = Object.values(items).filter((i) => i.status !== 'failed');
+    const root = item.sourceId ? items[item.sourceId] : undefined;
+    const set = new Map<string, MediaItem>();
+    if (root) set.set(root.id, root);
+    for (const i of all) if (i.jobId === item.jobId || i.sourceId === item.id || (item.sourceId && i.sourceId === item.sourceId)) set.set(i.id, i);
+    set.set(item.id, item);
+    return [...set.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  }, [items, item]);
+
+  const run = async (label: string, f: () => Promise<unknown>, done?: string) => {
+    setBusy(label);
+    try {
+      await f();
+      if (done) toast({ title: done });
+    } catch (err) {
+      toast.error({ title: `Could not ${label.toLowerCase()}`, description: (err as Error).message });
+    } finally {
+      setBusy('');
+    }
+  };
+  const derived = (title: string) => (made: MediaItem[]) => {
+    toast({ title, action: { label: 'Show', onAction: () => navigate({ name: 'create' }) } });
+    return made;
+  };
+
+  const download = () =>
+    run('Download', async () => {
+      const blob = await mediaBlob(item.id);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${mediaTitle(item).slice(0, 60).replace(/[^\w -]+/g, '').trim() || 'image'}.${item.mime?.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    });
+  const copy = () =>
+    run(
+      'Copy',
+      async () => {
+        const blob = await mediaBlob(item.id);
+        // The clipboard takes PNG: anything else is drawn into one first.
+        const png =
+          blob.type === 'image/png'
+            ? blob
+            : await (async () => {
+                const bmp = await createImageBitmap(blob);
+                const c = new OffscreenCanvas(bmp.width, bmp.height);
+                c.getContext('2d')!.drawImage(bmp, 0, 0);
+                bmp.close();
+                return c.convertToBlob({ type: 'image/png' });
+              })();
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      },
+      'Image copied',
+    );
+  const remove = () =>
+    run('Delete', async () => {
+      const next = ready[at + 1] ?? ready[at - 1];
+      await deleteMedia(item.id);
+      if (next) go(next);
+      else back();
+    });
+
+  const board = item.boardId ? threads[item.boardId] : undefined;
+  const by = item.by && me ? (item.by === me.toLowerCase() ? 'You' : personName(item.by, people)) : null;
+  const modelLabel = models?.image.find((m) => m.id === item.model)?.label ?? (video ? 'Gemini Omni' : item.model);
+  return (
+    <Panel as="main" className="pane-main create create--detail" aria-label={mediaTitle(item)}>
+      <PanelHeader size="lg">
+        <Button size="slim" variant="plain" icon="chevronLeft" onClick={back}>
+          {FILTER_TITLES[filter]}
+        </Button>
+        <Text variant="headingMd" as="h1" leading="tight" truncate>
+          {mediaTitle(item)}
+        </Text>
+        <span className="cr-spacer" />
+        <IconButton icon="chevronLeft" tone="outline" label="Previous" disabled={at <= 0} onClick={() => go(ready[at - 1])} />
+        <IconButton icon="chevronRight" tone="outline" label="Next" disabled={at < 0 || at >= ready.length - 1} onClick={() => go(ready[at + 1])} />
+      </PanelHeader>
+      <div className="create-detail">
+        <div className="create-detail__stage">
+          {item.status === 'pending' ? (
+            <span className="create-tile__making">
+              <Spinner size={14} label="Making" />
+              {video ? 'Making video, about a minute…' : 'Making…'}
+            </span>
+          ) : item.status === 'failed' ? (
+            <span className="create-tile__failed">
+              <Icon name="alert" size={14} />
+              {item.error}
+            </span>
+          ) : !full ? (
+            <Spinner size={14} label="Loading" />
+          ) : video ? (
+            <video key={full} src={full} controls autoPlay loop playsInline style={{ aspectRatio: ratioCss(item.aspectRatio) }} />
+          ) : (
+            <img src={full} alt={mediaTitle(item)} style={{ aspectRatio: ratioCss(item.aspectRatio) }} />
+          )}
+        </div>
+        <aside className="create-detail__side">
+          {item.status === 'ready' ? (
+            <div className="create-actions">
+              <PinButton className="create-pin" suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
+              <SaveButton item={item} labelled />
+              {video ? (
+                <>
+                  <Action icon="edit" label="What should change…" pressed={making === 'change'} onClick={() => setMaking(making === 'change' ? null : 'change')} />
+                  {making === 'change' ? <ChangeVideo item={item} onDone={() => setMaking(null)} /> : null}
+                  {item.resolution !== '4k' ? (
+                    <>
+                      {item.resolution !== '1080p' ? (
+                        <Action
+                          icon="expand"
+                          label="Upscale to 1080p"
+                          busy={busy === 'Upscale'}
+                          onClick={() => void run('Upscale', () => deriveMedia(item.id, { task: 'video-upscale', resolution: '1080p' }).then(derived('Upscaling to 1080p…')))}
+                        />
+                      ) : null}
+                      <Action
+                        icon="expand"
+                        label="Upscale to 4K"
+                        busy={busy === 'Upscale 4K'}
+                        onClick={() => void run('Upscale 4K', () => deriveMedia(item.id, { task: 'video-upscale', resolution: '4k' }).then(derived('Upscaling to 4K…')))}
+                      />
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Action
+                    icon="edit"
+                    label="Change…"
+                    onClick={() => {
+                      editInComposer(item);
+                      back();
+                    }}
+                  />
+                  <Action
+                    icon="gallery"
+                    label="Make 4 variations"
+                    busy={busy === 'Make variations'}
+                    onClick={() => void run('Make variations', () => deriveMedia(item.id, { task: 'variations' }).then(derived('Making 4 variations…')))}
+                  />
+                  {item.imageSize !== '4K' ? (
+                    <Action
+                      icon="expand"
+                      label="Upscale to 4K"
+                      busy={busy === 'Upscale'}
+                      onClick={() => void run('Upscale', () => deriveMedia(item.id, { task: 'upscale' }).then(derived('Upscaling to 4K…')))}
+                    />
+                  ) : null}
+                  {models?.video ? <Action icon="play" label="Make video…" pressed={making === 'video'} onClick={() => setMaking(making === 'video' ? null : 'video')} /> : null}
+                  {making === 'video' ? <MakeVideo item={item} onDone={() => setMaking(null)} /> : null}
+                  <Action icon="copy" label="Copy image" busy={busy === 'Copy'} onClick={() => void copy()} />
+                </>
+              )}
+              <Action icon="download" label="Download" busy={busy === 'Download'} onClick={() => void download()} />
+              <Action icon="trash" label="Delete" tone="critical" busy={busy === 'Delete'} onClick={() => void remove()} />
+            </div>
+          ) : (
+            <div className="create-actions">
+              <Action icon="trash" label={item.status === 'pending' ? 'Cancel' : 'Remove'} tone="critical" onClick={() => void remove()} />
+            </div>
+          )}
+          {item.prompt ? <p className="create-prompt">{item.prompt}</p> : null}
+          <dl className="create-meta">
+            <dt>Model</dt>
+            <dd>{modelLabel}</dd>
+            <dt>Shape</dt>
+            <dd>
+              {item.aspectRatio}
+              {video ? ` · ${item.durationSeconds ?? 6}s · ${item.resolution ?? '720p'}${item.sound ? ' · sound' : ''}` : item.imageSize ? ` · ${item.imageSize}` : ''}
+            </dd>
+            {item.references ? (
+              <>
+                <dt>From</dt>
+                <dd>
+                  {item.references} reference image{item.references === 1 ? '' : 's'}
+                </dd>
+              </>
+            ) : null}
+            {board ? (
+              <>
+                <dt>Board</dt>
+                <dd>
+                  <button type="button" className="create-link cr-focusable" onClick={() => navigate({ name: 'thread', threadId: board.id })}>
+                    {board.title}
+                  </button>
+                </dd>
+              </>
+            ) : null}
+            <dt>Made</dt>
+            <dd>
+              {age(item.createdAt, now)}
+              {by ? ` by ${by}` : ''}
+            </dd>
+          </dl>
+          {versions.length > 1 ? (
+            <div className="create-versions">
+              <Text variant="caption" tone="secondary">
+                Versions
+              </Text>
+              <div className="create-versions__row">
+                {versions.map((v) => (
+                  <VersionThumb key={v.id} item={v} current={v.id === item.id} onOpen={() => go(v)} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </aside>
+      </div>
+    </Panel>
+  );
+}
+
+function VersionThumb({ item, current, onOpen }: { item: MediaItem; current: boolean; onOpen: () => void }) {
+  const poster = useMedia((s) => posterOf(item, s.items));
+  const thumb = useThumb(item.status === 'ready' ? poster : undefined);
+  return (
+    <button type="button" className={cx('create-version cr-focusable', current && 'is-current')} aria-label={mediaTitle(item)} aria-current={current || undefined} onClick={onOpen} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
+      {item.status === 'pending' ? <Spinner size={11} label="Making" /> : thumb ? <img src={thumb} alt="" /> : null}
+      {item.kind === 'video' ? <Icon name="play" size={11} /> : null}
+    </button>
+  );
+}
+
+function Action({ icon, label, onClick, busy, pressed, tone }: { icon: Parameters<typeof Icon>[0]['name']; label: string; onClick: () => void; busy?: boolean; pressed?: boolean; tone?: 'critical' }) {
+  return (
+    <button type="button" className={cx('create-action cr-focusable', tone === 'critical' && 'create-action--critical', pressed && 'is-pressed')} aria-expanded={pressed} disabled={busy} onClick={onClick}>
+      {busy ? <Spinner size={12} label="Working" /> : <Icon name={icon} size={14} />}
+      {label}
+    </button>
+  );
+}
+
+function MakeVideo({ item, onDone }: { item: MediaItem; onDone: () => void }) {
+  const [ratio, setRatio] = useState<'9:16' | '16:9'>(item.aspectRatio === '16:9' ? '16:9' : '9:16');
+  const [seconds, setSeconds] = useState<'4' | '6' | '8' | '10'>('6');
+  const [sound, setSound] = useState(false);
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await deriveMedia(item.id, { task: 'video', prompt, aspectRatio: ratio, durationSeconds: Number(seconds), sound });
+      toast({ title: 'Making the video, about a minute…', action: { label: 'Show', onAction: () => navigate({ name: 'create', filter: 'videos' }) } });
+      onDone();
+    } catch (err) {
+      toast.error({ title: 'Could not make the video', description: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="create-subform"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <TextField label="Direction (optional)" showLabel value={prompt} onChange={setPrompt} placeholder="Slow push in, steam rising" autoFocus />
+      <div className="create-subform__row">
+        <SegmentedControl<'9:16' | '16:9'>
+          label="Format"
+          value={ratio}
+          onValueChange={setRatio}
+          items={[
+            { value: '9:16', label: '9:16' },
+            { value: '16:9', label: '16:9' },
+          ]}
+        />
+        <ChipSelect<'4' | '6' | '8' | '10'> label="Length" value={seconds} options={(['4', '6', '8', '10'] as const).map((s) => ({ value: s, label: `${s} seconds` }))} display={`${seconds}s`} onChange={setSeconds} />
+      </div>
+      <label className="create-subform__switch">
+        <Switch checked={sound} onChange={setSound} label="Sound" />
+        <span>Sound</span>
+      </label>
+      <Button type="submit" variant="primary" size="slim" disabled={busy}>
+        {busy ? 'Starting…' : 'Make video'}
+      </Button>
+    </form>
+  );
+}
+
+function ChangeVideo({ item, onDone }: { item: MediaItem; onDone: () => void }) {
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!prompt.trim()) return;
+    setBusy(true);
+    try {
+      await deriveMedia(item.id, { task: 'video-change', prompt });
+      toast({ title: 'Changing the video, about a minute…' });
+      onDone();
+    } catch (err) {
+      toast.error({ title: 'Could not change the video', description: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="create-subform"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <TextField label="What should change" showLabel value={prompt} onChange={setPrompt} placeholder="Slower, and no camera shake" autoFocus />
+      <Button type="submit" variant="primary" size="slim" disabled={busy || !prompt.trim()}>
+        {busy ? 'Starting…' : 'Change video'}
+      </Button>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// On a board
+
+/** Images being made for a board: placeholders at the top of its grid until they land as pins. */
+export function BoardMaking({ board }: { board: string }) {
+  const items = useMedia((s) => s.items);
+  const making = useMemo(() => Object.values(items).filter((i) => i.boardId === board && i.status !== 'ready'), [items, board]);
+  return (
+    <>
+      {making.map((i) => (
+        <div key={i.id} className="pin-card create-board-tile">
+          <MediaTile item={i} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** A board's chat: write to the lead, or make images (with the picked pins). */
+export function BoardModeSwitch({ value, onChange }: { value: 'chat' | 'generate'; onChange: (v: 'chat' | 'generate') => void }) {
+  return (
+    <div className="create-mode-switch">
+    <SegmentedControl<'chat' | 'generate'>
+      label="Chat or generate"
+      value={value}
+      onValueChange={onChange}
+      items={[
+        { value: 'chat', label: 'Chat' },
+        {
+          value: 'generate',
+          label: (
+            <span className="create-mode-label">
+              <Icon name="sparkle" size={12} />
+              Generate
+            </span>
+          ),
+        },
+      ]}
+    />
+    </div>
+  );
+}
+
+

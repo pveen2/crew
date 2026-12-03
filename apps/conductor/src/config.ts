@@ -35,6 +35,8 @@ export const paths = {
   repos: join(CREW_HOME, 'repos'),
   /** Images the owner attached, per thread. Agents get copies in their own attachments/ folder. */
   attachments: join(CREW_HOME, 'attachments'),
+  /** Images and videos made in Create. Agents never see this folder. */
+  media: join(CREW_HOME, 'media'),
   /** Separate engine configuration folders, signed in once with `pnpm crew login`. */
   engines: {
     claude: join(ENGINES, 'claude'),
@@ -76,6 +78,7 @@ export function ensureDirs(): void {
     paths.run,
     paths.repos,
     paths.attachments,
+    paths.media,
     paths.engines.claude,
     paths.engines.codex,
     paths.engines.codexHome,
@@ -151,6 +154,10 @@ export function denyPaths(): string[] {
     dirname(paths.engines.antigravityHome),
     paths.run,
     paths.attachments,
+    // Create's images and videos: an agent sees one only once it is pinned to its board.
+    paths.media,
+    // The Mac app's settings, which can hold keys for the conductor (env).
+    join(paths.home, 'app.json'),
     paths.info,
     paths.db,
     `${paths.db}-wal`,

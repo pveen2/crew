@@ -5035,3 +5035,448 @@ body,
   border-radius: var(--cr-radius-350);
   font-size: var(--cr-font-size-400);
 }
+
+/* ---------------------------------------------------------------- Create (Create.tsx) */
+
+.create {
+  position: relative;
+}
+.create-scroll {
+  padding: var(--cr-space-400) var(--cr-space-400) 220px;
+}
+/* A masonry that fills row by row: columns made in code, each tile in the shortest. */
+.create-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--create-cols, 4), minmax(0, 1fr));
+  gap: var(--cr-space-300);
+  align-items: start;
+}
+.create-grid__col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-300);
+  min-width: 0;
+}
+.create-tile {
+  position: relative;
+  width: 100%;
+  border-radius: var(--cr-radius-500);
+  overflow: hidden;
+  background: var(--cr-color-bg-surface-secondary);
+}
+.create-tile--pending {
+  background: linear-gradient(100deg, var(--cr-color-bg-skeleton) 30%, var(--cr-color-bg-surface-secondary) 50%, var(--cr-color-bg-skeleton) 70%);
+  background-size: 300% 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .create-tile--pending {
+    animation: create-shimmer 1.6s linear infinite;
+  }
+}
+@keyframes create-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+.create-tile__making,
+.create-tile__failed {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cr-space-150);
+  padding: var(--cr-space-300);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+  text-align: center;
+}
+.create-tile__failed {
+  color: var(--cr-color-text-critical);
+}
+.create-tile__failed span {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.create-tile__open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.create-tile__open img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.create-tile__loading {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--cr-color-bg-skeleton);
+}
+.create-tile__badge {
+  position: absolute;
+  left: var(--cr-space-200);
+  bottom: var(--cr-space-200);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  height: 20px;
+  padding: 0 var(--cr-space-200);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-overlay-control);
+  color: var(--cr-color-text-on-overlay);
+  font-size: var(--cr-font-size-288);
+  font-weight: var(--cr-font-weight-medium);
+}
+/* Save and Pin over an image: while hovered (or focused, busy, or on touch). */
+.create-tile__actions {
+  position: absolute;
+  top: var(--cr-space-200);
+  right: var(--cr-space-200);
+  display: flex;
+  gap: var(--cr-space-100);
+  opacity: 0;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.create-tile:hover .create-tile__actions,
+.create-tile__actions:focus-within,
+.create-tile.is-busy .create-tile__actions,
+.create-tile__actions:has(.create-save.is-saved) {
+  opacity: 1;
+}
+@media (hover: none) {
+  .create-tile__actions {
+    opacity: 1;
+  }
+}
+.create-save {
+  display: inline-grid;
+  place-items: center;
+  width: var(--cr-height-control-sm);
+  height: var(--cr-height-control-sm);
+  border: 0;
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-overlay-control);
+  backdrop-filter: blur(8px);
+  color: var(--cr-color-text-on-overlay);
+  box-shadow: var(--cr-shadow-overlay);
+  cursor: pointer;
+}
+.create-save:hover {
+  background: var(--cr-color-bg-overlay-control-hover);
+}
+.create-save.is-saved .cr-icon path,
+.create-action.is-saved .cr-icon path {
+  fill: currentColor;
+}
+.create-off,
+.create-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cr-space-200);
+  max-width: 420px;
+  margin: var(--cr-space-1000) auto 0;
+  color: var(--cr-color-text-tertiary);
+  text-align: center;
+}
+.create-error {
+  margin-top: var(--cr-space-300);
+}
+.create-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--cr-space-400) 0 0;
+}
+
+/* The composer, floating over the bottom of the grid. */
+.create-dock {
+  position: absolute;
+  left: 50%;
+  bottom: var(--cr-space-400);
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 2 * var(--cr-space-400)));
+  z-index: 5;
+}
+.create-dock .cr-composer {
+  box-shadow: var(--cr-shadow-overlay);
+}
+.create-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-200);
+  min-width: 0;
+}
+.create-composer .cr-composer--tall textarea {
+  min-height: calc(var(--cr-height-control-xl) * 1.5);
+}
+.create-composer__error {
+  padding: 0 var(--cr-space-200);
+}
+.create-settings {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--cr-space-100);
+  margin-left: auto;
+}
+.create-settings .cr-button {
+  margin-left: var(--cr-space-100);
+}
+.create-refs {
+  padding: 0 var(--cr-space-100);
+}
+.create-ref {
+  width: 52px;
+  height: 52px;
+}
+.create-ref--source {
+  box-shadow: 0 0 0 2px var(--cr-color-text);
+}
+.create-ref__label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1px 0;
+  background: var(--cr-color-bg-overlay-control);
+  color: var(--cr-color-text-on-overlay);
+  font-size: 10px;
+  font-weight: var(--cr-font-weight-semibold);
+  text-align: center;
+}
+.create-mode-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+}
+
+/* The sidebar's "Making now" rows. */
+.create-making-row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  width: 100%;
+  height: var(--cr-height-nav);
+  padding: 0 var(--cr-space-200);
+  border: 0;
+  border-radius: var(--cr-radius-300);
+  background: none;
+  color: var(--cr-color-text-sidebar);
+  font: inherit;
+  font-size: var(--cr-font-size-350);
+  text-align: left;
+  cursor: pointer;
+}
+.create-making-row:hover {
+  background: var(--cr-color-bg-fill-hover);
+}
+.create-making-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One image or video in full: the stage, and its actions written out beside it. */
+.create-detail {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+.create-detail__stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--cr-space-600);
+  background: var(--cr-color-bg-surface-secondary);
+  position: relative;
+}
+.create-detail__stage img,
+.create-detail__stage video {
+  max-width: 100%;
+  max-height: calc(100vh - 160px);
+  border-radius: var(--cr-radius-500);
+  box-shadow: 0 8px 30px var(--cr-black-alpha-06);
+  object-fit: contain;
+}
+.create-detail__side {
+  flex: 0 0 300px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-400);
+  padding: var(--cr-space-400);
+  border-left: 1px solid var(--cr-color-border-subtle);
+  overflow-y: auto;
+}
+.create-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.create-pin {
+  align-self: flex-start;
+  margin-bottom: var(--cr-space-200);
+}
+.create-action {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-250);
+  height: 32px;
+  padding: 0 var(--cr-space-200);
+  border: 0;
+  border-radius: var(--cr-radius-300);
+  background: none;
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-338);
+  text-align: left;
+  cursor: pointer;
+}
+.create-action .cr-icon {
+  color: var(--cr-color-text-secondary);
+}
+.create-action:hover,
+.create-action.is-pressed {
+  background: var(--cr-color-bg-fill-hover);
+}
+.create-action--critical,
+.create-action--critical .cr-icon {
+  color: var(--cr-color-text-critical);
+}
+.create-action:disabled {
+  opacity: var(--cr-opacity-disabled);
+  cursor: default;
+}
+.create-subform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-250);
+  margin: var(--cr-space-100) 0 var(--cr-space-200) var(--cr-space-200);
+  padding: var(--cr-space-300);
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface-secondary);
+}
+.create-subform__row {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+}
+.create-subform__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  font-size: var(--cr-font-size-325);
+}
+.create-subform .cr-button {
+  align-self: flex-start;
+}
+.create-prompt {
+  margin: 0;
+  padding: var(--cr-space-250) var(--cr-space-300);
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface-secondary);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-338);
+  line-height: var(--cr-line-height-normal);
+  white-space: pre-wrap;
+}
+.create-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--cr-space-100) var(--cr-space-300);
+  margin: 0;
+  font-size: var(--cr-font-size-313);
+}
+.create-meta dt {
+  color: var(--cr-color-text-tertiary);
+}
+.create-meta dd {
+  margin: 0;
+  color: var(--cr-color-text);
+}
+.create-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--cr-color-border-subtle);
+  cursor: pointer;
+}
+.create-versions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+}
+.create-versions__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cr-space-150);
+}
+.create-version {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-200);
+  overflow: hidden;
+  background: var(--cr-color-bg-surface-secondary);
+  cursor: pointer;
+}
+.create-version img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.create-version > .cr-icon {
+  position: relative;
+  color: #fff;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.6));
+}
+.create-version.is-current {
+  box-shadow: 0 0 0 2px var(--cr-color-text);
+}
+
+/* Being made for a board: a tile in its grid until it lands as a pin. */
+.create-board-tile .create-tile {
+  border-radius: 0;
+}
+@media (max-width: 760px) {
+  .create-detail {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .create-detail__side {
+    flex: 0 0 auto;
+    border-left: 0;
+    border-top: 1px solid var(--cr-color-border-subtle);
+  }
+}
+
+.create-mode-switch {
+  display: flex;
+}
+.create-mode-switch .cr-segmented {
+  flex: 0 0 auto;
+}

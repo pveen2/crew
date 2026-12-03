@@ -29,6 +29,7 @@ const store = new Store(paths.db, { attachments: paths.attachments });
 const runtime = new Runtime(store);
 pinnedTeamRoots = () => runtime.pinnedTeamRoots();
 const interrupted = runtime.recover();
+const unfinishedMedia = runtime.media.recover();
 
 // Pull requests merged or closed on GitHub itself: their Inbox items close too.
 const syncPullRequests = () => void runtime.syncPullRequests().catch((err) => console.warn(`Pull request check failed: ${(err as Error).message}`));
@@ -59,6 +60,9 @@ if (accessEnabled) console.log('  access: Cloudflare Access login required on ev
 console.log(`  agents: ${Object.values(crew.agents).map((a) => `${a.name}${a.isLead ? ' (lead)' : ''} ${a.engine}/${a.model}`).join(', ')}`);
 console.log(`  engine sign-in: ${sharedEngineHome ? 'SHARED with your personal ~/.claude and ~/.codex (dev mode)' : 'Crew\'s own (pnpm crew login claude|codex)'}`);
 if (interrupted) console.log(`  marked ${interrupted} running turn(s) as interrupted after the restart`);
+if (unfinishedMedia) console.log(`  marked ${unfinishedMedia} image(s) or video(s) being made as failed after the restart`);
+const media = runtime.media.models();
+console.log(`  create: ${media.image.length ? `${media.image.length} image model(s)${media.video ? ', video' : ''}${process.env.CREW_MEDIA_FAKE === '1' ? ' (fake)' : ''}` : 'off (no GEMINI_API_KEY or OPENAI_API_KEY)'}`);
 
 let stopping = false;
 async function stop(signal: string) {

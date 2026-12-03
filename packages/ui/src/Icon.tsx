@@ -45,6 +45,21 @@ const paths = {
     </>
   ),
   chats: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />,
+  /** Create: make images and videos. */
+  sparkle: (
+    <>
+      <path d="M11 3.5 12.7 8a2 2 0 0 0 1.2 1.2l4.6 1.8-4.6 1.8a2 2 0 0 0-1.2 1.2L11 18.5 9.3 14a2 2 0 0 0-1.2-1.2L3.5 11l4.6-1.8A2 2 0 0 0 9.3 8z" />
+      <path d="M19 15.5v5M16.5 18h5" />
+    </>
+  ),
+  /** Save an image (Create). */
+  heart: <path d="M12 20s-7.5-4.6-7.5-10.1A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z" />,
+  trash: (
+    <>
+      <path d="M4 7h16M10 11v6M14 11v6" />
+      <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </>
+  ),
   agents: (
     <>
       <circle cx="9" cy="8" r="3.5" />
