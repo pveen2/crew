@@ -86,6 +86,10 @@ body,
   flex-basis: var(--cr-width-sidebar-rail);
   width: var(--cr-width-sidebar-rail);
 }
+.sidebar--collapsed.sidebar--peeking {
+  overflow: visible;
+  z-index: 40;
+}
 .sidebar-rail {
   flex: 0 0 var(--cr-width-sidebar-rail);
   width: var(--cr-width-sidebar-rail);
@@ -115,6 +119,31 @@ body,
 .sidebar--collapsed .sidebar-panel {
   opacity: 0;
   pointer-events: none;
+}
+/* Folded rail hover: the real panel glides out over the workspace edge without reflowing it. */
+.sidebar--collapsed.sidebar--peeking .sidebar-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--cr-width-sidebar-rail);
+  width: var(--cr-width-sidebar);
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--cr-color-bg-sidebar);
+  border-left: 1px solid var(--cr-color-border-sidebar-divider);
+  border-radius: 0 var(--cr-radius-400) var(--cr-radius-400) 0;
+  box-shadow: var(--cr-shadow-overlay);
+  animation: sidebar-peek-in var(--cr-duration-fast) var(--cr-easing);
+}
+@keyframes sidebar-peek-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 .sidebar-panel__head {
   display: flex;
@@ -152,15 +181,21 @@ body,
   margin: var(--cr-space-100) 0;
   background: var(--cr-color-border-sidebar-divider);
 }
-/* Threads and People: pick the panel's list. The one it shows is raised. */
+/* Section destinations on the rail: the shown (or active when folded) section is raised. */
 .sidebar-rail-tab {
   position: relative;
 }
 .sidebar-rail-tab--shown,
-.sidebar-rail-tab--shown:hover {
+.sidebar-rail-tab--shown:hover,
+.sidebar-rail-tab--active,
+.sidebar-rail-tab--active:hover {
   background: var(--cr-color-bg-sidebar-raised);
   color: var(--cr-color-text-sidebar-strong);
   box-shadow: var(--cr-shadow-sidebar-raised);
+}
+.sidebar-rail-tab--peeking {
+  background: var(--cr-color-bg-sidebar-hover);
+  color: var(--cr-color-text-sidebar-strong);
 }
 .sidebar-rail-tab .cr-dot--notification {
   top: var(--cr-space-100);
@@ -253,6 +288,7 @@ body,
   .sidebar,
   .sidebar-panel {
     transition: none;
+    animation: none;
   }
 }
 .team-form {
