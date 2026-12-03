@@ -1564,7 +1564,20 @@ export function pinsOf(events: CrewEvent[] | undefined): Pin[] {
   return [...pins.values()].reverse();
 }
 
-const keepThread = (t: Thread) => set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
+/** A board as the server sent it back: a closed one (or one closing) stays with the done ones, as in a thread update. */
+const keepThread = (t: Thread) =>
+  set((s) => {
+    const threads = { ...s.threads };
+    const done = { ...s.done };
+    if (t.archived || s.closing[t.id]) {
+      delete threads[t.id];
+      done[t.id] = t;
+    } else {
+      threads[t.id] = t;
+      delete done[t.id];
+    }
+    return { threads, done };
+  });
 
 export async function createBoard(title: string): Promise<Thread> {
   const t = await api<Thread>('POST', '/api/boards', { title });
@@ -1583,7 +1596,14 @@ export async function pinImage(req: PinRequest): Promise<PinResponse> {
 
 export async function unpin(boardId: string, file: string): Promise<void> {
   const r = await api<{ thread: Thread }>('POST', `/api/threads/${encodeURIComponent(boardId)}/unpin`, { file });
-  keepThread(r.thread);
+  // Where it is now (open or done): a reopen or close the socket told about meanwhile is newer than this.
+  set((s) =>
+    s.threads[boardId]
+      ? { threads: { ...s.threads, [boardId]: { ...r.thread, archived: false } } }
+      : s.done[boardId]
+        ? { done: { ...s.done, [boardId]: { ...r.thread, archived: true } } }
+        : {},
+  );
   set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) } }));
 }
 

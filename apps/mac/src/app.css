@@ -597,7 +597,7 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
-  margin: 0 calc(-1 * var(--cr-space-100));
+  margin: 0;
   padding: var(--cr-space-050) var(--cr-space-100);
   border: 0;
   border-radius: var(--cr-radius-150);
@@ -607,6 +607,12 @@ body,
   text-align: left;
   cursor: text;
   transition: background-color var(--cr-duration-fast) var(--cr-easing);
+}
+/* The hover box reaches past the text on the left, so the text lines up with the header. The heading
+   moves, not the button: a negative margin on the button made the heading narrower than it, which
+   cut the title short. */
+:has(> .thread-title__rename) {
+  margin-left: calc(-1 * var(--cr-space-100));
 }
 .thread-title__rename:hover {
   background: var(--cr-color-bg-fill-hover);
@@ -4086,6 +4092,9 @@ body,
   gap: var(--cr-space-200);
   min-width: 0;
 }
+.board-head > .cr-text {
+  min-width: 0;
+}
 .board-head__count,
 .board-head__picked {
   color: var(--cr-color-text-secondary);
@@ -4205,15 +4214,41 @@ body,
   display: block;
 }
 
-.board-dialog__form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cr-space-300);
+/* New board: a small popover under the + (or the Pin button), the name and how to finish. */
+.new-board.cr-pop {
+  width: 280px;
+  padding: var(--cr-space-200);
+  overflow: visible;
 }
-.board-dialog__actions {
+.new-board__hint {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: var(--cr-space-200);
+  margin-top: var(--cr-space-200);
+  padding: 0 var(--cr-space-050);
+  color: var(--cr-color-text-tertiary);
+  font-size: var(--cr-font-size-300);
+}
+.new-board__submit {
+  padding: 0 var(--cr-space-100);
+  margin-right: calc(-1 * var(--cr-space-100));
+  border: 0;
+  border-radius: var(--cr-radius-150);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.new-board__submit:hover:not(:disabled) {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.new-board__submit:disabled {
+  cursor: default;
+}
+.new-board__hint--error {
+  min-width: 0;
+  color: var(--cr-color-text-critical);
 }
 .pane-board {
   min-width: 0;
