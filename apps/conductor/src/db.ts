@@ -4,7 +4,7 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import type {
   Attachment,
   Pin,
@@ -27,6 +27,9 @@ import type {
   SpendDay,
   SpendResponse,
 } from '@crew/protocol';
+
+/** A message held for its agent (see heldMessages); also the WHERE of the index that finds them. */
+const HELD = `type = 'message' AND json_extract(body, '$.delivery') = 'held'`;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -446,6 +449,17 @@ export class Store {
       // Column already exists.
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS artifacts_shown ON artifacts(thread_id, shown_at)');
+    // A session's latest tool call or message (the "Using …" line of every working thread, on every
+    // update) is read by session: without this it walks the whole events table backwards.
+    this.db.exec('CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id)');
+    // The messages an agent holds off on are few: found here instead of by reading every message of
+    // the thread (once per thread, each time the app asks for its state). heldMessages() repeats this
+    // WHERE word for word, which is what lets SQLite use it.
+    try {
+      this.db.exec(`CREATE INDEX IF NOT EXISTS events_held ON events(thread_id, session_id) WHERE ${HELD}`);
+    } catch {
+      // A body that is not JSON (never written by Crew): the query still works, by scanning.
+    }
     this.db.exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, done_at INTEGER NOT NULL)');
     this.docsBackfilled = this.runOnce('docs-backfill', () => this.backfillShownDocs());
     this.dmsReady = this.runOnce('dms-out-of-threads', () => this.moveDmThreads());
@@ -607,14 +621,29 @@ export class Store {
     }
   }
 
+  /**
+   * Compiled statements, by their SQL: the same few dozen queries run thousands of times (several
+   * per thread for every state the app asks for), and compiling one costs more than running it.
+   */
+  private readonly statements = new Map<string, StatementSync>();
+  private statement(sql: string): StatementSync {
+    let st = this.statements.get(sql);
+    if (!st) {
+      // Bounded: a few queries are built per call (an IN list, a time zone), so their text varies.
+      if (this.statements.size >= 400) this.statements.clear();
+      st = this.db.prepare(sql);
+      this.statements.set(sql, st);
+    }
+    return st;
+  }
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return this.statement(sql).all(...params) as Row[];
   }
   private get(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return this.statement(sql).get(...params) as Row | undefined;
   }
   private run(sql: string, ...params: SQLInputValue[]): void {
-    this.db.prepare(sql).run(...params);
+    this.statement(sql).run(...params);
   }
 
   // Share links --------------------------------------------------------------
@@ -970,8 +999,7 @@ export class Store {
 
   insertEvent(e: CrewEventBody & Omit<EventBase, 'id'>): CrewEvent {
     const { threadId, sessionId, turnId, ts, ...body } = e;
-    const res = this.db
-      .prepare('INSERT INTO events (thread_id, session_id, turn_id, type, body, ts) VALUES (?,?,?,?,?,?)')
+    const res = this.statement('INSERT INTO events (thread_id, session_id, turn_id, type, body, ts) VALUES (?,?,?,?,?,?)')
       .run(threadId, sessionId, turnId, body.type, JSON.stringify(body), ts);
     return { ...e, id: Number(res.lastInsertRowid) } as CrewEvent;
   }
@@ -1114,7 +1142,7 @@ export class Store {
    */
   heldMessages(threadId: string, sessionId: string): CrewEvent[] {
     const held = this.all(
-      `SELECT * FROM events WHERE thread_id = ? AND session_id = ? AND type = 'message' AND json_extract(body, '$.delivery') = 'held' ORDER BY id`,
+      `SELECT * FROM events WHERE thread_id = ? AND session_id = ? AND ${HELD} ORDER BY id`,
       threadId, sessionId,
     ).map(toEvent);
     if (!held.length) return [];

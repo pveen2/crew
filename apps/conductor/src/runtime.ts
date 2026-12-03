@@ -793,13 +793,14 @@ export class Runtime {
 
   async state(): Promise<StateResponse> {
     const crew = await loadCrew();
+    const threads = this.store.threads();
     return {
       team: {
         name: crew.config.name,
         suggestions: crew.config.suggestions ?? [],
       },
-      threads: this.store.threads().filter((t) => !t.archived).map((t) => this.withMeta(t)),
-      done: this.store.threads().filter((t) => t.archived).slice(0, 200).map((t) => this.withMeta(t)),
+      threads: threads.filter((t) => !t.archived).map((t) => this.withMeta(t)),
+      done: threads.filter((t) => t.archived).slice(0, 200).map((t) => this.withMeta(t)),
       inbox: this.store.openInbox(),
       roles: await this.roles(),
       activity: this.activity(),
