@@ -70,12 +70,12 @@ function PinMedia({ threadId, pin, className }: { threadId: string; pin: Pick<Pi
 }
 
 /** A board's newest pins as a small collage (up to four), or an empty tile. */
-export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board: Thread; size?: 'sm' | 'md'; surface?: 'sidebar' | 'surface' }) {
+export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board: Thread; size?: 'sm' | 'md' | 'lg' | 'xl'; surface?: 'sidebar' | 'surface' }) {
   const cover = (board.pins?.cover ?? []).slice(0, 4);
   const countClass = cover.length > 0 ? `board-cover--n${cover.length}` : undefined;
   return (
     <span className={cx('board-cover', `board-cover--${size}`, surface === 'surface' && 'board-cover--surface', countClass)} aria-hidden>
-      {cover.length ? cover.map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} />) : <Icon name="pin" size={size === 'sm' ? 12 : 14} />}
+      {cover.length ? cover.map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} />) : <Icon name="pin" size={size === 'sm' ? 12 : size === 'xl' ? 16 : 14} />}
     </span>
   );
 }

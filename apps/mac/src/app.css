@@ -3726,13 +3726,348 @@ body,
 
 /* ------------------------------------------------------------------ docs */
 
-/* Docs: a shelf of previews. Cards have no frame of their own: the preview, and two lines under it. */
-.docs-count {
-  color: var(--cr-color-text-secondary);
-  font-size: var(--cr-font-size-313);
+/* Docs and Boards: one page shape. A title with its count, search and the page's action; a bar with
+   the tabs and the grid / list switch; then rows (a small preview, the name, who, when) or cards. */
+.library .pane-scroll {
+  padding-bottom: var(--cr-space-800);
 }
+.library-head {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-700) var(--cr-space-1000) 0;
+}
+.library-head__title {
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+.library-head__title:focus {
+  outline: none;
+}
+.library-head__count {
+  margin-left: var(--cr-space-050);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-325);
+}
+.library-head__search {
+  width: var(--cr-width-search);
+}
+.library-head__action {
+  display: inline-flex;
+}
+.library-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  min-height: var(--cr-height-control-md);
+  padding: var(--cr-space-400) var(--cr-space-1000) var(--cr-space-200);
+}
+.library-bar .cr-segmented__item {
+  padding: 0 var(--cr-space-175);
+}
+.library-bar__view {
+  display: inline-flex;
+  align-items: center;
+}
+.library-empty {
+  padding: var(--cr-space-400) var(--cr-space-1000);
+}
+.library-empty--center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--cr-space-200);
+  padding-top: var(--cr-space-800);
+  color: var(--cr-color-text-tertiary);
+  text-align: center;
+}
+.library-list {
+  padding: 0 var(--cr-space-800);
+}
+/* The columns: the name takes the room; who, when and the hover actions have fixed widths. */
+.library-cols,
+.library-row__open {
+  --library-who: 200px;
+  --library-when: 80px;
+  --library-actions: 96px;
+}
+.library-cols {
+  display: flex;
+  gap: var(--cr-space-350);
+  padding: 0 calc(var(--cr-space-200) + var(--library-actions)) var(--cr-space-150) var(--cr-space-200);
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-tertiary);
+}
+.library-cols__name {
+  flex: 1 1 auto;
+  padding-left: calc(44px + var(--cr-space-350));
+}
+.library-cols__who {
+  flex: 0 0 var(--library-who);
+}
+.library-cols__when {
+  flex: 0 0 var(--library-when);
+  text-align: right;
+}
+.library-cols__actions {
+  display: none;
+}
+.library-row {
+  position: relative;
+  border-radius: var(--cr-radius-400);
+  transition: background-color var(--cr-duration-fast) var(--cr-easing);
+}
+/* A hairline between rows; it gives way to a hovered row's own background. */
+.library-row + .library-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--cr-space-200);
+  right: var(--cr-space-200);
+  height: 1px;
+  background: var(--cr-color-border-subtle);
+  pointer-events: none;
+}
+.library-row:hover,
+.library-row:has(:focus-visible) {
+  background: var(--cr-color-bg-fill-hover);
+}
+.library-row:hover::before,
+.library-row:hover + .library-row::before,
+.library-row:has(:focus-visible)::before,
+.library-row:has(:focus-visible) + .library-row::before {
+  opacity: 0;
+}
+.library-row__open {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-350);
+  width: 100%;
+  min-width: 0;
+  padding: var(--cr-space-200) calc(var(--cr-space-200) + var(--library-actions)) var(--cr-space-200) var(--cr-space-200);
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.library-row__open:focus-visible {
+  outline: none;
+  box-shadow: var(--cr-focus-ring);
+}
+.library-row__thumb {
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+.library-row__thumb .board-cover {
+  box-shadow: inset 0 0 0 1px var(--cr-color-border-faint);
+}
+.library-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-050);
+}
+.library-row__title {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  min-width: 0;
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text-emphasis);
+}
+.library-row--unread .library-row__title {
+  font-weight: var(--cr-font-weight-semibold);
+  color: var(--cr-color-text);
+}
+.library-row__title-text,
+.library-row__sub,
+.library-row__who > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-row__sub {
+  font-size: var(--cr-font-size-300);
+  color: var(--cr-color-text-secondary);
+}
+.library-row__who {
+  flex: 0 0 var(--library-who);
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+  min-width: 0;
+  font-size: var(--cr-font-size-313);
+  color: var(--cr-color-text-secondary);
+}
+.library-row__when {
+  flex: 0 0 var(--library-when);
+  text-align: right;
+  font-size: var(--cr-font-size-288);
+  color: var(--cr-color-text-secondary);
+}
+/* Share and ⋯, over the row's right end, while it is hovered or focused (or its link is live). */
+.library-row__actions {
+  position: absolute;
+  top: 50%;
+  right: var(--cr-space-200);
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.library-row:hover .library-row__actions,
+.library-row:focus-within .library-row__actions,
+.library-row__actions:has([aria-pressed='true']),
+.library-row__actions:has([aria-expanded='true']) {
+  opacity: 1;
+}
+@media (hover: none) {
+  .library-row__actions {
+    opacity: 1;
+  }
+}
+/* A doc's preview in a row: a small square, the page rising from its bottom as on the cards. */
+.docs-thumb.docs-thumb--row {
+  width: 44px;
+  height: 44px;
+  aspect-ratio: auto;
+  padding: var(--cr-space-150) var(--cr-space-175) 0;
+  border-radius: var(--cr-radius-250);
+}
+.docs-thumb--row .docs-thumb__sheet {
+  border-radius: var(--cr-radius-100) var(--cr-radius-100) 0 0;
+}
+.docs-thumb--row .docs-thumb__icon .cr-icon {
+  width: 12px;
+  height: 12px;
+}
+.board-cover--lg {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--cr-radius-250);
+}
+.board-cover--xl {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--cr-radius-400);
+}
+/* Boards as cards: the cover, and two lines under it, as on Docs. */
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  gap: var(--cr-space-500) var(--cr-space-400);
+  padding: var(--cr-space-200) var(--cr-space-1000) 0;
+}
+.board-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cr-radius-400);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.board-card .board-cover {
+  box-shadow: inset 0 0 0 1px var(--cr-color-border-faint);
+  transition: box-shadow var(--cr-duration-fast) var(--cr-easing);
+}
+.board-card:hover .board-cover {
+  box-shadow:
+    inset 0 0 0 1px var(--cr-color-border-faint),
+    0 0 0 3px var(--cr-color-border-subtle);
+}
+.board-card:focus-visible {
+  outline: none;
+}
+.board-card:focus-visible .board-cover {
+  box-shadow:
+    inset 0 0 0 1px var(--cr-color-border-faint),
+    var(--cr-focus-ring);
+}
+.board-card__meta {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cr-space-200);
+  padding: var(--cr-space-250) var(--cr-space-050) 0;
+  min-width: 0;
+}
+.board-card__meta > .person-face {
+  margin-top: 1px;
+  flex: 0 0 auto;
+}
+.board-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-050);
+  min-width: 0;
+}
+.board-card__title,
+.board-card__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-card__title {
+  font-weight: var(--cr-font-weight-medium);
+  color: var(--cr-color-text);
+}
+.board-card__sub {
+  font-size: var(--cr-font-size-300);
+  color: var(--cr-color-text-secondary);
+}
+/* The sidebar's filters beside Docs and Boards: a quiet count, not an unread one. */
+.sidebar-nav-count {
+  font-size: var(--cr-font-size-300);
+  color: var(--cr-color-text-sidebar-secondary);
+}
+@media (max-width: 760px) {
+  .library-head,
+  .library-bar,
+  .library-empty {
+    padding-left: var(--cr-space-300);
+    padding-right: var(--cr-space-300);
+  }
+  .library-head {
+    flex-wrap: wrap;
+    padding-top: var(--cr-space-400);
+  }
+  .library-head__search {
+    order: 9;
+    flex: 1 1 100%;
+    width: auto;
+  }
+  .library-list {
+    padding: 0 var(--cr-space-100);
+  }
+  .library-cols,
+  .library-row__who {
+    display: none;
+  }
+  .library-cols,
+  .library-row__open {
+    --library-actions: 72px;
+    --library-when: 56px;
+  }
+  .library-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--cr-space-400) var(--cr-space-300);
+    padding: var(--cr-space-200) var(--cr-space-300) 0;
+  }
+}
+
+/* Docs as cards: a shelf of previews. Cards have no frame of their own: the preview, and two lines under it. */
 .docs-page {
-  padding: 0 var(--cr-space-500) var(--cr-space-800);
+  padding: 0 var(--cr-space-1000) var(--cr-space-800);
 }
 .docs-group__label {
   margin: var(--cr-space-400) 0 var(--cr-space-250);
@@ -3893,15 +4228,6 @@ body,
 .docs-card__share .cr-button:focus-visible {
   box-shadow: var(--cr-shadow-card-elevated), var(--cr-focus-ring);
 }
-.docs-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--cr-space-200);
-  padding: var(--cr-space-800) var(--cr-space-400);
-  color: var(--cr-color-text-tertiary);
-  text-align: center;
-}
 @media (max-width: 760px) {
   .docs-page {
     padding: 0 var(--cr-space-300) var(--cr-space-600);
@@ -3910,10 +4236,6 @@ body,
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--cr-space-400) var(--cr-space-300);
   }
-}
-/* The heading takes the focus when the last card goes; no ring, it is not a control. */
-.docs-heading:focus {
-  outline: none;
 }
 
 /* "Not now" on a warning banner: quiet, in the banner's own colour rather than link blue. */
