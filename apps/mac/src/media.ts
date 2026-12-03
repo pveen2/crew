@@ -76,8 +76,7 @@ export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fre
     const r = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
     if (mine !== epoch) return;
     set((s) => ({
-      // What is here already is as new or newer (the socket); deleted ones stay out.
-      items: { ...Object.fromEntries(r.items.filter((i) => !gone.has(i.id)).map((i) => [i.id, i])), ...s.items },
+      items: mergePage(s.items, r.items),
       models: r.models,
       counts: r.counts,
       pages: { ...s.pages, [filter]: { more: r.more, cursor: r.cursor } },
@@ -89,12 +88,27 @@ export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fre
   }
 }
 
-/** After a reconnect: the filters opened before, from the top again (things finished meanwhile). */
+/**
+ * A page into what is here: deleted ones stay out; one here already wins (the socket told about
+ * it since), unless it is still being made here and the page has it finished.
+ */
+function mergePage(items: Record<string, MediaItem>, page: MediaItem[]): Record<string, MediaItem> {
+  const out = { ...items };
+  for (const i of page) {
+    if (gone.has(i.id)) continue;
+    const here = out[i.id];
+    if (!here || (here.status === 'pending' && i.status !== 'pending')) out[i.id] = i;
+  }
+  return out;
+}
+
+/** After a reconnect: the filters opened (or opening) before, from the top again (things finished meanwhile). */
 export async function reloadMedia(): Promise<void> {
-  const opened = Object.keys(state.pages) as MediaFilter[];
+  const opened = [...new Set([...Object.keys(state.pages), ...Object.keys(state.loading).filter((f) => state.loading[f as MediaFilter])])] as MediaFilter[];
+  // Answers to anything asked before this are dropped, whether or not a page was open.
+  epoch += 1;
   if (!opened.length) return;
   // From scratch: something a teammate deleted meanwhile must not stay on screen.
-  epoch += 1;
   set({ pages: {}, items: {}, loading: {} });
   for (const f of opened) await loadMedia(f, { fresh: true });
 }
@@ -112,13 +126,16 @@ export function onMediaMessage(item: MediaItem, deleted: boolean): void {
     };
     // An item not loaded here counts only when it is new (pending) or goes; an older one that
     // changed was already counted, as it was.
-    // A finished one never goes back to being made (a late answer to the request that started it).
-    if (!deleted && was && was.status !== 'pending' && item.status === 'pending') return {};
+    // A finished one never goes back to being made, and a deleted one never comes back (a late
+    // answer to the request that started it).
+    if (!deleted && (gone.has(item.id) || (was && was.status !== 'pending' && item.status === 'pending'))) return {};
     if (deleted) gone.add(item.id);
     if (was) tally(was, -1);
     if (deleted) {
       if (!was) tally(item, -1);
       delete items[item.id];
+      // Videos showed this image on their tile: not any more.
+      for (const v of Object.values(items)) if (v.posterId === item.id) items[v.id] = { ...v, posterId: undefined };
     } else {
       items[item.id] = item;
       if (was || item.status === 'pending') tally(item, 1);

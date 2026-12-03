@@ -136,6 +136,8 @@ export class Media {
   private readonly dir: string;
   private readonly queue: Job[] = [];
   private running = 0;
+  /** Items being made right now: Cancel stops the provider call and frees the slot. */
+  private readonly aborts = new Map<string, AbortController>();
 
   constructor(db: DatabaseSync, deps: MediaDeps) {
     this.db = db;
@@ -330,6 +332,7 @@ export class Media {
     const r = this.one('SELECT file FROM media WHERE id = ?', id);
     this.db.prepare('UPDATE media SET deleted = 1, file = NULL WHERE id = ?').run(id);
     if (r?.file) rmSync(join(this.dir, r.file as string), { force: true });
+    this.aborts.get(id)?.abort(new MediaError('Cancelled.'));
     // A waiting request with nothing left to make gives its place (and its images) back.
     const at = this.queue.findIndex((j) => j.id === item!.jobId);
     if (at >= 0 && !this.one('SELECT 1 AS x FROM media WHERE job_id = ? AND deleted = 0', item!.jobId)) this.queue.splice(at, 1);
@@ -405,6 +408,8 @@ export class Media {
         const id = row.id as string;
         try {
           if (this.one('SELECT deleted FROM media WHERE id = ?', id)?.deleted) return;
+          const stop = new AbortController();
+          this.aborts.set(id, stop);
           const out = await provider.generate({
             prompt,
             aspectRatio: job.aspectRatio,
@@ -413,17 +418,21 @@ export class Media {
             references: job.references,
             variantIndex: Number(row.idx) + 1,
             variantCount: total,
-            signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+            signal: AbortSignal.any([stop.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]),
           });
           await this.finish(job, id, out.bytes, out.mime);
         } catch (err) {
           this.failed(id, err);
+        } finally {
+          this.aborts.delete(id);
         }
       }),
     );
   }
 
   private async runVideo(job: Job, id: string): Promise<void> {
+    const stop = new AbortController();
+    this.aborts.set(id, stop);
     try {
       if (this.env.CREW_MEDIA_FAKE === '1') throw new MediaError('Fake mode (CREW_MEDIA_FAKE) makes no videos.');
       const out = await generateVideo({
@@ -432,12 +441,14 @@ export class Media {
         source: job.interactionId ? { type: 'video', task: job.task === 'video-upscale' ? 'upscale' : 'change', interactionId: job.interactionId } : { type: 'image', image: job.source! },
         request: { prompt: job.prompt, aspectRatio: job.aspectRatio === '16:9' ? '16:9' : '9:16', durationSeconds: job.durationSeconds ?? 6, sound: job.sound === true },
         resolution: job.resolution ?? '720p',
-        signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS),
+        signal: AbortSignal.any([stop.signal, AbortSignal.timeout(VIDEO_TIMEOUT_MS)]),
       });
       if (out.interactionId) this.db.prepare('UPDATE media SET interaction_id = ? WHERE id = ?').run(out.interactionId, id);
       await this.finish(job, id, out.bytes, 'video/mp4');
     } catch (err) {
       this.failed(id, err);
+    } finally {
+      this.aborts.delete(id);
     }
   }
 

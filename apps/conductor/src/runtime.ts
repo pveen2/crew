@@ -1314,6 +1314,7 @@ export class Runtime {
     let data: Buffer;
     let mime: string;
     let name: string;
+    let fromMedia = false;
     if (req.from) {
       const found = this.attachmentFile(String(req.from.threadId), String(req.from.file));
       if (!found) throw new Error('That image is no longer there.');
@@ -1328,6 +1329,7 @@ export class Runtime {
       if (!found) throw new Error('That image is no longer there.');
       ({ data, mime } = found);
       name = found.mime.startsWith('video/') ? 'created-video' : 'created-image';
+      fromMedia = true;
     } else {
       throw new Error('Nothing to pin.');
     }
@@ -1335,7 +1337,7 @@ export class Runtime {
     if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
     if (!data.length) throw new Error('That image is empty.');
     // Made in Create: a 4K image can be larger than an upload may be, and it should still land.
-    if (data.length > (req.media ? MAX_MEDIA_PIN_BYTES : MAX_PIN_BYTES)) throw new Error('That file is larger than 25 MB.');
+    if (data.length > (fromMedia ? MAX_MEDIA_PIN_BYTES : MAX_PIN_BYTES)) throw new Error('That file is larger than 25 MB.');
 
     let board = req.board ? this.store.thread(req.board) : undefined;
     if (req.board && !board?.board) throw new Error('No such board.');
