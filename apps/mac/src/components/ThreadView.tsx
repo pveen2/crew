@@ -90,6 +90,8 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
+import { BoardModeSwitch, GenerateComposer } from './Create';
+import { setBoardMode, useMedia } from '../media';
 import { ThreadTitle } from './ThreadTitle';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { QUOTE_SELECTION, QuoteCards, SelectionReply, splitQuotes, withQuotes } from './SelectionReply';
@@ -1099,6 +1101,9 @@ function ThreadComposer({
   const onBoard = useApp((s) => Boolean((s.threads[threadId] ?? s.details[threadId]?.thread)?.board)) && session.depth === 0;
   const livePicks = useLivePicks(threadId);
   const picks = onBoard ? livePicks : NO_PICKS;
+  // A board's chat can also make images (Create), with the picked pins as references.
+  const canGenerate = useMedia((s) => Boolean(s.models?.image.length)) && onBoard;
+  const boardMode = useMedia((s) => s.boardMode[threadId] ?? 'chat');
   const labels = useRoleLabels();
   const label = roleLabel(labels, session.role);
   const online = useApp((s) => s.connection === 'online');
@@ -1252,6 +1257,17 @@ function ThreadComposer({
     }
   };
 
+  const modeSwitch = canGenerate ? <BoardModeSwitch value={boardMode} onChange={(m) => setBoardMode(threadId, m)} /> : null;
+  if (canGenerate && boardMode === 'generate') {
+    return (
+      <BlockStack gap="200">
+        {modeSwitch}
+        <PickedPins board={threadId} />
+        <GenerateComposer board={threadId} />
+      </BlockStack>
+    );
+  }
+
   return (
     <BlockStack gap="200" {...images.dropProps}>
       <TypingLine threadId={threadId} />
@@ -1262,6 +1278,7 @@ function ThreadComposer({
       {onBoard ? <PickedPins board={threadId} /> : null}
       <QuoteCards quotes={quotes} onRemove={(i) => setQuotes((q) => q.filter((_, j) => j !== i))} />
       <AttachmentTray files={images.files} onRemove={images.remove} />
+      {modeSwitch}
       {!joined && !joinedHere ? (
         <JoinThread threadId={threadId} onJoined={() => setJoinedHere(true)} />
       ) : (

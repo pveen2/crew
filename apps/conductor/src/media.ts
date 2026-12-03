@@ -1,0 +1,542 @@
+// Create: images and videos the conductor makes with the providers in @crew/kit/media. A request
+// is a job with one or more items; the items are made in the background, saved under
+// ~/.crew/media, and told to the app as they change. On a team server they are the whole team's.
+// The API keys stay in the conductor's environment: agents never get them.
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import {
+  ASPECT_RATIOS,
+  IMAGE_SIZES,
+  MediaError,
+  UPSCALE_PROMPT,
+  VARIATIONS_PROMPT,
+  VIDEO_RATIOS,
+  VIDEO_RESOLUTIONS,
+  VIDEO_SECONDS,
+  generateVideo,
+  imageModel,
+  imageModels,
+  imageProvider,
+  videoAvailable,
+  type AspectRatio,
+  type ImageRef,
+  type ImageSize,
+  type MediaEnv,
+  type VideoResolution,
+} from '@crew/kit/media';
+import type { DeriveMediaRequest, GenerateImagesRequest, MediaCounts, MediaItem, MediaModels, MediaRef, MediaTask, PinRequest, PinResponse, ServerMessage } from '@crew/protocol';
+import { paths } from './config.ts';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS media_jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  task TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  model TEXT NOT NULL,
+  aspect_ratio TEXT NOT NULL,
+  image_size TEXT,
+  duration_seconds INTEGER,
+  sound INTEGER,
+  resolution TEXT,
+  source_id TEXT,
+  refs INTEGER NOT NULL DEFAULT 0,
+  board_id TEXT,
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_jobs_created ON media_jobs(created_at);
+CREATE TABLE IF NOT EXISTS media (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES media_jobs(id),
+  idx INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  file TEXT,
+  mime TEXT,
+  size INTEGER,
+  saved INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  interaction_id TEXT,
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS media_job ON media(job_id);
+`;
+
+/** Images that can go to a provider (no GIFs: OpenAI refuses them, Google may). */
+const REF_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+const OUT_TYPES: Record<string, string> = { ...REF_TYPES, 'video/mp4': 'mp4' };
+const MAX_REFS = 8;
+const MAX_REF_BYTES = 10 * 1024 * 1024;
+/** Google takes requests up to 20 MB, images inline. */
+const MAX_REFS_TOTAL = 18 * 1024 * 1024;
+const MAX_PROMPT = 4000;
+const MAX_COUNT = 4;
+/** One image may take this long (4K, a busy provider); a video gets its own polling limit. */
+const IMAGE_TIMEOUT_MS = 4 * 60_000;
+const VIDEO_TIMEOUT_MS = 12 * 60_000;
+/** Jobs made at once; the rest wait their turn. */
+const CONCURRENT_JOBS = 2;
+const PAGE_JOBS = 30;
+
+const newId = (prefix: string) => `${prefix}_${randomBytes(6).toString('base64url')}`;
+
+type Row = Record<string, SQLInputValue>;
+
+interface Job {
+  id: string;
+  kind: 'image' | 'video';
+  task: MediaTask;
+  prompt: string;
+  model: string;
+  aspectRatio: AspectRatio;
+  imageSize?: ImageSize;
+  durationSeconds?: number;
+  sound?: boolean;
+  resolution?: VideoResolution;
+  sourceId?: string;
+  boardId?: string;
+  by: string | null;
+  /** In memory only, while it runs: the images to work from. */
+  source?: ImageRef;
+  references: ImageRef[];
+  /** A video change or upscale continues this interaction. */
+  interactionId?: string;
+}
+
+export interface MediaDeps {
+  broadcast(msg: ServerMessage): void;
+  /** Pins a finished item to its board. */
+  pin(req: PinRequest, by: string | null): Promise<PinResponse>;
+  /** A pin's bytes on a board (undefined: no such board or pin). */
+  boardFile(boardId: string, file: string): { mime: string; data: Buffer } | undefined;
+  env?: MediaEnv;
+  fetcher?: typeof fetch;
+  dir?: string;
+}
+
+const fail = (message: string): never => {
+  throw new MediaError(message);
+};
+
+export class Media {
+  private readonly db: DatabaseSync;
+  private readonly deps: MediaDeps;
+  private readonly dir: string;
+  private readonly queue: Job[] = [];
+  private running = 0;
+
+  constructor(db: DatabaseSync, deps: MediaDeps) {
+    this.db = db;
+    this.deps = deps;
+    this.dir = deps.dir ?? paths.media;
+    this.db.exec(SCHEMA);
+  }
+
+  private get env(): MediaEnv {
+    return this.deps.env ?? (process.env as MediaEnv);
+  }
+
+  /** After a restart: what was being made is gone (nothing is spent again without asking). */
+  recover(): number {
+    const res = this.db
+      .prepare("UPDATE media SET status = 'failed', error = 'Crew restarted before this was made. Try again.', ended_at = ? WHERE status = 'pending'")
+      .run(Date.now());
+    return Number(res.changes);
+  }
+
+  models(): MediaModels {
+    const image = imageModels(this.env).map((m) => ({ id: m.id, label: m.label, provider: m.provider }));
+    return { image, defaultImage: image[0]?.id ?? null, video: videoAvailable(this.env) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Reading
+
+  /** Newest first, a page of requests at a time. `before`: the `cursor` of the last page. */
+  list(opts: { filter?: 'all' | 'saved' | 'videos'; before?: string } = {}): { items: MediaItem[]; more: boolean; cursor: string | null } {
+    const match = opts.filter === 'saved' ? 'AND m.saved = 1' : opts.filter === 'videos' ? "AND j.kind = 'video'" : '';
+    const [at, id] = (opts.before ?? '').split('|');
+    const cursor = at && id ? 'AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))' : '';
+    const params: SQLInputValue[] = at && id ? [Number(at), Number(at), id] : [];
+    const jobs = this.all(
+      `SELECT j.id, j.created_at FROM media_jobs j WHERE EXISTS (SELECT 1 FROM media m WHERE m.job_id = j.id AND m.deleted = 0 ${match}) ${cursor}
+       ORDER BY j.created_at DESC, j.id DESC LIMIT ?`,
+      ...params,
+      PAGE_JOBS + 1,
+    );
+    const more = jobs.length > PAGE_JOBS;
+    const page = jobs.slice(0, PAGE_JOBS);
+    if (!page.length) return { items: [], more: false, cursor: null };
+    const items = this.all(
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+       FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0 ${match} AND m.job_id IN (${page.map(() => '?').join(',')})
+       ORDER BY j.created_at DESC, j.id DESC, m.idx`,
+      ...page.map((j) => j.id as string),
+    ).map(toItem);
+    const last = page[page.length - 1]!;
+    return { items, more, cursor: more ? `${last.created_at}|${last.id}` : null };
+  }
+
+  counts(): MediaCounts {
+    const r = this.one(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(m.saved), 0) AS saved, COALESCE(SUM(j.kind = 'video'), 0) AS videos FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0",
+    );
+    return { all: Number(r?.n ?? 0), saved: Number(r?.saved ?? 0), videos: Number(r?.videos ?? 0) };
+  }
+
+  item(id: string): MediaItem | undefined {
+    const r = this.one(
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+       FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ? AND m.deleted = 0`,
+      id,
+    );
+    return r ? toItem(r) : undefined;
+  }
+
+  /** A finished item's bytes. */
+  file(id: string): { mime: string; data: Buffer; name: string } | undefined {
+    const r = this.one("SELECT file, mime FROM media WHERE id = ? AND deleted = 0 AND status = 'ready'", id);
+    if (!r?.file) return undefined;
+    const p = join(this.dir, r.file as string);
+    if (!existsSync(p)) return undefined;
+    return { mime: r.mime as string, data: readFileSync(p), name: r.file as string };
+  }
+
+  // -------------------------------------------------------------------------
+  // Making
+
+  /** Starts `count` images from a prompt; they come back pending and are told about as they finish. */
+  generate(req: GenerateImagesRequest, by: string | null): MediaItem[] {
+    const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
+    if (!prompt) fail('Describe the image you want.');
+    const model = this.checkModel(req.model);
+    const aspectRatio = checkRatio(req.aspectRatio);
+    const imageSize = req.imageSize === undefined || req.imageSize === '1K' ? undefined : IMAGE_SIZES.includes(req.imageSize) ? req.imageSize : fail('Pick 1K, 2K or 4K.');
+    const count = Math.trunc(Number(req.count ?? 1));
+    if (!(count >= 1 && count <= MAX_COUNT)) fail(`Make 1 to ${MAX_COUNT} images at a time.`);
+    const refs = Array.isArray(req.references) ? req.references : [];
+    if (refs.length + (req.source ? 1 : 0) > MAX_REFS) fail(`Use at most ${MAX_REFS} images to work from.`);
+    const source = req.source ? this.ref(req.source) : undefined;
+    const references = refs.map((r) => this.ref(r));
+    checkTotal([...(source ? [source] : []), ...references]);
+    const sourceId = req.source && 'media' in req.source ? String(req.source.media) : undefined;
+    return this.start(
+      { kind: 'image', task: 'generate', prompt, model, aspectRatio, imageSize, sourceId, boardId: this.checkBoard(req.board), by, source, references },
+      count,
+    );
+  }
+
+  /** Variations, an upscale or a video from an image; a change or upscale of a video. */
+  derive(id: string, req: DeriveMediaRequest, by: string | null): MediaItem[] {
+    const from = this.item(id);
+    if (!from || from.status !== 'ready') fail('That image is not ready (or no longer there).');
+    const src = from!;
+    const boardId = this.checkBoard(req.board);
+    const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
+    const bytes = () => {
+      const f = this.file(src.id);
+      if (!f) fail('That image is no longer there.');
+      return { bytes: new Uint8Array(f!.data), mime: f!.mime };
+    };
+    switch (req.task) {
+      case 'variations':
+      case 'upscale': {
+        if (src.kind !== 'image') fail('Pick an image.');
+        const wanted = req.model ?? (imageModels(this.env).some((m) => m.id === src.model) ? src.model : this.models().defaultImage ?? '');
+        const upscale = req.task === 'upscale';
+        return this.start(
+          {
+            kind: 'image',
+            task: req.task,
+            prompt: prompt || src.prompt,
+            model: this.checkModel(wanted),
+            aspectRatio: src.aspectRatio,
+            imageSize: upscale ? '4K' : src.imageSize,
+            sourceId: src.id,
+            boardId,
+            by,
+            source: bytes(),
+            references: [],
+          },
+          upscale ? 1 : MAX_COUNT,
+        );
+      }
+      case 'video': {
+        if (src.kind !== 'image') fail('A video is made from an image.');
+        if (!videoAvailable(this.env)) fail('Video needs GEMINI_API_KEY on the server.');
+        const aspectRatio = req.aspectRatio ?? (src.aspectRatio === '16:9' ? '16:9' : '9:16');
+        if (!VIDEO_RATIOS.includes(aspectRatio)) fail('A video is 9:16 or 16:9.');
+        const durationSeconds = Number(req.durationSeconds ?? 6);
+        if (!(VIDEO_SECONDS as readonly number[]).includes(durationSeconds)) fail('A video is 4, 6, 8 or 10 seconds.');
+        return this.start({ kind: 'video', task: 'video', prompt, model: 'gemini-omni', aspectRatio, durationSeconds, sound: req.sound === true, resolution: '720p', sourceId: src.id, boardId, by, source: bytes(), references: [] }, 1);
+      }
+      case 'video-change':
+      case 'video-upscale': {
+        if (src.kind !== 'video') fail('Pick a video.');
+        const interactionId = this.one('SELECT interaction_id FROM media WHERE id = ?', src.id)?.interaction_id as string | null;
+        if (!interactionId) fail('This video cannot be changed: Google no longer has what made it.');
+        if (req.task === 'video-change' && !prompt) fail('Say what should change.');
+        const resolution = req.task === 'video-upscale' ? (req.resolution ?? '1080p') : (src.resolution ?? '720p');
+        if (!VIDEO_RESOLUTIONS.includes(resolution) || (req.task === 'video-upscale' && resolution === '720p')) fail('Upscale to 1080p or 4K.');
+        return this.start(
+          {
+            kind: 'video',
+            task: req.task,
+            prompt: req.task === 'video-change' ? prompt : src.prompt,
+            model: 'gemini-omni',
+            aspectRatio: src.aspectRatio,
+            durationSeconds: src.durationSeconds,
+            sound: src.sound,
+            resolution,
+            sourceId: src.id,
+            boardId,
+            by,
+            references: [],
+            interactionId: interactionId!,
+          },
+          1,
+        );
+      }
+      default:
+        return fail('Unknown task.');
+    }
+  }
+
+  setSaved(id: string, saved: boolean): MediaItem {
+    if (!this.item(id)) fail('No such image.');
+    this.db.prepare('UPDATE media SET saved = ? WHERE id = ?').run(saved ? 1 : 0, id);
+    const item = this.item(id)!;
+    this.deps.broadcast({ kind: 'media', item });
+    return item;
+  }
+
+  /** Deletes an item (a pending one is dropped when it comes in). Pins keep their own copy. */
+  remove(id: string): void {
+    const item = this.item(id);
+    if (!item) fail('No such image.');
+    const r = this.one('SELECT file FROM media WHERE id = ?', id);
+    this.db.prepare('UPDATE media SET deleted = 1, file = NULL WHERE id = ?').run(id);
+    if (r?.file) rmSync(join(this.dir, r.file as string), { force: true });
+    this.deps.broadcast({ kind: 'media', item: item!, deleted: true });
+  }
+
+  // -------------------------------------------------------------------------
+  // Running
+
+  private start(job: Omit<Job, 'id'>, count: number): MediaItem[] {
+    const id = newId('mj');
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, board_id, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        job.kind,
+        job.task,
+        job.prompt,
+        job.model,
+        job.aspectRatio,
+        job.imageSize ?? null,
+        job.durationSeconds ?? null,
+        job.sound === undefined ? null : job.sound ? 1 : 0,
+        job.resolution ?? null,
+        job.sourceId ?? null,
+        job.references.length,
+        job.boardId ?? null,
+        job.by?.toLowerCase() ?? null,
+        now,
+      );
+    const insert = this.db.prepare("INSERT INTO media (id, job_id, idx, status, created_at) VALUES (?, ?, ?, 'pending', ?)");
+    for (let i = 0; i < count; i += 1) insert.run(newId('m'), id, i, now);
+    const items = this.itemsOf(id);
+    for (const item of items) this.deps.broadcast({ kind: 'media', item });
+    this.queue.push({ ...job, id });
+    this.pump();
+    return items;
+  }
+
+  private pump(): void {
+    while (this.running < CONCURRENT_JOBS && this.queue.length) {
+      const job = this.queue.shift()!;
+      this.running += 1;
+      void this.run(job)
+        .catch((err) => console.warn(`[media] job ${job.id} failed`, err))
+        .finally(() => {
+          this.running -= 1;
+          this.pump();
+        });
+    }
+  }
+
+  private async run(job: Job): Promise<void> {
+    const items = this.all('SELECT id, idx FROM media WHERE job_id = ? ORDER BY idx', job.id);
+    if (job.kind === 'video') return this.runVideo(job, items[0]!.id as string);
+    const provider = imageProvider(this.env, job.model, this.deps.fetcher);
+    const prompt = job.task === 'upscale' ? UPSCALE_PROMPT : job.task === 'variations' ? VARIATIONS_PROMPT : job.prompt;
+    await Promise.all(
+      items.map(async (row) => {
+        const id = row.id as string;
+        try {
+          const out = await provider.generate({
+            prompt,
+            aspectRatio: job.aspectRatio,
+            imageSize: job.imageSize,
+            source: job.source,
+            references: job.references,
+            variantIndex: Number(row.idx) + 1,
+            variantCount: items.length,
+            signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+          });
+          await this.finish(job, id, out.bytes, out.mime);
+        } catch (err) {
+          this.failed(id, err);
+        }
+      }),
+    );
+  }
+
+  private async runVideo(job: Job, id: string): Promise<void> {
+    try {
+      if (this.env.CREW_MEDIA_FAKE === '1') throw new MediaError('Fake mode (CREW_MEDIA_FAKE) makes no videos.');
+      const out = await generateVideo({
+        apiKey: this.env.GEMINI_API_KEY ?? '',
+        fetcher: this.deps.fetcher,
+        source: job.interactionId ? { type: 'video', task: job.task === 'video-upscale' ? 'upscale' : 'change', interactionId: job.interactionId } : { type: 'image', image: job.source! },
+        request: { prompt: job.prompt, aspectRatio: job.aspectRatio === '16:9' ? '16:9' : '9:16', durationSeconds: job.durationSeconds ?? 6, sound: job.sound === true },
+        resolution: job.resolution ?? '720p',
+        signal: AbortSignal.timeout(VIDEO_TIMEOUT_MS),
+      });
+      if (out.interactionId) this.db.prepare('UPDATE media SET interaction_id = ? WHERE id = ?').run(out.interactionId, id);
+      await this.finish(job, id, out.bytes, 'video/mp4');
+    } catch (err) {
+      this.failed(id, err);
+    }
+  }
+
+  private async finish(job: Job, id: string, bytes: Uint8Array, mime: string): Promise<void> {
+    const ext = OUT_TYPES[mime.split(';')[0]!.trim()];
+    if (!ext) throw new MediaError(`The provider sent back a ${mime} file, which Crew cannot show.`);
+    const gone = this.one('SELECT deleted FROM media WHERE id = ?', id)?.deleted;
+    if (gone) return;
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const file = `${id}.${ext}`;
+    writeFileSync(join(this.dir, file), bytes, { mode: 0o600 });
+    this.db.prepare("UPDATE media SET status = 'ready', file = ?, mime = ?, size = ?, ended_at = ? WHERE id = ?").run(file, mime.split(';')[0]!.trim(), bytes.byteLength, Date.now(), id);
+    const item = this.item(id);
+    if (!item) return;
+    this.deps.broadcast({ kind: 'media', item });
+    if (job.boardId) {
+      await this.deps
+        .pin({ board: job.boardId, media: id, source: { mediaId: id, ...(job.prompt ? { prompt: job.prompt.slice(0, 200) } : {}) } }, job.by)
+        .catch((err: Error) => console.warn(`[media] could not pin ${id} to ${job.boardId}: ${err.message}`));
+    }
+  }
+
+  private failed(id: string, err: unknown): void {
+    const timedOut = err instanceof DOMException && err.name === 'TimeoutError';
+    const message = timedOut ? 'This took too long. Try again.' : err instanceof MediaError ? err.message : `Something went wrong: ${(err as Error)?.message ?? err}`;
+    if (!(err instanceof MediaError)) console.warn(`[media] ${id} failed`, err);
+    this.db.prepare("UPDATE media SET status = 'failed', error = ?, ended_at = ? WHERE id = ? AND status = 'pending'").run(message, Date.now(), id);
+    const item = this.item(id);
+    if (item) this.deps.broadcast({ kind: 'media', item });
+  }
+
+  // -------------------------------------------------------------------------
+  // Checks
+
+  private checkModel(id: unknown): string {
+    const model = imageModel(String(id ?? ''));
+    if (!model) fail('Pick one of the image models.');
+    if (!imageModels(this.env).some((m) => m.id === model!.id)) fail(`${model!.label} is not set up on this server.`);
+    return model!.id;
+  }
+
+  private checkBoard(board: unknown): string | undefined {
+    if (board === undefined || board === null || board === '') return undefined;
+    const id = String(board);
+    if (!/^[\w-]+$/.test(id)) fail('No such board.');
+    return id;
+  }
+
+  /** The bytes of an image to work from. */
+  private ref(r: MediaRef): ImageRef {
+    let mime: string;
+    let data: Buffer;
+    if ('upload' in r && r.upload) {
+      mime = String(r.upload.mime);
+      data = Buffer.from(String(r.upload.data ?? ''), 'base64');
+    } else if ('board' in r && r.board) {
+      const found = this.deps.boardFile(String(r.board), String(r.file));
+      if (!found) fail('One of those pins is no longer on the board.');
+      ({ mime, data } = found!);
+    } else if ('media' in r && r.media) {
+      const found = this.file(String(r.media));
+      if (!found) fail('One of those images is no longer there.');
+      ({ mime, data } = found!);
+    } else {
+      return fail('Unknown image.');
+    }
+    if (!REF_TYPES[mime]) fail(mime.startsWith('video/') ? 'Videos cannot be used to make images.' : 'Only PNG, JPEG and WebP images can be used here.');
+    if (!data.length) fail('One of the images is empty.');
+    if (data.length > MAX_REF_BYTES) fail('Each image to work from must be under 10 MB.');
+    return { bytes: new Uint8Array(data), mime };
+  }
+
+  private itemsOf(jobId: string): MediaItem[] {
+    return this.all(
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+       FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.job_id = ? AND m.deleted = 0 ORDER BY m.idx`,
+      jobId,
+    ).map(toItem);
+  }
+
+  private all(sql: string, ...params: SQLInputValue[]): Row[] {
+    return this.db.prepare(sql).all(...params) as Row[];
+  }
+  private one(sql: string, ...params: SQLInputValue[]): Row | undefined {
+    return this.db.prepare(sql).get(...params) as Row | undefined;
+  }
+}
+
+function checkRatio(r: unknown): AspectRatio {
+  return ASPECT_RATIOS.includes(r as AspectRatio) ? (r as AspectRatio) : fail('Pick 4:5, 1:1, 2:3, 9:16 or 16:9.');
+}
+
+function checkTotal(refs: ImageRef[]): void {
+  if (refs.reduce((n, r) => n + r.bytes.byteLength, 0) > MAX_REFS_TOTAL) fail('Those images are too large together. Use fewer or smaller ones.');
+}
+
+function toItem(r: Row): MediaItem {
+  const opt = <T>(v: SQLInputValue | undefined, f: (x: SQLInputValue) => T) => (v === null || v === undefined ? undefined : f(v));
+  return {
+    id: r.id as string,
+    jobId: r.job_id as string,
+    kind: r.kind as MediaItem['kind'],
+    task: r.task as MediaTask,
+    status: r.status as MediaItem['status'],
+    ...(r.error ? { error: r.error as string } : {}),
+    ...(r.mime ? { mime: r.mime as string } : {}),
+    ...(r.size != null ? { size: Number(r.size) } : {}),
+    prompt: r.prompt as string,
+    model: r.model as string,
+    aspectRatio: r.aspect_ratio as MediaItem['aspectRatio'],
+    ...(r.image_size ? { imageSize: r.image_size as MediaItem['imageSize'] } : {}),
+    ...(r.duration_seconds != null ? { durationSeconds: Number(r.duration_seconds) } : {}),
+    ...(r.sound != null ? { sound: Boolean(r.sound) } : {}),
+    ...(r.resolution ? { resolution: r.resolution as MediaItem['resolution'] } : {}),
+    ...(r.source_id ? { sourceId: r.source_id as string } : {}),
+    references: Number(r.refs ?? 0),
+    ...(r.board_id ? { boardId: r.board_id as string } : {}),
+    saved: Boolean(r.saved),
+    ...(r.created_by ? { by: r.created_by as string } : {}),
+    createdAt: Number(r.created_at),
+    ...(opt(r.ended_at, Number) ? { endedAt: Number(r.ended_at) } : {}),
+  };
+}

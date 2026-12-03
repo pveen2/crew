@@ -51,6 +51,7 @@ import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from
 import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
+import { Media } from './media.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
 import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
@@ -133,13 +134,22 @@ function cleanSource(src: PinSource | undefined): PinSource | undefined {
     ...(text(src.docTitle) ? { docTitle: text(src.docTitle) } : {}),
     ...(url ? { url } : {}),
     ...(typeof src.file === 'string' && /^[\w][\w.-]{0,120}$/.test(src.file) ? { file: src.file } : {}),
+    ...(typeof src.mediaId === 'string' && /^m_[\w-]{1,40}$/.test(src.mediaId) ? { mediaId: src.mediaId } : {}),
+    ...(text(src.prompt) ? { prompt: text(src.prompt) } : {}),
   };
   return Object.keys(out).length ? out : undefined;
 }
 
 /** One line per pin for the agent: its file, and where the owner found it. */
 function pinLine(p: Pin): string {
-  const from = [p.source?.docTitle && `doc "${p.source.docTitle}"`, p.source?.threadTitle && `thread "${p.source.threadTitle}"`, p.source?.url].filter(Boolean).join(', ');
+  const from = [
+    p.source?.mediaId && (p.source.prompt ? `made in Create from the prompt "${p.source.prompt}"` : 'made in Create'),
+    p.source?.docTitle && `doc "${p.source.docTitle}"`,
+    p.source?.threadTitle && `thread "${p.source.threadTitle}"`,
+    p.source?.url,
+  ]
+    .filter(Boolean)
+    .join(', ');
   return `attachments/${p.file}${p.mime.startsWith('video/') ? ' (video)' : ''}${from ? ` (from ${from})` : ''}`;
 }
 /** The most an ask-every-time approval shows; bigger inputs are refused, never cut off. */
@@ -363,9 +373,17 @@ export class Runtime {
   private shuttingDown = false;
 
   private readonly store: Store;
+  /** Create: images and videos made here. */
+  readonly media: Media;
 
   constructor(store: Store) {
     this.store = store;
+    this.media = new Media(store.db, {
+      broadcast: (msg) => this.broadcast(msg),
+      pin: (req, by) => this.pin(req, by),
+      boardFile: (boardId, file) =>
+        this.store.thread(boardId)?.board && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1300,6 +1318,11 @@ export class Runtime {
       mime = String(req.upload.mime);
       data = Buffer.from(req.upload.data, 'base64');
       name = String(req.upload.name || 'image');
+    } else if (req.media) {
+      const found = this.media.file(String(req.media));
+      if (!found) throw new Error('That image is no longer there.');
+      ({ data, mime } = found);
+      name = found.mime.startsWith('video/') ? 'created-video' : 'created-image';
     } else {
       throw new Error('Nothing to pin.');
     }

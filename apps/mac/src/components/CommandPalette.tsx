@@ -348,6 +348,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { value: 'go:all', label: 'All threads', keywords: ['every', 'everyone', 'list', 'open', 'closed'], icon: icon('threads'), run: () => navigate({ name: 'all' }) },
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:boards', label: 'Boards', keywords: ['moodboards', 'pins', 'images'], icon: icon('pin'), run: () => navigate({ name: 'boards' }) },
+      { value: 'go:create', label: 'Create', keywords: ['generate', 'images', 'video', 'make an image'], icon: icon('sparkle'), run: () => navigate({ name: 'create' }) },
       { value: 'go:docs', label: 'Docs', keywords: ['documents', 'pages', 'gallery', 'artifacts', 'reports'], icon: icon('gallery'), run: () => navigate({ name: 'docs' }) },
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), keys: '⌘,', run: () => navigate({ name: 'settings' }) },

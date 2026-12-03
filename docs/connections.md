@@ -55,6 +55,25 @@ is public as soon as the agent uploads. Studio generations wait for approval
 every time (`alwaysAsk`), even after approving all in the thread, until the
 owner chooses **Always allow in this thread** on a generation's own card.
 
+## Create: image and video generation (`@crew/kit/media`)
+
+The app's **Create** tab makes images with Google's and OpenAI's image models,
+and short videos from an image with Google's `gemini-omni`. The conductor makes
+them, keeps them in `~/.crew/media`, and on a team server everyone sees them.
+Images can be pinned to boards. A board's chat has a **Generate** mode that
+uses the picked pins as references, and its results land on the board.
+
+Set the keys in the conductor's environment (`.env.local` on a server, `env`
+in `~/.crew/app.json` on a Mac). Agents never get them:
+
+- `GEMINI_API_KEY`: the Google image models and video.
+- `OPENAI_API_KEY`: the OpenAI image models.
+- `CREW_MEDIA_FAKE=1`: made-up images, with no API calls and nothing spent
+  (for local checks and screenshots).
+
+Without a key, Create says it is not set up. Images being made when the
+conductor restarts are marked failed rather than made again.
+
 ## Meta ads (`@crew/kit/meta`)
 
 - Forwards to Meta's hosted Ads MCP server (`https://mcp.facebook.com/ads`)
