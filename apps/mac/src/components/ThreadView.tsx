@@ -1569,9 +1569,16 @@ function ThreadMenu({ threadId, canShare, archived, closing, canLeave }: { threa
   if (canShare && sharing) items.push({ label: shared ? 'Sharing…' : 'Share…', onSelect: () => openShareDialog(threadId) });
   if (canLeave && !closing) items.push({ label: 'Leave thread', separated: true, onSelect: () => leave(threadId) });
   if (!items.length) return null;
-  // Shared with a link: said on the button too, so it shows without opening the menu.
-  const label = canShare && sharing && shared ? 'Thread actions · shared with a link' : 'Thread actions';
-  return <ActionMenu label="Thread actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label={label} />} />;
+  // Shared with a link: said on the button too, and marked with a subtle dot so it shows without opening the menu.
+  const isShared = canShare && sharing && shared;
+  const label = isShared ? 'Thread actions · shared with a link' : 'Thread actions';
+  return (
+    <ActionMenu
+      label="Thread actions"
+      items={items}
+      trigger={<IconButton icon="more" tone="outline" size="md" label={label} className={isShared ? 'thread-menu-trigger--shared' : undefined} />}
+    />
+  );
 }
 
 // Where each agent's chat was when a doc opened over it: back from the doc, it opens there again.
@@ -1641,10 +1648,18 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
   const reading = previewOpen && docs.length > 0;
   // A board (its lead's chat): the grid of pins, with the chat beside it unless hidden (⌘J).
+  // On a phone the chat is a full-screen overlay, so start on the board itself.
   const boardMode = Boolean(thread?.board) && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
-  const [boardChat, setBoardChat] = useState(true);
+  const [boardChat, setBoardChat] = useState(() => !isPhone());
+  const [boardChatMounted, setBoardChatMounted] = useState(() => !isPhone());
+  if (boardChat && !boardChatMounted) setBoardChatMounted(true);
+  useEffect(() => {
+    if (boardChat || !boardChatMounted) return;
+    const t = setTimeout(() => setBoardChatMounted(false), 180);
+    return () => clearTimeout(t);
+  }, [boardChat, boardChatMounted]);
   const chatBeside = useApp((s) => s.chatBeside);
-  const chatShown = !reading || chatBeside;
+  const chatShown = boardMode ? boardChat : !reading || chatBeside;
 
   // The chat slides out from the left; on hide it stays mounted while it slides back.
   const [chatMounted, setChatMounted] = useState(false);
@@ -1677,7 +1692,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     if (!boardMode) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || e.key.toLowerCase() !== 'j') return;
+      if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
       if (!e.repeat) setBoardChat((c) => !c);
     };
@@ -1710,10 +1725,10 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       // Only the composer: an empty field in a question card still has picked answers to lose.
       const field = t?.closest<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
       if (t?.closest('[contenteditable="true"]') || (field && (field.value || !field.closest('.composer-dock')))) return;
-      // An open dialog, menu, list, popover, or the ask-about-this bar handles its own Escape.
+      // An open dialog, menu, list, popover, mobile nav drawer, or the ask-about-this bar handles its own Escape.
       if (
         document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="popover-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .cr-peek, .note-bar, .web-frame.is-commenting',
+          '.app.nav-open, [role="dialog"], [role="alertdialog"], [data-slot="dialog-content"][data-open], [data-slot="menu-content"][data-open], [data-slot="popover-content"][data-open], [data-slot="select-content"][data-open], [data-slot="combobox-content"][data-open], .cr-peek, .note-bar, .web-frame.is-commenting',
         )
       )
         return;
@@ -1727,7 +1742,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   // Back from a doc: the chat at its place. Before the effects below, so they follow the restored stick.
   const wasReading = useRef(reading);
   // Opened fresh (not from a doc): places from an earlier visit do not count, for any agent.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!wasReading.current) chatPlaces.clear();
   }, [placeKey]);
   useLayoutEffect(() => {
@@ -1741,19 +1756,19 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const kid = p && !p.stick ? placeRow(el, p) : undefined;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
   }, [reading, placeKey]);
-  // The chat beside a doc starts fresh, scrolled to its top: open it where the chat was, else at the bottom.
+  // The chat beside a doc or board starts fresh, scrolled to its top: open it where the chat was, else at the bottom.
   const wasShown = useRef(false);
   useLayoutEffect(() => {
     const opened = !wasShown.current && chatShown;
     wasShown.current = chatShown;
     const el = scroller.current;
-    if (!opened || !reading || !el) return;
+    if (!opened || (!reading && !boardMode) || !el) return;
     const p = chatPlaces.get(placeKey);
     const kid = p && !p.stick ? placeRow(el, p) : undefined;
     stick.current = !kid;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
     else el.scrollTop = el.scrollHeight;
-  }, [chatShown, reading, placeKey]);
+  }, [chatShown, reading, boardMode, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -1903,12 +1918,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   if (boardMode) {
     return (
       <>
-        {boardChat ? (
+        {boardChat || boardChatMounted ? (
           <>
-            <ChatBeside title="Chat" onClose={() => setBoardChat(false)}>
+            <ChatBeside title="Chat" leaving={!boardChat} onClose={() => setBoardChat(false)}>
               {conversation}
             </ChatBeside>
-            <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            {boardChat ? (
+              <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            ) : null}
           </>
         ) : null}
         <BoardPage board={thread} chatShown={boardChat} onToggleChat={() => setBoardChat(true)} />
@@ -2013,4 +2030,3 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     </Panel>
   );
 }
-

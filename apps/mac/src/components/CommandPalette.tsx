@@ -3,13 +3,14 @@ import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, C
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
-import { Icon, type IconName } from '@crew/ui';
+import { Icon, toast, type IconName } from '@crew/ui';
 import { askNotificationPermission, notificationPermission } from '../notify';
 import { dmName, getSelectedListRow, isMine, loadDocs, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
+import { pinCount } from './Boards';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
-const RECENT = { threads: 6, docs: 4, done: 0 };
+const RECENT = { threads: 6, boards: 4, docs: 4, done: 0 };
 
 interface Entry {
   value: string;
@@ -34,7 +35,7 @@ const SHORTCUTS: { keys: string; label: string; where?: string; teamOnly?: boole
   { keys: '⌘⇧N', label: 'New message', where: 'On a team server', teamOnly: true },
   { keys: '⌘⇧D', label: 'Mark thread done, or reopen it', where: 'In a thread, or on a row in All threads or Done' },
   { keys: '↑ ↓', label: 'Move between threads', where: 'In All threads or Done (J and K too)' },
-  { keys: '⌘J', label: 'Show or hide the chat beside a doc', where: 'With a doc open' },
+  { keys: '⌘J', label: 'Show or hide the chat beside a doc or board', where: 'With a doc or board open' },
   { keys: '⌘⇧C', label: 'Add a note on selected text or page', where: 'In a doc or browser tab' },
   { keys: '[ ]', label: 'Previous or next note', where: 'With notes in a doc or browser tab' },
   { keys: '⌘T', label: 'New browser tab', where: 'With a doc open (Mac app)' },
@@ -183,9 +184,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const cut = <T,>(list: T[], n: number) => (typed ? list : list.slice(0, n));
     const byRecent = <T extends { updatedAt: number }>(list: T[]) => [...list].sort((a, b) => b.updatedAt - a.updatedAt);
 
-    // Each open thread opens; once something is typed it can also be marked done from here,
+    // Each open thread opens (boards live in their own group below); once something is typed it can also be marked done from here,
     // as a done one can be reopened (not one already in its Undo moment).
-    const threadEntries: Entry[] = cut(byRecent(Object.values(threads)), RECENT.threads).flatMap((t) => [
+    const openAll = Object.values(threads);
+    const threadEntries: Entry[] = cut(byRecent(openAll.filter((t) => !t.board)), RECENT.threads).flatMap((t) => [
       {
         value: `thread:${t.id}`,
         label: t.title,
@@ -201,6 +203,27 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               keywords: ['done', 'close', 'archive', 'finish', 'complete'],
               icon: icon('check'),
               run: () => closeWithUndo(t.id),
+            },
+          ]
+        : []),
+    ]);
+    const boardEntries: Entry[] = cut(byRecent(openAll.filter((t) => t.board)), RECENT.boards).flatMap((b) => [
+      {
+        value: `board:${b.id}`,
+        label: b.title,
+        keywords: ['board', 'moodboard', 'pins'],
+        icon: icon('pin'),
+        meta: pinCount(b.pins?.count ?? 0),
+        run: () => navigate({ name: 'thread', threadId: b.id }),
+      },
+      ...(typed && !closing[b.id]
+        ? [
+            {
+              value: `close:${b.id}`,
+              label: `Close board: ${b.title}`,
+              keywords: ['done', 'close', 'archive', 'board'],
+              icon: icon('check'),
+              run: () => closeWithUndo(b.id, 'board'),
             },
           ]
         : []),
@@ -291,7 +314,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               ? [
                   {
                     value: `here:reopen:${here.id}`,
-                    label: 'Reopen',
+                    label: here.board ? 'Reopen board' : 'Reopen',
                     snippet: inList,
                     keywords: ['reopen', 'undo', 'not done', 'unarchive', 'open again'],
                     icon: icon('reload'),
@@ -302,12 +325,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               : [
                 {
                   value: `here:done:${here.id}`,
-                  label: 'Mark done',
+                  label: here.board ? 'Close board' : 'Mark done',
                   snippet: inList,
-                  keywords: ['close', 'archive', 'finish', 'complete'],
+                  keywords: ['close', 'archive', 'finish', 'complete', 'done'],
                   icon: icon('check'),
                   keys: '⌘⇧D',
-                  run: () => closeWithUndo(here.id),
+                  run: () => closeWithUndo(here.id, here.board ? 'board' : 'thread'),
                 },
               ]),
           // Team server, a thread you are in: leave it (out of your threads, even one you started).
@@ -330,10 +353,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { value: 'go:keys', label: 'Keyboard shortcuts', keywords: ['keys', 'hotkeys', 'help'], icon: icon('command'), stay: true, run: () => setPage('keys') },
     ];
     // The switches from Settings, flipped from here: each row says what it does now.
-    const themes: { value: Theme; label: string }[] = [
+    const themes: { value: Theme; label: string; extra?: string[] }[] = [
       { value: 'light', label: 'Light appearance' },
       { value: 'dark', label: 'Dark appearance' },
-      { value: 'system', label: 'Appearance like your Mac' },
+      {
+        value: 'system',
+        label: window.crewHost ? 'Appearance like your Mac' : 'System appearance',
+        extra: ['mac', 'device', 'auto'],
+      },
     ];
     const settingEntries: Entry[] = [
       {
@@ -341,7 +368,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         label: showSpend ? 'Hide spend' : 'Show spend',
         keywords: ['spend', 'cost', 'usage', 'price', 'money', 'toggle', 'setting'],
         icon: icon('settings'),
-        run: () => setShowSpend(!showSpend),
+        run: () => {
+          const next = !showSpend;
+          setShowSpend(next);
+          toast({ title: next ? 'Spend shown' : 'Spend hidden' });
+        },
       },
       {
         value: 'set:notify',
@@ -349,8 +380,19 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         keywords: ['notifications', 'alerts', 'badge', 'toggle', 'setting'],
         icon: icon('settings'),
         run: () => {
-          setNotify(!notify);
-          if (!notify && notificationPermission() === 'default') void askNotificationPermission();
+          const next = !notify;
+          const perm = notificationPermission();
+          if (next && perm === 'denied') {
+            toast({ title: 'Notifications are blocked', description: 'Allow notifications for this site in your browser settings.' });
+            return;
+          }
+          if (next && perm === 'unsupported') {
+            toast({ title: 'Notifications unavailable', description: 'This browser does not support notifications.' });
+            return;
+          }
+          setNotify(next);
+          if (next && perm === 'default') void askNotificationPermission();
+          toast({ title: next ? 'Notifications turned on' : 'Notifications turned off' });
         },
       },
       ...themes
@@ -358,7 +400,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         .map((t) => ({
           value: `set:theme:${t.value}`,
           label: t.label,
-          keywords: ['appearance', 'theme', 'mode', t.value, 'setting'],
+          keywords: ['appearance', 'theme', 'mode', t.value, ...(t.extra ?? []), 'setting'],
           icon: icon('settings'),
           run: () => setTheme(t.value),
         })),
@@ -395,9 +437,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
       // thread its own actions stay first: "done" then Enter marks it done, as before.
       ...(goNamed && view.name !== 'thread' ? [go] : []),
-      ...(hereEntries.length ? [{ label: view.name === 'thread' ? 'This thread' : 'Selected thread', entries: hereEntries }] : []),
+      ...(hereEntries.length ? [{ label: view.name === 'thread' ? (here?.board ? 'This board' : 'This thread') : 'Selected thread', entries: hereEntries }] : []),
       ...(goNamed && view.name === 'thread' ? [go] : []),
       { label: 'Threads', entries: threadEntries },
+      { label: 'Boards', entries: boardEntries },
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
       { label: 'Agents', entries: agentEntries },
@@ -442,7 +485,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               }}
             >
               <Icon name="search" size={15} />
-              <CommandInput aria-label="Search threads, docs, agents and people" placeholder="Search threads, docs, agents…" />
+              <CommandInput aria-label="Search threads, boards, docs, agents and people" placeholder="Search threads, boards, docs, agents…" />
             </div>
             <CommandEmpty className="palette__empty">{searchingMessages ? 'Searching messages…' : 'No matching results.'}</CommandEmpty>
             <CommandList className="palette__list">

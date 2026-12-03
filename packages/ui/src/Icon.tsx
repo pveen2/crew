@@ -91,6 +91,14 @@ const paths = {
       <path d="M8 7h9v9" />
     </>
   ),
+  expand: (
+    <>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="m21 3-7 7" />
+      <path d="m3 21 7-7" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6 6 18" />,
   clock: (
     <>
