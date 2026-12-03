@@ -836,13 +836,11 @@ function reauth(): Promise<{ url: string; token: string } | null> {
   return reauthing;
 }
 
-/** `retried`: do not sign in again when the login ran out (also for a request nobody asked for). */
-async function api<T>(method: string, path: string, body?: unknown, retried = false, signal?: AbortSignal): Promise<T> {
+async function api<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   if (!conn) throw new Error('Not connected to the conductor');
   const target = conn;
   const res = await fetch(target.url + path, {
     method,
-    signal,
     headers: { ...(target.token && { authorization: `Bearer ${target.token}` }), 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     // Behind Cloudflare Access (https) an expired login is answered with a redirect
@@ -854,7 +852,7 @@ async function api<T>(method: string, path: string, body?: unknown, retried = fa
     // to the same server only. (The web app does not reload by itself: that would
     // lose what was being typed.)
     const next = retried ? null : await reauth();
-    if (next && next.url === target.url && conn?.url === target.url) return api<T>(method, path, body, true, signal);
+    if (next && next.url === target.url && conn?.url === target.url) return api<T>(method, path, body, true);
     throw new Error(SIGNED_OUT);
   }
   if (!isJson(res)) throw new Error(`The server did not answer (HTTP ${res.status}). Try again in a moment.`);
@@ -928,7 +926,6 @@ function onMessage(msg: ServerMessage): void {
   }
   switch (msg.kind) {
     case 'thread':
-      for (const l of loading.get(msg.thread.id) ?? []) l.thread = msg.thread;
       set((s) => {
         const threads = { ...s.threads };
         const done = { ...s.done };
@@ -965,7 +962,6 @@ function onMessage(msg: ServerMessage): void {
       });
       break;
     case 'session':
-      for (const l of loading.get(msg.session.threadId) ?? []) l.sessions.push(msg.session);
       set((s) => {
         const d = s.details[msg.session.threadId];
         if (!d) return {};
@@ -1011,7 +1007,6 @@ function onMessage(msg: ServerMessage): void {
     case 'event': {
       const e = msg.event;
       for (const l of eventListeners) l(e);
-      for (const l of loading.get(e.threadId) ?? []) l.events.push(e);
       set((s) => {
         const d = s.details[e.threadId];
         const patch: Partial<AppState> = {};
@@ -1244,7 +1239,6 @@ export async function connect(): Promise<void> {
     // Keep only the thread or DM on screen; everything else reloads when it is opened again.
     const currentThread = state.view.name === 'thread' ? state.view.threadId : undefined;
     const currentDm = state.view.name === 'dm' ? state.view.dmId : undefined;
-    ahead.clear();
     // Drafts reset: a turn may have ended while offline. One still being written comes back with its next piece.
     set((s) => ({
       details: currentThread && s.details[currentThread] ? { [currentThread]: s.details[currentThread]! } : {},
@@ -1290,189 +1284,50 @@ export async function connect(): Promise<void> {
   }
   navigate(state.view);
   void loadConnections();
-  prefetchRecent();
 }
 
 // ---------------------------------------------------------------------------
 // Actions
 
 /**
- * Threads kept loaded: the ones opened or fetched ahead last. They stay current (their events come
- * in over the socket), so going back to one shows at once. The last few always stay; beyond those,
- * only while the loaded threads together stay under a number of events (a few very long threads
- * should not hold hundreds of megabytes).
+ * Threads kept loaded, the ones loaded last: going back to one shows at once (they stay current,
+ * their events come in over the socket). The last few always stay; beyond those, only while the
+ * loaded threads together stay under a number of events, so a few very long threads do not hold
+ * hundreds of megabytes.
  */
 const MAX_CACHED_THREADS = 24;
 const ALWAYS_CACHED_THREADS = 8;
 const MAX_CACHED_EVENTS = isPhone() ? 6_000 : 24_000;
 
-/** What the socket delivered for a thread while a request for it was on its way: the answer may have been made before any of it. */
-interface ThreadLoad {
-  events: CrewEvent[];
-  sessions: Session[];
-  thread?: Thread;
-}
-/** The requests on their way, by thread. */
-const loading = new Map<string, Set<ThreadLoad>>();
-function startLoad(threadId: string): ThreadLoad {
-  const load: ThreadLoad = { events: [], sessions: [] };
-  const loads = loading.get(threadId) ?? new Set();
-  loading.set(threadId, loads.add(load));
-  return load;
-}
-function endLoad(threadId: string, load: ThreadLoad): void {
-  const loads = loading.get(threadId);
-  loads?.delete(load);
-  if (!loads?.size) loading.delete(threadId);
-}
-
-/** Fetches a thread and shows it. Every call asks the conductor itself: what it shows is as of now. */
 export async function loadThread(threadId: string): Promise<void> {
-  ahead.delete(threadId);
-  const load = startLoad(threadId);
   let d: ThreadDetailResponse;
   try {
     d = await api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`);
   } catch (err) {
     set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: (err as Error).message } }));
     return;
-  } finally {
-    endLoad(threadId, load);
   }
-  applyThread(threadId, d, load);
-}
-
-// Fetching ahead. A thread is loaded before it is asked for (the ones at the top of the sidebar after
-// connecting, and the row the pointer rests on), so that opening it shows it at once. This only ever
-// adds a loaded thread: opening a thread asks for it as always, whether or not it is being fetched
-// ahead, and what was fetched ahead is dropped whenever it could be wrong or in the way.
-
-/**
- * Loaded threads that were fetched ahead and not asked for since. The first time one is opened it
- * shows at once and is fetched again behind it (see `unasked`), as opening a thread always did: what
- * was fetched ahead may be minutes old in what the socket does not keep up (its share link, say).
- */
-const ahead = new Set<string>();
-/** Has this thread still to be asked for: not loaded, or only fetched ahead? */
-const unasked = (threadId: string) => !state.details[threadId] || ahead.has(threadId);
-
-/** Threads found too long to keep when fetched ahead: not fetched ahead again. */
-const tooLong = new Set<string>();
-/** A request made ahead is given up on after this long, so one that hangs does not keep its place for good. */
-const PREFETCH_MS = 30_000;
-
-/** Worth fetching ahead: not loaded, not being loaded, and nothing known to be wrong with it. */
-const wanted = (threadId: string) =>
-  state.connection === 'online' && !state.details[threadId] && !state.loadErrors[threadId] && !loading.has(threadId) && !tooLong.has(threadId);
-
-async function fetchAhead(threadId: string): Promise<void> {
-  const mine = attempt;
-  const load = startLoad(threadId);
-  const gone = new AbortController();
-  const timer = window.setTimeout(() => gone.abort(), PREFETCH_MS);
-  let d: ThreadDetailResponse;
-  try {
-    // `retried`: nobody asked for this, so it never opens a sign-in in the browser.
-    d = await api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`, undefined, true, gone.signal);
-  } catch {
-    return; // it loads, and says why not, when it is opened
-  } finally {
-    window.clearTimeout(timer);
-    endLoad(threadId, load);
-  }
-  // Dropped when the connection was replaced or lost meanwhile (the answer may miss what no socket
-  // delivered), and when the thread was opened meanwhile (loaded, or failed to): what was asked for
-  // is never replaced by something older.
-  if (mine !== attempt || state.connection !== 'online' || state.details[threadId] || state.loadErrors[threadId]) return;
-  // Very long: not kept (and not fetched ahead again).
-  if (d.events.length > MAX_CACHED_EVENTS / 2) return void tooLong.add(threadId);
-  applyThread(threadId, d, load, true);
-}
-
-let hoverLoads = 0;
-/**
- * Fetches a thread ahead: the pointer rests on its row, so a click is likely next.
- * Two at a time at most (a pointer crossing the list touches many rows).
- */
-export function prefetchThread(threadId: string): void {
-  if (hoverLoads >= 2 || !wanted(threadId)) return;
-  hoverLoads++;
-  void fetchAhead(threadId).finally(() => hoverLoads--);
-}
-
-/**
- * After connecting, the threads at the top of the sidebar (mine, open, changed last) are fetched
- * ahead one after the other: the ones you are most likely to open next.
- */
-const PREFETCH_ON_CONNECT = 6;
-function prefetchRecent(): void {
-  // Not on a phone: it may be on mobile data, and has no pointer to say which thread comes next.
-  if (isPhone()) return;
-  const mine = attempt;
-  const recent = Object.values(state.threads)
-    .filter((t) => !t.board && isMine(t, state.me))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, PREFETCH_ON_CONNECT)
-    .map((t) => t.id);
-  const run = async () => {
-    // Stops when the connection is replaced: the next one starts its own round.
-    for (const id of recent) if (mine === attempt && wanted(id)) await fetchAhead(id);
-  };
-  // After the thread on screen and its first paint: this is for the next click, not this one.
-  const idle = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
-  if (idle) idle(() => void run(), { timeout: 2000 });
-  else setTimeout(() => void run(), 300);
-}
-
-/**
- * Puts a fetched thread in the store, with what the socket delivered while it was on its way.
- * `fetchedAhead`: nobody asked for it. It is kept only where there is room (it never puts a loaded
- * thread out), and leaves the sidebar's lists and the selected doc as they are.
- */
-function applyThread(threadId: string, d: ThreadDetailResponse, load: ThreadLoad, fetchedAhead = false): void {
   set((s) => {
-    const had = s.details[threadId];
-    // Loaded before: an event that is there already stays the object it is (an event never changes),
-    // so the rows made from it are not made again.
-    const known = had && new Map(had.events.map((e) => [e.id, e]));
-    const snapshot = known ? d.events.map((e) => known.get(e.id) ?? e) : d.events;
-    // Events the socket delivered after this snapshot was taken stay: the ones added to the loaded
-    // thread, and (loading it for the first time) the ones that came in while it was on its way.
+    const lastPreview = [...d.events].reverse().find((e) => e.type === 'preview');
+    // Events the socket delivered after this snapshot was taken stay.
     const lastId = d.events.at(-1)?.id ?? 0;
-    const newer = new Map<number, CrewEvent>();
-    for (const e of [...(had?.events ?? []), ...load.events]) if (e.id > lastId) newer.set(e.id, e);
-    const events = [...snapshot, ...[...newer.values()].sort((a, b) => a.id - b.id)];
-    // A session that changed while the answer was on its way (the agent finished): what the socket
-    // said counts, in the order it said it, unless the answer is from later. At the same millisecond
-    // the socket's counts: if the answer was the later one after all, the socket says so next.
-    const sessions = Object.fromEntries(d.sessions.map((x) => [x.id, x]));
-    for (const x of load.sessions) if (x.updatedAt >= (sessions[x.id]?.updatedAt ?? 0)) sessions[x.id] = x;
-    // The thread itself changed meanwhile (a new title, someone joined): the later of the two, and
-    // the answer when that cannot be told (a new title leaves the time as it was). The lists are
-    // read again below, which settles it.
-    const thread = load.thread && load.thread.updatedAt > d.thread.updatedAt ? load.thread : d.thread;
-    const lastPreview = events.findLast((e) => e.type === 'preview');
+    const newer = (s.details[threadId]?.events ?? []).filter((e) => e.id > lastId);
     // Bound the cache: keep the most recently loaded threads only.
     // The thread on screen always stays, also when background loads (titles for the sidebar) come in.
     const open = s.view.name === 'thread' ? s.view.threadId : null;
     const others = Object.keys(s.details).filter((id) => id !== threadId && id !== open);
     const openToo = open && open !== threadId && s.details[open] ? [open] : [];
-    // Newest first, the threads that were asked for before the ones fetched ahead: the last few asked
-    // for whatever their length (as many as were always kept), then more while they fit.
-    const limit = MAX_CACHED_THREADS - 1 - openToo.length;
-    let always = ALWAYS_CACHED_THREADS - 1 - openToo.length;
-    let room = MAX_CACHED_EVENTS - events.length - openToo.reduce((n, id) => n + s.details[id]!.events.length, 0);
-    const keep = new Set<string>();
-    const newestFirst = [...others].reverse();
-    for (const id of [...newestFirst.filter((x) => !ahead.has(x)), ...newestFirst.filter((x) => ahead.has(x))]) {
-      const size = s.details[id]!.events.length;
-      const kept = !ahead.has(id) && always > 0 ? always-- > 0 : keep.size < limit && room >= size;
-      if (!kept) continue;
-      keep.add(id);
-      room -= size;
+    // Newest first: the last few whatever their length (as many as were always kept), then more while they fit.
+    const always = ALWAYS_CACHED_THREADS - (open && open !== threadId ? 2 : 1);
+    let room = MAX_CACHED_EVENTS - d.events.length - newer.length - openToo.reduce((n, id) => n + s.details[id]!.events.length, 0);
+    const recent: string[] = [];
+    for (const id of others.slice(-(MAX_CACHED_THREADS - 1 - openToo.length)).reverse()) {
+      room -= s.details[id]!.events.length;
+      if (recent.length >= always && room < 0) break;
+      recent.unshift(id);
     }
-    if (fetchedAhead && keep.size < others.length) return {};
-    const details = Object.fromEntries([...others.filter((id) => keep.has(id)), ...openToo].map((id) => [id, s.details[id]!]));
+    const kept = [...recent, ...openToo];
+    const details = Object.fromEntries(kept.map((id) => [id, s.details[id]!]));
     const { [threadId]: _gone, ...loadErrors } = s.loadErrors;
     return {
       loadErrors,
@@ -1480,25 +1335,18 @@ function applyThread(threadId: string, d: ThreadDetailResponse, load: ThreadLoad
       details: {
         ...details,
         [threadId]: {
-          thread,
-          sessions,
+          thread: d.thread,
+          sessions: Object.fromEntries(d.sessions.map((x) => [x.id, x])),
           turns: Object.fromEntries(d.turns.map((x) => [x.id, x])),
-          events,
+          events: [...d.events, ...newer],
         },
       },
-      ...(fetchedAhead
-        ? {}
-        : {
-            // A closed (archived) thread can be viewed by link, but never rejoins the active list; nor
-            // does one whose close waits for its Undo moment.
-            threads: thread.archived || s.closing[threadId] ? s.threads : { ...s.threads, [threadId]: thread },
-            preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
-          }),
+      // A closed (archived) thread can be viewed by link, but never rejoins the active list; nor
+      // does one whose close waits for its Undo moment.
+      threads: d.thread.archived || s.closing[threadId] ? s.threads : { ...s.threads, [threadId]: d.thread },
+      preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
     };
   });
-  if (fetchedAhead && state.details[threadId]) ahead.add(threadId);
-  for (const id of ahead) if (!state.details[id]) ahead.delete(id);
-  if (!fetchedAhead && load.thread) scheduleStateRefresh();
 }
 
 window.addEventListener('hashchange', () => {
@@ -1524,8 +1372,7 @@ export function navigate(view: View): void {
   sendPresence();
   if (location.hash !== hashOf(view)) history.replaceState(null, '', hashOf(view));
   if (view.name === 'thread') {
-    // Not loaded, or only fetched ahead (it shows at once, and is fetched as always behind that).
-    if (unasked(view.threadId)) void loadThread(view.threadId);
+    if (!state.details[view.threadId]) void loadThread(view.threadId);
     // Looking at a thread counts as reading what waits on you in it.
     markRead(Object.values(state.inbox).filter((i) => i.threadId === view.threadId).map((i) => i.id));
   }
