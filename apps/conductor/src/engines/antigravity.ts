@@ -82,7 +82,7 @@ export const WRITE_TOOLS = [
  */
 export const GUARD_SCRIPT = `
 const { basename, dirname, join, resolve, sep } = require('node:path');
-const { realpathSync } = require('node:fs');
+const { lstatSync, realpathSync } = require('node:fs');
 const [blockedRe, writeRe, given] = JSON.parse(process.argv[2]);
 // By the path as given and by its real one (/var is /private/var on macOS).
 const roots = given ? [...new Set([given, realpathSync(given)])] : [];
@@ -98,18 +98,20 @@ process.stdin.on('data', (c) => (input += c)).on('end', () => {
     const args = call.args && typeof call.args === 'object' ? call.args : {};
     const paths = Object.entries(args).filter(([k, v]) => /file|path/i.test(k) && typeof v === 'string').map(([, v]) => resolve(String(JSON.parse(input).cwd ?? roots[0]), v));
     // The real path of the nearest folder that exists, so a symlink cannot lead out of drafts/.
+    // A link whose target does not exist yet (lstat finds it, realpath cannot) gives null: refused.
     const real = (p) => {
       let dir = p;
       const rest = [];
       for (;;) {
         try { return join(realpathSync(dir), ...rest); } catch {}
+        try { lstatSync(dir); return null; } catch {}
         const up = dirname(dir);
         if (up === dir) return p;
         rest.unshift(basename(dir));
         dir = up;
       }
     };
-    const inside = (p) => [p, real(p)].every((q) => roots.some((r) => q === r || q.startsWith(r + sep)));
+    const inside = (p) => [p, real(p)].every((q) => q !== null && roots.some((r) => q === r || q.startsWith(r + sep)));
     if (!paths.length || !paths.every(inside)) return deny('Write only inside your drafts/ folder.');
     return process.stdout.write(JSON.stringify({ decision: 'allow' }));
   }
