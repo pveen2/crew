@@ -1471,6 +1471,15 @@ body,
   flex-wrap: wrap;
   gap: var(--cr-space-150);
 }
+/* In the composer: a few rows at most, then it scrolls, so the chat stays in view. */
+.quote-tray:not(.quote-tray--sent) {
+  max-height: calc(var(--cr-width-time) * 5);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.quote-card__text.md p {
+  margin: 0;
+}
 .quote-tray--sent {
   justify-content: flex-end;
   max-width: var(--cr-width-bubble);

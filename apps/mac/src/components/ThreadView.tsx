@@ -769,7 +769,7 @@ function OwnerMessage({ threadId, event, session }: { threadId: string; event: E
   const name = usePersonName(colleague);
   const people = useApp((s) => s.people);
   const names = useMemo(() => people.map((p) => p.name), [people]);
-  const { quotes, rest } = splitQuotes(event.text);
+  const { quotes, rest } = splitQuotes(event.text, Boolean(event.attachments?.length));
   return (
     <div className={colleague ? 'person-message' : 'owner-message'}>
       {colleague ? (
@@ -814,7 +814,9 @@ function WaitingMessages({ data, session }: { data: ThreadData; session: Session
 function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: DeliveryInfo; label: string }) {
   const online = useApp((s) => s.connection === 'online');
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(info.text);
+  // Only the typed text is edited (a one-line field): the quotes it starts with stay as they are.
+  const { quotes } = splitQuotes(info.text);
+  const [draft, setDraft] = useState(() => splitQuotes(info.text).rest);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const act = async (fn: () => Promise<void>) => {
@@ -844,7 +846,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (draft.trim()) void act(() => editQueuedMessage(event.id, draft.trim()));
+              if (draft.trim()) void act(() => editQueuedMessage(event.id, withQuotes(quotes, draft.trim())));
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && !busy) {
@@ -879,7 +881,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
             >
               Cancel
             </Button>
-            <Button size="slim" variant="primary" onClick={() => void act(() => editQueuedMessage(event.id, draft.trim()))} disabled={busy || !draft.trim()}>
+            <Button size="slim" variant="primary" onClick={() => void act(() => editQueuedMessage(event.id, withQuotes(quotes, draft.trim())))} disabled={busy || !draft.trim()}>
               Save
             </Button>
           </InlineStack>
@@ -889,7 +891,7 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
               size="slim"
               variant="tertiary"
               onClick={() => {
-                setDraft(info.text);
+                setDraft(splitQuotes(info.text).rest);
                 setEditing(true);
               }}
             >

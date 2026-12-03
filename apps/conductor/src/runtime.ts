@@ -2517,8 +2517,12 @@ function toolEnv(agent: LoadedAgent): Record<string, string> {
   return out;
 }
 
-/** "@developer" (a specialist's folder name) anywhere in the text, as a word of its own. */
+/**
+ * "@developer" (a specialist's folder name) anywhere in the text, as a word of its own. Not in
+ * the quotes a reply starts with (a passage quoted from the chat): those name nobody.
+ */
 function mentionsSpecialist(text: string): boolean {
+  text = text.replace(/^(?:[ \t]*>.*(?:\n|$)|[ \t]*\n)+/, '');
   let names: string[];
   try {
     names = readdirSync(join(TEAM_ROOT, 'agent', 'subagents'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);

@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, IconButton } from '@crew/ui';
+import { Markdown } from './common';
 
 /** Window event: a passage to quote in a thread's composer. detail: { threadId, text }. */
 export const QUOTE_SELECTION = 'crew:quote-selection';
@@ -25,10 +26,10 @@ export function withQuotes(quotes: string[], body: string): string {
 }
 
 /**
- * The quotes at the start of a message, and the rest. Only when there is a rest: a message that is
- * nothing but a quote stays as it is.
+ * The quotes at the start of a message, and the rest. Only when there is a rest (or `bare`: the
+ * message has images, so the quotes are not all of it): a message that is only a quote stays as it is.
  */
-export function splitQuotes(text: string): { quotes: string[]; rest: string } {
+export function splitQuotes(text: string, bare = false): { quotes: string[]; rest: string } {
   const lines = text.split('\n');
   const quotes: string[] = [];
   let current: string[] | null = null;
@@ -46,7 +47,7 @@ export function splitQuotes(text: string): { quotes: string[]; rest: string } {
   if (current) quotes.push(current.join('\n').trim());
   const rest = lines.slice(i).join('\n').trim();
   const kept = quotes.filter(Boolean);
-  return rest && kept.length ? { quotes: kept, rest } : { quotes: [], rest: text };
+  return (rest || bare) && kept.length ? { quotes: kept, rest } : { quotes: [], rest: text };
 }
 
 /** Quote cards: in the composer (with remove), or above a sent message. */
@@ -56,7 +57,8 @@ export function QuoteCards({ quotes, onRemove }: { quotes: string[]; onRemove?: 
     <div className={onRemove ? 'quote-tray' : 'quote-tray quote-tray--sent'}>
       {quotes.map((q, i) => (
         <span key={`${i}:${q.slice(0, 40)}`} className="quote-card" title={q}>
-          <span className="quote-card__text">{q}</span>
+          {/* Sent: as Markdown, so a quote typed by hand keeps its links and formatting. */}
+          {onRemove ? <span className="quote-card__text">{q}</span> : <Markdown text={q} className="quote-card__text md--small" />}
           <span className="quote-card__tag">
             <Icon name="comment" size={12} />
             Selection
@@ -136,14 +138,17 @@ export function SelectionReply({ threadId, scroller }: { threadId: string; scrol
       setPos(null);
       return;
     }
+    // The visible chat: the scroller down to the composer dock, which the pill must not cover.
     const box = root.getBoundingClientRect();
+    const dockTop = root.querySelector('.composer-dock')?.getBoundingClientRect().top ?? box.bottom;
+    const bottom = Math.min(box.bottom, dockTop);
     const { width, height } = el.getBoundingClientRect();
     const gap = 8;
     const left = Math.min(Math.max(picked.rect.left + picked.rect.width / 2 - width / 2, box.left + gap), box.right - width - gap);
     const below = picked.rect.bottom + gap;
-    const top = below + height <= box.bottom - gap ? below : Math.max(picked.rect.top - height - gap, box.top + gap);
-    // Scrolled out of sight: no pill.
-    if (picked.rect.bottom < box.top || picked.rect.top > box.bottom) setPos(null);
+    const top = below + height <= bottom - gap ? below : Math.max(picked.rect.top - height - gap, box.top + gap);
+    // Scrolled out of sight (or under the composer): no pill.
+    if (picked.rect.bottom < box.top || picked.rect.top > bottom) setPos(null);
     else setPos({ left, top });
   }, [picked, scroller]);
 
