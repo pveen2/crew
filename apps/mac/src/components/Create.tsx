@@ -217,6 +217,9 @@ function MediaTile({ item, onOpen }: { item: MediaItem; onOpen?: () => void }) {
         <span className="create-tile__making">
           <Spinner size={12} label="Making" />
           {video ? 'Making video, about a minute…' : 'Making…'}
+          <Button size="slim" variant="plain" className="create-tile__cancel" onClick={() => void deleteMedia(item.id).catch((err: Error) => toast.error({ title: 'Could not cancel it', description: err.message }))}>
+            Cancel
+          </Button>
         </span>
       ) : item.status === 'failed' ? (
         <span className="create-tile__failed">

@@ -535,6 +535,8 @@ export interface MediaItem {
   resolution?: MediaVideoResolution;
   /** The image or video it was made from. */
   sourceId?: string;
+  /** A video: the image it was first made from, to show on its tile. */
+  posterId?: string;
   /** How many reference images went along. */
   references: number;
   /** The board it is pinned to once made. */

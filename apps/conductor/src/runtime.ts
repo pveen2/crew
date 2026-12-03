@@ -114,6 +114,7 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** What can be pinned to a board: images, and short videos. */
 const PIN_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm' };
 const MAX_PIN_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_PIN_BYTES = 100 * 1024 * 1024;
 /** How many pins a board's cover shows (the newest). */
 const COVER_PINS = 4;
 
@@ -1333,7 +1334,8 @@ export class Runtime {
     const ext = PIN_TYPES[mime];
     if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
     if (!data.length) throw new Error('That image is empty.');
-    if (data.length > MAX_PIN_BYTES) throw new Error('That file is larger than 25 MB.');
+    // Made in Create: a 4K image can be larger than an upload may be, and it should still land.
+    if (data.length > (req.media ? MAX_MEDIA_PIN_BYTES : MAX_PIN_BYTES)) throw new Error('That file is larger than 25 MB.');
 
     let board = req.board ? this.store.thread(req.board) : undefined;
     if (req.board && !board?.board) throw new Error('No such board.');

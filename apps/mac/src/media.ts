@@ -34,6 +34,11 @@ let state: MediaState = {
   boardMode: {},
   editing: null,
 };
+/** Bumped on a fresh start (reconnect): answers to older requests are dropped. */
+let epoch = 0;
+/** Deleted here or by a teammate: a page that answers late must not bring these back. */
+const gone = new Set<string>();
+
 const listeners = new Set<() => void>();
 function set(patch: Partial<MediaState> | ((s: MediaState) => Partial<MediaState>)): void {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
@@ -64,18 +69,22 @@ export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fre
   const page = state.pages[filter];
   if (state.loading[filter] || (page && !opts.more && !opts.fresh) || (opts.more && !page?.more)) return;
   set((s) => ({ loading: { ...s.loading, [filter]: true }, error: null }));
+  const mine = epoch;
   try {
     const q = new URLSearchParams({ filter });
     if (opts.more && page?.cursor) q.set('before', page.cursor);
     const r = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
+    if (mine !== epoch) return;
     set((s) => ({
-      items: { ...s.items, ...Object.fromEntries(r.items.map((i) => [i.id, i])) },
+      // What is here already is as new or newer (the socket); deleted ones stay out.
+      items: { ...Object.fromEntries(r.items.filter((i) => !gone.has(i.id)).map((i) => [i.id, i])), ...s.items },
       models: r.models,
       counts: r.counts,
       pages: { ...s.pages, [filter]: { more: r.more, cursor: r.cursor } },
       loading: { ...s.loading, [filter]: false },
     }));
   } catch (err) {
+    if (mine !== epoch) return;
     set((s) => ({ loading: { ...s.loading, [filter]: false }, error: (err as Error).message }));
   }
 }
@@ -85,7 +94,8 @@ export async function reloadMedia(): Promise<void> {
   const opened = Object.keys(state.pages) as MediaFilter[];
   if (!opened.length) return;
   // From scratch: something a teammate deleted meanwhile must not stay on screen.
-  set({ pages: {}, items: {} });
+  epoch += 1;
+  set({ pages: {}, items: {}, loading: {} });
   for (const f of opened) await loadMedia(f, { fresh: true });
 }
 
@@ -102,6 +112,9 @@ export function onMediaMessage(item: MediaItem, deleted: boolean): void {
     };
     // An item not loaded here counts only when it is new (pending) or goes; an older one that
     // changed was already counted, as it was.
+    // A finished one never goes back to being made (a late answer to the request that started it).
+    if (!deleted && was && was.status !== 'pending' && item.status === 'pending') return {};
+    if (deleted) gone.add(item.id);
     if (was) tally(was, -1);
     if (deleted) {
       if (!was) tally(item, -1);
@@ -254,6 +267,7 @@ export function mediaFull(id: string): Promise<string> {
  * changed or upscaled video was made from another video).
  */
 export function posterOf(item: MediaItem, items: Record<string, MediaItem>): string | undefined {
+  if (item.kind === 'video' && item.posterId) return item.posterId;
   let at: MediaItem | undefined = item;
   for (let i = 0; at && at.kind === 'video' && i < 20; i += 1) at = at.sourceId ? items[at.sourceId] : undefined;
   return at?.kind === 'image' ? at.id : undefined;

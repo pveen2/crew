@@ -184,7 +184,7 @@ export class Media {
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0 ${match} AND m.job_id IN (${page.map(() => '?').join(',')})
        ORDER BY j.created_at DESC, j.id DESC, m.idx`,
       ...page.map((j) => j.id as string),
-    ).map(toItem);
+    ).map((r) => withPoster(this.db, toItem(r)));
     const last = page[page.length - 1]!;
     return { items, more, cursor: more ? `${last.created_at}|${last.id}` : null };
   }
@@ -202,7 +202,7 @@ export class Media {
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ? AND m.deleted = 0`,
       id,
     );
-    return r ? toItem(r) : undefined;
+    return r ? withPoster(this.db, toItem(r)) : undefined;
   }
 
   /** A finished item's bytes. */
@@ -248,6 +248,7 @@ export class Media {
     const bytes = () => {
       const f = this.file(src.id);
       if (!f) fail('That image is no longer there.');
+      if (f!.data.length > MAX_REFS_TOTAL) fail('This image is too large to work from (over 18 MB).');
       return { bytes: new Uint8Array(f!.data), mime: f!.mime };
     };
     switch (req.task) {
@@ -329,6 +330,9 @@ export class Media {
     const r = this.one('SELECT file FROM media WHERE id = ?', id);
     this.db.prepare('UPDATE media SET deleted = 1, file = NULL WHERE id = ?').run(id);
     if (r?.file) rmSync(join(this.dir, r.file as string), { force: true });
+    // A waiting request with nothing left to make gives its place (and its images) back.
+    const at = this.queue.findIndex((j) => j.id === item!.jobId);
+    if (at >= 0 && !this.one('SELECT 1 AS x FROM media WHERE job_id = ? AND deleted = 0', item!.jobId)) this.queue.splice(at, 1);
     this.deps.broadcast({ kind: 'media', item: item!, deleted: true });
   }
 
@@ -388,6 +392,11 @@ export class Media {
     const items = this.all('SELECT id, idx FROM media WHERE job_id = ? AND deleted = 0 ORDER BY idx', job.id);
     const total = Number(this.one('SELECT COUNT(*) AS n FROM media WHERE job_id = ?', job.id)?.n ?? items.length);
     if (!items.length) return;
+    // The board closed while this waited: nothing is made (or spent) for it.
+    if (job.boardId && !this.deps.boardOpen(job.boardId)) {
+      for (const row of items) this.failed(row.id as string, new MediaError('The board was closed before this started.'));
+      return;
+    }
     if (job.kind === 'video') return this.runVideo(job, items[0]!.id as string);
     const provider = imageProvider(this.env, job.model, this.deps.fetcher);
     const prompt = job.task === 'upscale' ? UPSCALE_PROMPT : job.task === 'variations' ? VARIATIONS_PROMPT : job.prompt;
@@ -506,7 +515,7 @@ export class Media {
       `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.job_id = ? AND m.deleted = 0 ORDER BY m.idx`,
       jobId,
-    ).map(toItem);
+    ).map((r) => withPoster(this.db, toItem(r)));
   }
 
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
@@ -523,6 +532,19 @@ function checkRatio(r: unknown): AspectRatio {
 
 function checkTotal(refs: ImageRef[]): void {
   if (refs.reduce((n, r) => n + r.bytes.byteLength, 0) > MAX_REFS_TOTAL) fail('Those images are too large together. Use fewer or smaller ones.');
+}
+
+/** For a video: the image it was first made from (changed or upscaled videos come from a video). */
+function withPoster(db: DatabaseSync, item: MediaItem): MediaItem {
+  if (item.kind !== 'video') return item;
+  let source = item.sourceId;
+  for (let i = 0; source && i < 20; i += 1) {
+    const r = db.prepare('SELECT j.kind, j.source_id, m.deleted, m.status FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ?').get(source) as Row | undefined;
+    if (!r) return item;
+    if (r.kind === 'image') return r.deleted || r.status !== 'ready' ? item : { ...item, posterId: source };
+    source = (r.source_id as string | null) ?? undefined;
+  }
+  return item;
 }
 
 function toItem(r: Row): MediaItem {
