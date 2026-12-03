@@ -151,6 +151,10 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     else if (view.name === 'boards' || view.name === 'docs') setTab(view.name);
     else if (view.name === 'thread') setTab(openBoard ? 'boards' : 'threads');
   }, [view.name, me, openBoard]);
+  // Docs and Boards again (⌘K, or the rail while another list shows): their list comes back too.
+  useEffect(() => {
+    if (view.name === 'boards' || view.name === 'docs') setTab(view.name);
+  }, [view]);
 
   const { waiting, unknown } = useMemo(() => waitingByThread({ inbox, threads, done, details, me, closing }), [inbox, threads, done, details, me, closing]);
   const waitingIds = useMemo(() => new Set(waiting.map((w) => w.threadId)), [waiting]);

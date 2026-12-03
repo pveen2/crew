@@ -3783,13 +3783,31 @@ body,
 }
 .library-list {
   padding: 0 var(--cr-space-800);
+  container: library-list / inline-size;
 }
-/* The columns: the name takes the room; who, when and the hover actions have fixed widths. */
+/* The columns: the name takes the room; who, when and the hover actions (Share or Shared, and ⋯)
+   have fixed widths. A narrow list drops who first, then the column names, so the name keeps room. */
 .library-cols,
 .library-row__open {
   --library-who: 200px;
   --library-when: 80px;
-  --library-actions: 96px;
+  --library-actions: 124px;
+}
+/* (Scoped to the list, so they win over the column rules further down.) */
+@container library-list (max-width: 680px) {
+  .library-list .library-cols__who,
+  .library-list .library-row__who {
+    display: none;
+  }
+}
+@container library-list (max-width: 440px) {
+  .library-list .library-cols {
+    display: none;
+  }
+  .library-list .library-cols,
+  .library-list .library-row__open {
+    --library-when: 56px;
+  }
 }
 .library-cols {
   display: flex;
@@ -4049,15 +4067,6 @@ body,
   .library-list {
     padding: 0 var(--cr-space-100);
   }
-  .library-cols,
-  .library-row__who {
-    display: none;
-  }
-  .library-cols,
-  .library-row__open {
-    --library-actions: 72px;
-    --library-when: 56px;
-  }
   .library-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--cr-space-400) var(--cr-space-300);
@@ -4204,8 +4213,10 @@ body,
   font-size: var(--cr-font-size-300);
   color: var(--cr-color-text-secondary);
 }
-/* Share on the card's corner, while it is hovered or focused (or its link is live: "Shared"). */
+/* Share and ⋯ on the card's corner, while it is hovered or focused (or its link is live: "Shared"). */
 .docs-card__share {
+  display: flex;
+  gap: var(--cr-space-100);
   position: absolute;
   top: var(--cr-space-200);
   right: var(--cr-space-200);
@@ -4214,7 +4225,8 @@ body,
 }
 .docs-card:hover .docs-card__share,
 .docs-card:focus-within .docs-card__share,
-.docs-card__share:has([aria-pressed='true']) {
+.docs-card__share:has([aria-pressed='true']),
+.docs-card__share:has([aria-expanded='true']) {
   opacity: 1;
 }
 @media (hover: none) {
@@ -4222,10 +4234,16 @@ body,
     opacity: 1;
   }
 }
-.docs-card__share .cr-button {
+.docs-card__share .cr-button,
+.docs-card__share .cr-icon-button {
   box-shadow: var(--cr-shadow-card-elevated);
 }
-.docs-card__share .cr-button:focus-visible {
+/* ⋯ sits over the preview: a solid face, as Share's. */
+.docs-card__share .cr-icon-button {
+  background: var(--cr-color-bg-surface);
+}
+.docs-card__share .cr-button:focus-visible,
+.docs-card__share .cr-icon-button:focus-visible {
   box-shadow: var(--cr-shadow-card-elevated), var(--cr-focus-ring);
 }
 @media (max-width: 760px) {

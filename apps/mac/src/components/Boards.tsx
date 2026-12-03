@@ -458,11 +458,7 @@ export function PinLayer({
 // ---------------------------------------------------------------------------
 // The Boards tab in the sidebar (and folded rail peek)
 
-export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpen: (id: string) => void }) {
-  const threads = useApp((s) => s.threads);
-  const boards = Object.values(threads)
-    .filter((t) => t.board)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; selectedId?: string; onOpen: (id: string) => void }) {
   return (
     <section className="sidebar-group" aria-label="Boards" data-section="boards">
       {boards.length === 0 ? (

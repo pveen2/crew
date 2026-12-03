@@ -134,6 +134,8 @@ export function BoardsSidebar() {
     () => ({ all: boardsOf(threads, me, 'all').length, mine: boardsOf(threads, me, 'mine').length, shared: boardsOf(threads, me, 'shared').length }),
     [threads, me],
   );
+  // The newest, in the scope the page shows (as Docs' Recent).
+  const recent = useMemo(() => boardsOf(threads, me, me ? scope : 'all'), [threads, me, scope]);
   const onBoards = view.name === 'boards';
   const pick = (next: BoardsScope) => {
     setBoardsScope(next);
@@ -151,12 +153,12 @@ export function BoardsSidebar() {
           </>
         ) : null}
       </section>
-      {counts.all ? (
+      {recent.length ? (
         <>
           <div className="sidebar-section">
             <span>Recent</span>
           </div>
-          <BoardsPanel selectedId={view.name === 'thread' ? view.threadId : undefined} onOpen={(id) => navigate({ name: 'thread', threadId: id })} />
+          <BoardsPanel boards={recent} selectedId={view.name === 'thread' ? view.threadId : undefined} onOpen={(id) => navigate({ name: 'thread', threadId: id })} />
         </>
       ) : null}
     </>
