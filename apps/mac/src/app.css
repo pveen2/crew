@@ -1438,6 +1438,79 @@ body,
   background: var(--cr-color-bg-fill-brand);
   color: var(--cr-color-text-on-fill);
 }
+/* Reply to a selection: the pill under selected chat text, and the quote cards it makes. */
+.selection-reply {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  padding: var(--cr-space-050);
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface);
+  box-shadow: var(--cr-shadow-overlay);
+  user-select: none;
+}
+.selection-reply__button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  height: var(--cr-height-control-xs);
+  padding: 0 var(--cr-space-250);
+  border: 0;
+  border-radius: var(--cr-radius-300);
+  background: transparent;
+  color: var(--cr-color-text);
+  font: inherit;
+  font-size: var(--cr-font-size-313);
+  cursor: pointer;
+}
+.selection-reply__button:hover {
+  background: var(--cr-color-bg-fill-hover);
+}
+.quote-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cr-space-150);
+}
+.quote-tray--sent {
+  justify-content: flex-end;
+  max-width: var(--cr-width-bubble);
+}
+.quote-card {
+  position: relative;
+  box-sizing: border-box;
+  width: calc(var(--cr-width-time) * 5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-150);
+  padding: var(--cr-space-200) var(--cr-space-250);
+  border: 1px solid var(--cr-color-border-subtle);
+  border-radius: var(--cr-radius-400);
+  background: var(--cr-color-bg-surface-secondary);
+}
+.quote-card__text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+  line-height: 1.4;
+}
+.quote-card__tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  color: var(--cr-color-text);
+  font-size: var(--cr-font-size-288);
+}
+.quote-card__remove {
+  opacity: 0;
+}
+.quote-card:hover .quote-card__remove,
+.quote-card__remove:focus-visible {
+  opacity: 1;
+}
 .message-images {
   display: flex;
   flex-wrap: wrap;
