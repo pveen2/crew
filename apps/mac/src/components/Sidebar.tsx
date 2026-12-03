@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Thread } from '@crew/protocol';
 import { Button, Dot, HoverPeek, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
-import { createBoard, dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
+import { createBoard, dmName, dmUnread, ensureThreads, isMine, isPhone, navigate, personName, setBoardsScope, startConductor, togglePreview, toggleSidebar, useApp, useIsPhone, waitingByThread, waitingLine, type UpdateInfo } from '../store';
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 import { BoardNamePopover, BoardPeekRow, NewBoardButton } from './Boards';
@@ -234,6 +234,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   /** "N more": the panel, on that list, with that group unfolded. */
   const showAll = (section: SectionId | 'boards') => {
     setOpenPeek(null);
+    // The card counts every board: its "N more" shows them all, whatever the panel was filtered to.
+    if (section === 'boards') setBoardsScope('all');
     setTab(section === 'people' ? 'people' : section === 'boards' ? 'boards' : 'threads');
     if (section !== 'boards' && folded[section]) toggleFolded(section);
     toggleSidebar(false);

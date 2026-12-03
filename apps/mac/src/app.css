@@ -3794,6 +3794,11 @@ body,
   --library-actions: 124px;
 }
 /* (Scoped to the list, so they win over the column rules further down.) */
+/* Rows without hover actions (Boards) give that room to the name. */
+.library-list--no-actions .library-cols,
+.library-list--no-actions .library-row__open {
+  --library-actions: 0px;
+}
 @container library-list (max-width: 680px) {
   .library-list .library-cols__who,
   .library-list .library-row__who {

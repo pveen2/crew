@@ -44,7 +44,7 @@ export function BoardsView() {
             <Text tone="secondary">{empty}</Text>
           </div>
         ) : layout === 'list' ? (
-          <div className="library-list" onKeyDown={moveLibraryFocus}>
+          <div className="library-list library-list--no-actions" onKeyDown={moveLibraryFocus}>
             <LibraryColumns who={me ? 'Owner' : undefined} when="Updated" />
             {shown.map((b) => (
               <button key={b.id} type="button" className="library-row library-row__open cr-focusable" data-library-open onClick={() => navigate({ name: 'thread', threadId: b.id })}>
@@ -59,7 +59,6 @@ export function BoardsView() {
                 </span>
                 {me ? <Owner board={b} me={me} /> : null}
                 <span className="library-row__when numeric">{age(b.updatedAt, now)}</span>
-                <span className="library-row__actions" />
               </button>
             ))}
           </div>

@@ -187,15 +187,17 @@ function useDocActions(group: DocGroup) {
       doc,
       versions.map((v) => v.id),
     );
+  // Removed from a menu: as it closes, focus goes to the next item rather than back to the ⋯ (or the
+  // item) that is about to go, as ⌘⌫ does. Taken once, so a later close goes back as usual.
+  const focusAfter = useRef<HTMLElement | null>(null);
+  const finalFocus = () => {
+    const target = focusAfter.current;
+    focusAfter.current = null;
+    return target;
+  };
   const removeFromMenu = () => {
-    const target = nextFocus(openRef.current);
+    focusAfter.current = nextFocus(openRef.current);
     removeFromDocs(doc);
-    // The menu puts the focus back on its ⋯ as it closes, and the item (with the ⋯) goes right after;
-    // the menu then falls back to the page's first field. Once that has settled, the focus moves on
-    // to the next item instead (unless a dialog took it meanwhile).
-    setTimeout(() => {
-      if (target?.isConnected && !document.activeElement?.closest('[role="dialog"], [role="alertdialog"]')) target.focus();
-    }, 300);
   };
   const menu = [
     { label: 'Open', onSelect: open },
@@ -214,15 +216,15 @@ function useDocActions(group: DocGroup) {
   // Share asks the server whether the doc has a link, so it comes only once the item is hovered or focused.
   const [armed, setArmed] = useState(false);
   const arm = () => setArmed(true);
-  return { open, openRef, menu, onKeyDown, armed, arm };
+  return { open, openRef, menu, finalFocus, onKeyDown, armed, arm };
 }
 
 function DocRow({ group, unread, now }: { group: DocGroup; unread: boolean; now: number }) {
   const { doc, versions, shownAt } = group;
-  const { open, openRef, menu, onKeyDown, armed, arm } = useDocActions(group);
+  const { open, openRef, menu, finalFocus, onKeyDown, armed, arm } = useDocActions(group);
   const labels = useRoleLabels();
   return (
-    <ContextMenu label={doc.title} items={menu}>
+    <ContextMenu label={doc.title} items={menu} finalFocus={finalFocus}>
       <div className={cx('library-row', unread && 'library-row--unread')} onPointerEnter={arm} onFocus={arm}>
         <button ref={openRef} type="button" className="library-row__open cr-focusable" data-library-open onClick={open} onKeyDown={onKeyDown}>
           <span className="library-row__thumb">
@@ -251,7 +253,7 @@ function DocRow({ group, unread, now }: { group: DocGroup; unread: boolean; now:
         </button>
         <span className="library-row__actions">
           {armed ? <DocShareButton summary={doc} /> : null}
-          <MoreMenu label="More" items={menu} />
+          <MoreMenu label="More" items={menu} finalFocus={finalFocus} />
         </span>
       </div>
     </ContextMenu>
@@ -260,9 +262,9 @@ function DocRow({ group, unread, now }: { group: DocGroup; unread: boolean; now:
 
 function DocCard({ group, unread, now }: { group: DocGroup; unread: boolean; now: number }) {
   const { doc, versions, shownAt } = group;
-  const { open, openRef, menu, onKeyDown, armed, arm } = useDocActions(group);
+  const { open, openRef, menu, finalFocus, onKeyDown, armed, arm } = useDocActions(group);
   return (
-    <ContextMenu label={doc.title} items={menu}>
+    <ContextMenu label={doc.title} items={menu} finalFocus={finalFocus}>
       <div className="docs-card" onPointerEnter={arm} onFocus={arm}>
         <button ref={openRef} type="button" className="docs-card__open cr-focusable" data-library-open onClick={open} onKeyDown={onKeyDown}>
           <DocThumb doc={doc} />
@@ -283,7 +285,7 @@ function DocCard({ group, unread, now }: { group: DocGroup; unread: boolean; now
         </button>
         <span className="docs-card__share">
           {armed ? <DocShareButton summary={doc} /> : null}
-          <MoreMenu label="More" items={menu} />
+          <MoreMenu label="More" items={menu} finalFocus={finalFocus} />
         </span>
       </div>
     </ContextMenu>

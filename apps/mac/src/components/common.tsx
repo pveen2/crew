@@ -566,8 +566,21 @@ export interface MenuItem {
 }
 
 /** A ··· button with a small menu (UI SDK), for actions that don't need to be on screen all the time. */
-export function MoreMenu({ label, items, icon = 'more', disabled }: { label: string; items: MenuItem[]; icon?: IconName; disabled?: boolean }) {
-  return <ActionMenu label={label} items={items} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
+export function MoreMenu({
+  label,
+  items,
+  icon = 'more',
+  disabled,
+  finalFocus,
+}: {
+  label: string;
+  items: MenuItem[];
+  icon?: IconName;
+  disabled?: boolean;
+  /** Where focus goes as the menu closes, when not back to the ··· (see ActionMenu). */
+  finalFocus?: () => HTMLElement | null | undefined;
+}) {
+  return <ActionMenu label={label} items={items} finalFocus={finalFocus} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
 }
 
 /** Take a done thread back into the list. */
