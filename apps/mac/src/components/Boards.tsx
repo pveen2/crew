@@ -1,12 +1,12 @@
 // Boards: moodboards of pinned images. Pin on any image (a doc's, a message's), a Boards tab in
 // the rail, and a board itself: its pins in a grid, with its chat beside it.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input, InputGroup } from '@ui-sdk/react/input';
-import { Popover, PopoverContent, PopoverTitle } from '@ui-sdk/react/popover';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import {
   attachmentUrl,
@@ -79,17 +79,24 @@ export function BoardCover({ board, size = 'md' }: { board: Thread; size?: 'sm' 
  */
 function BoardNamePopover({
   open,
+  onOpen,
   onClose,
   onDone,
   anchor,
+  trigger,
   action = 'Create',
   suggest = '',
   title = 'New board',
 }: {
   open: boolean;
+  /** With a `trigger`: it was pressed. */
+  onOpen?: () => void;
   onClose: () => void;
   onDone: (name: string) => Promise<unknown>;
-  anchor: RefObject<HTMLElement | null>;
+  /** What it sits under, and gets focus back after a cancel. Not needed with a `trigger`. */
+  anchor?: RefObject<HTMLElement | null>;
+  /** The button that opens it (the +): pressing it while open closes it, without reopening it. */
+  trigger?: ReactElement;
   action?: string;
   suggest?: string;
   /** For screen readers: "New board", "Rename board". */
@@ -98,16 +105,19 @@ function BoardNamePopover({
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // The name as it was shown: renamed by a teammate meanwhile, an untouched field writes nothing back.
+  const shown = useRef('');
   useEffect(() => {
     if (open) {
-      setName(suggest.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX));
+      shown.current = Array.from(suggest.replace(/\s+/g, ' ').trim()).slice(0, TITLE_MAX).join('');
+      setName(shown.current);
       setError('');
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = async () => {
     if (!name.trim() || busy) return;
-    // Renaming to the same name: nothing to save.
-    if (name.trim() === suggest.trim() && title !== 'New board') return onClose();
+    // Renaming, and the name is as it was shown: nothing to save.
+    if (title !== 'New board' && name.trim() === shown.current) return onClose();
     setBusy(true);
     setError('');
     try {
@@ -122,18 +132,22 @@ function BoardNamePopover({
   return (
     <Popover
       open={open}
-      onOpenChange={(next) => !next && !busy && onClose()}
-      // Closed without a new board (Esc, a click away): focus back on what opened it, the + or the Pin
-      // button. After the close is complete: the popover puts focus back itself first.
+      onOpenChange={(next) => {
+        if (next) onOpen?.();
+        else if (!busy) onClose();
+      }}
+      // Closed without a save (Esc, a click away): focus back on what opened it, the Pin button or the
+      // title. After the close is complete: the popover puts focus back itself first. (A trigger does this.)
       onOpenChangeComplete={(isOpen) => {
-        const el = anchor.current;
+        const el = anchor?.current;
         const at = document.activeElement;
         if (isOpen || !el?.isConnected || (at && at !== document.body)) return;
         (el.querySelector<HTMLElement>('button') ?? el).focus();
       }}
     >
+      {trigger ? <PopoverTrigger render={trigger} /> : null}
       <PopoverContent
-        anchor={anchor.current}
+        anchor={anchor?.current}
         side="bottom"
         align="start"
         sideOffset={6}
@@ -171,9 +185,11 @@ function BoardNamePopover({
                 {error}
               </FieldError>
             ) : (
-              <div className="new-board__hint" aria-hidden>
-                <span>Esc to cancel</span>
-                <span>{busy ? 'Creating…' : `↵ ${action}`}</span>
+              <div className="new-board__hint">
+                <span aria-hidden>Esc to cancel</span>
+                <button type="submit" className="new-board__submit cr-focusable" disabled={busy || !name.trim()}>
+                  {busy ? 'Saving…' : `↵ ${action}`}
+                </button>
               </div>
             )}
           </Field>
@@ -324,7 +340,18 @@ export function PinLayer({
   const [target, setTarget] = useState<HTMLImageElement | HTMLVideoElement | null>(null);
   const [box, setBox] = useState<{ top: number; left: number; width: number } | null>(null);
   const held = useRef(false);
+  /** The Pin is in use (pinning, its menu or the name popover open): the image under it stays the one. */
+  const engaged = useRef(false);
   const hide = useRef<number | undefined>(undefined);
+  const box_ = useRef<HTMLDivElement>(null);
+  /** Hides the Pin after `ms`, unless the pointer is on it, it is in use, or it has keyboard focus. */
+  const hideSoon = (ms: number) => {
+    window.clearTimeout(hide.current);
+    hide.current = window.setTimeout(() => {
+      if (held.current || engaged.current || box_.current?.contains(document.activeElement)) return;
+      setTarget(null);
+    }, ms);
+  };
   // A frame's document changes when it loads again: listen to the one it has now.
   const [doc, setDoc] = useState<Document | null>(null);
   useEffect(() => {
@@ -350,6 +377,7 @@ export function PinLayer({
   useEffect(() => {
     if (!doc) return;
     const over = (e: Event) => {
+      if (engaged.current) return;
       const m = mediaOf(e.target);
       if (!m) return;
       window.clearTimeout(hide.current);
@@ -359,9 +387,8 @@ export function PinLayer({
     const out = (e: Event) => {
       const to = (e as MouseEvent).relatedTarget as Node | null;
       if (target && to && target.contains(to)) return;
-      window.clearTimeout(hide.current);
       // A moment to reach the button, which sits outside the frame.
-      hide.current = window.setTimeout(() => !held.current && setTarget(null), 220);
+      hideSoon(220);
     };
     const moved = () => target && place(target);
     doc.addEventListener('mouseover', over);
@@ -383,6 +410,7 @@ export function PinLayer({
   if (!target || !box) return null;
   return (
     <div
+      ref={box_}
       className="pin-hover"
       style={{ top: Math.max(box.top, 0) + 10, left: box.left + box.width - 10 }}
       onPointerEnter={() => {
@@ -391,15 +419,18 @@ export function PinLayer({
       }}
       onPointerLeave={() => {
         held.current = false;
-        hide.current = window.setTimeout(() => !held.current && setTarget(null), 220);
+        hideSoon(220);
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hideSoon(220);
       }}
     >
       <PinButton
         what={() => whatOf(target, source)}
         suggest={source.docTitle ?? source.threadTitle}
         onBusy={(b) => {
-          held.current = b;
-          if (!b) hide.current = window.setTimeout(() => !held.current && setTarget(null), 600);
+          engaged.current = b;
+          if (!b) hideSoon(600);
         }}
       />
     </div>
@@ -438,14 +469,13 @@ export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpe
 /** The panel head's + on the Boards tab. */
 export function NewBoardButton() {
   const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <IconButton ref={button} tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} onClick={() => setOpen((o) => !o)} />
       <BoardNamePopover
         open={open}
+        onOpen={() => setOpen(true)}
         onClose={() => setOpen(false)}
-        anchor={button}
+        trigger={<IconButton tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} />}
         onDone={async (name) => {
           const b = await createBoard(name);
           navigate({ name: 'thread', threadId: b.id });

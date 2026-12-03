@@ -4224,6 +4224,23 @@ body,
   color: var(--cr-color-text-tertiary);
   font-size: var(--cr-font-size-300);
 }
+.new-board__submit {
+  padding: 0 var(--cr-space-100);
+  margin-right: calc(-1 * var(--cr-space-100));
+  border: 0;
+  border-radius: var(--cr-radius-150);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.new-board__submit:hover:not(:disabled) {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.new-board__submit:disabled {
+  cursor: default;
+}
 .new-board__hint--error {
   color: var(--cr-color-text-critical);
 }
