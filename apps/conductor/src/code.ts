@@ -309,7 +309,8 @@ export async function stagedTree(workdir: string, sessionId: string, signal?: Ab
 }
 
 /** Files that make tools run code or change where they write. Left out of every snapshot. */
-const UNSAFE_NAMES = new Set(['.claude', '.codex', '.gemini', '.grok', '.cursor', '.mcp.json', 'shopify.theme.toml', '.shopify']);
+// .agents: Antigravity runs plugin hooks from it (.agents/plugins/*/hooks.json), Claude Code loads it as a plugin.
+const UNSAFE_NAMES = new Set(['.agents', '.claude', '.codex', '.gemini', '.grok', '.cursor', '.mcp.json', 'shopify.theme.toml', '.shopify']);
 
 function scrub(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

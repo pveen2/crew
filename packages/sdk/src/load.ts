@@ -39,6 +39,8 @@ export interface SkillDir {
   description: string;
   /** Set when the skill comes from lib/skills through sharedSkill(). */
   shared: boolean;
+  /** Runs in a helper agent of its own (Claude Code's `context: fork`). */
+  fork: boolean;
 }
 
 export interface LoadedTool {
@@ -137,7 +139,7 @@ function readSkill(dir: string, name: string, shared: boolean): SkillDir {
   const fm = parseFrontmatter(readFileSync(file, 'utf8'));
   if (fm.name && fm.name !== name) throw new Error(`Skill ${file}: frontmatter name "${fm.name}" must match folder "${name}"`);
   if (!fm.description) throw new Error(`Skill ${file}: frontmatter needs a description`);
-  return { name, dir, description: fm.description, shared };
+  return { name, dir, description: fm.description, shared, fork: fm.context === 'fork' };
 }
 
 async function loadSkills(root: string, dir: string): Promise<SkillDir[]> {
@@ -225,6 +227,12 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
   if (!instructions) throw new Error(`${relative(root, dir) || 'agent'}/instructions.md is required`);
 
   const connections = await loadConnections(join(dir, 'connections'));
+  const skills = await loadSkills(root, join(dir, 'skills'));
+  // A forked skill starts a helper agent through the Skill tool, without the Agent tool.
+  const forked = skills.find((s) => s.fork);
+  if (forked && !(def.engineSubagents && !isLead)) {
+    throw new Error(`${where}: skill "${forked.name}" runs in a helper agent (context: fork); only a specialist with engineSubagents may have it`);
+  }
   return {
     name,
     label: def.label ?? sentenceCase(name),
@@ -239,7 +247,7 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     engineSubagents: !isLead && def.engineSubagents === true,
     description: def.description ?? '',
     instructions,
-    skills: await loadSkills(root, join(dir, 'skills')),
+    skills,
     tools: await loadTools(join(dir, 'tools')),
     connections,
   };

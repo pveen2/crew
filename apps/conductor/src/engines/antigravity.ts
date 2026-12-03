@@ -110,7 +110,8 @@ export const antigravity: EngineAdapter = {
       { mode: 0o600 },
     );
 
-    const args = ['-p', opts.prompt, '--output-format', 'stream-json', '--settings', settingsFile, '--model', opts.model];
+    // No slash commands: a message starting with /plugin … must not change agy's setup, outside the tool guard.
+    const args = ['-p', opts.prompt, '--output-format', 'stream-json', '--settings', settingsFile, '--model', opts.model, '--disable-slash-commands'];
     if (opts.reasoning) args.push('--effort', opts.reasoning);
     if (opts.resumeId) args.push('--conversation', opts.resumeId);
 

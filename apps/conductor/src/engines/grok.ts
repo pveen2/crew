@@ -101,7 +101,8 @@ export const grok: EngineAdapter = {
     const promptFile = join(opts.runDir, `grok-prompt-${Date.now()}.md`);
     writeFileSync(promptFile, opts.prompt, { mode: 0o600 });
 
-    const tools = [...READ_TOOLS, ...(opts.webAccess ? WEB_TOOLS : []), ...(opts.permissions === 'draft' ? DRAFT_TOOLS : [])];
+    // task is Grok's spawn_subagent tool: --tools leaves it out unless named.
+    const tools = [...READ_TOOLS, ...(opts.webAccess ? WEB_TOOLS : []), ...(opts.permissions === 'draft' ? DRAFT_TOOLS : []), ...(opts.engineSubagents ? ['task'] : [])];
     const args = [
       '--prompt-file', promptFile,
       '--output-format', 'streaming-json',
