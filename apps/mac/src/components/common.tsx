@@ -594,13 +594,13 @@ export function leave(threadId: string): void {
 }
 
 /** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */
-export function closeWithUndo(threadId: string): void {
-  const failed = (err: Error) => toast.error({ title: 'Could not close the thread', description: err.message });
+export function closeWithUndo(threadId: string, noun: 'thread' | 'board' = 'thread'): void {
+  const failed = (err: Error) => toast.error({ title: `Could not close the ${noun}`, description: err.message });
   let toastId = '';
   // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
   const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
   toastId = toast({
-    title: 'Marked done',
+    title: noun === 'board' ? 'Board closed' : 'Marked done',
     // The sidebar shows open threads only: say where a done one is found again.
     description: isPhone() ? 'Search finds it again' : '⌘K finds it again',
     duration: CLOSE_UNDO_MS,

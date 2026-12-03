@@ -201,7 +201,14 @@ export function Modal({
   className?: string;
 }) {
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} dismissible={dismissible}>
+    // In the app's root (its type and colours), not where it is opened from: a dialog opened from the
+    // sidebar's head or a hover Pin would otherwise take that place's styles (its headings, its colours).
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      dismissible={dismissible}
+      container={typeof document === 'undefined' ? undefined : (document.querySelector('.cr-root') ?? document.body)}
+    >
       <DialogBackdrop className="cr-modal-backdrop" />
       <DialogContent className={cx('cr-modal', className)}>
         <DialogTitle className="cr-modal__title">{title}</DialogTitle>

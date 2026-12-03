@@ -3,7 +3,10 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
-import { Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, TextField, Tip, cx, toast } from '@crew/ui';
+import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
+import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
+import { Input, InputGroup } from '@ui-sdk/react/input';
+import { Popover, PopoverContent, PopoverTitle } from '@ui-sdk/react/popover';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import {
   attachmentUrl,
@@ -17,11 +20,14 @@ import {
   pinFile,
   pinImage,
   pinsOf,
+  renameThread,
   togglePinPick,
   unpin,
   useApp,
 } from '../store';
 import { addToDraft } from './attachments';
+import { closeWithUndo, reopen } from './common';
+import { TITLE_MAX } from './ThreadTitle';
 
 /** What gets pinned, without the board: a thread's file, or bytes from the web, and where it was. */
 export type PinWhat = Omit<PinRequest, 'board' | 'newBoard'>;
@@ -66,19 +72,42 @@ export function BoardCover({ board, size = 'md' }: { board: Thread; size?: 'sm' 
 // ---------------------------------------------------------------------------
 // Pin: the button on an image, and its board menu
 
-/** A new board's name, then `onDone` with it. */
-function NewBoardDialog({ open, onClose, onDone, action = 'Create' }: { open: boolean; onClose: () => void; onDone: (name: string) => Promise<unknown>; action?: string }) {
+/**
+ * A board's name, in a small popover under what opened it (the +, the Pin button, the board's title):
+ * no backdrop, Enter saves, Esc cancels. `suggest` is filled in, selected, to keep or type over.
+ * Making a board and renaming one look the same.
+ */
+function BoardNamePopover({
+  open,
+  onClose,
+  onDone,
+  anchor,
+  action = 'Create',
+  suggest = '',
+  title = 'New board',
+}: {
+  open: boolean;
+  onClose: () => void;
+  onDone: (name: string) => Promise<unknown>;
+  anchor: RefObject<HTMLElement | null>;
+  action?: string;
+  suggest?: string;
+  /** For screen readers: "New board", "Rename board". */
+  title?: string;
+}) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     if (open) {
-      setName('');
+      setName(suggest.replace(/\s+/g, ' ').trim().slice(0, TITLE_MAX));
       setError('');
     }
-  }, [open]);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = async () => {
     if (!name.trim() || busy) return;
+    // Renaming to the same name: nothing to save.
+    if (name.trim() === suggest.trim() && title !== 'New board') return onClose();
     setBusy(true);
     setError('');
     try {
@@ -91,28 +120,66 @@ function NewBoardDialog({ open, onClose, onDone, action = 'Create' }: { open: bo
     }
   };
   return (
-    <Modal open={open} onClose={onClose} title="New board" className="board-dialog">
-      <form
-        className="board-dialog__form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
+    <Popover
+      open={open}
+      onOpenChange={(next) => !next && !busy && onClose()}
+      // Closed without a new board (Esc, a click away): focus back on what opened it, the + or the Pin
+      // button. After the close is complete: the popover puts focus back itself first.
+      onOpenChangeComplete={(isOpen) => {
+        const el = anchor.current;
+        const at = document.activeElement;
+        if (isOpen || !el?.isConnected || (at && at !== document.body)) return;
+        (el.querySelector<HTMLElement>('button') ?? el).focus();
+      }}
+    >
+      <PopoverContent
+        anchor={anchor.current}
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={12}
+        // In the app's root: opened from the sidebar's head or a hover Pin, it would take their styles.
+        container={document.querySelector('.cr-root') ?? document.body}
+        className="cr-pop new-board"
       >
-        <TextField label="Board name" value={name} onChange={setName} placeholder="App ID: moodboard" autoFocus maxLength={80} />
-        {error ? (
-          <Text variant="bodySm" tone="critical" role="alert">
-            {error}
-          </Text>
-        ) : null}
-        <div className="board-dialog__actions">
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" disabled={!name.trim() || busy}>
-            {busy ? 'Saving…' : action}
-          </Button>
-        </div>
-      </form>
-    </Modal>
+        <PopoverTitle className="cr-visually-hidden">{title}</PopoverTitle>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <Field invalid={error ? true : undefined}>
+            <FieldLabel className="cr-visually-hidden">Board name</FieldLabel>
+            <InputGroup className="cr-text-field">
+              <Input
+                value={name}
+                onValueChange={(v) => {
+                  setName(v);
+                  if (error) setError('');
+                }}
+                placeholder="Board name"
+                autoFocus
+                autoComplete="off"
+                maxLength={TITLE_MAX}
+                readOnly={busy}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </InputGroup>
+            {error ? (
+              <FieldError match className="new-board__hint new-board__hint--error">
+                {error}
+              </FieldError>
+            ) : (
+              <div className="new-board__hint" aria-hidden>
+                <span>Esc to cancel</span>
+                <span>{busy ? 'Creating…' : `↵ ${action}`}</span>
+              </div>
+            )}
+          </Field>
+        </form>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -123,13 +190,27 @@ const NEW_BOARD = 'new';
  * Pin, as on Pinterest: one click pins to the board used last, ▾ picks another or makes a new one.
  * `what` is asked only when pinning (a web image is fetched then). `onBusy` keeps a hover overlay up.
  */
-export function PinButton({ what, className, style, onBusy }: { what: () => Promise<PinWhat>; className?: string; style?: CSSProperties; onBusy?: (busy: boolean) => void }) {
+export function PinButton({
+  what,
+  suggest,
+  className,
+  style,
+  onBusy,
+}: {
+  what: () => Promise<PinWhat>;
+  /** A name for a new board: where the image is (the doc's or thread's title). */
+  suggest?: string;
+  className?: string;
+  style?: CSSProperties;
+  onBusy?: (busy: boolean) => void;
+}) {
   const threads = useApp((s) => s.threads);
   const boards = boardList(threads);
   const last = boards.find((b) => b.id === lastBoardId());
   const [menuOpen, setMenuOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const self = useRef<HTMLSpanElement>(null);
   // Told only when it changes: a hover overlay hides a moment after the button stops being busy.
   const engaged = busy || menuOpen || naming;
   const reported = useRef(false);
@@ -159,7 +240,7 @@ export function PinButton({ what, className, style, onBusy }: { what: () => Prom
   };
 
   return (
-    <span className={cx('pin-button', busy && 'is-busy', className)} style={style} onClick={(e) => e.stopPropagation()}>
+    <span ref={self} className={cx('pin-button', busy && 'is-busy', className)} style={style} onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         className="pin-button__main cr-focusable"
@@ -195,7 +276,7 @@ export function PinButton({ what, className, style, onBusy }: { what: () => Prom
           </MenuItem>
         </MenuContent>
       </Menu>
-      <NewBoardDialog open={naming} onClose={() => setNaming(false)} action="Create and pin" onDone={(name) => pinTo({ newBoard: name })} />
+      <BoardNamePopover open={naming} onClose={() => setNaming(false)} anchor={self} action="Create and pin" suggest={suggest} onDone={(name) => pinTo({ newBoard: name })} />
     </span>
   );
 }
@@ -315,6 +396,7 @@ export function PinLayer({
     >
       <PinButton
         what={() => whatOf(target, source)}
+        suggest={source.docTitle ?? source.threadTitle}
         onBusy={(b) => {
           held.current = b;
           if (!b) hide.current = window.setTimeout(() => !held.current && setTarget(null), 600);
@@ -340,7 +422,7 @@ export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpe
         </Text>
       ) : (
         boards.map((b) => (
-          <button key={b.id} type="button" className={cx('board-row cr-focusable', b.id === selectedId && 'is-selected')} aria-current={b.id === selectedId ? 'page' : undefined} onClick={() => onOpen(b.id)}>
+          <button key={b.id} type="button" data-thread-id={b.id} className={cx('board-row cr-focusable', b.id === selectedId && 'is-selected')} aria-current={b.id === selectedId ? 'page' : undefined} onClick={() => onOpen(b.id)}>
             <BoardCover board={b} />
             <span className="board-row__text">
               <span className="board-row__title">{b.title}</span>
@@ -356,12 +438,14 @@ export function BoardsPanel({ selectedId, onOpen }: { selectedId?: string; onOpe
 /** The panel head's + on the Boards tab. */
 export function NewBoardButton() {
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <IconButton tone="dark" icon="plus" iconSize={14} label="New board" onClick={() => setOpen(true)} />
-      <NewBoardDialog
+      <IconButton ref={button} tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} onClick={() => setOpen((o) => !o)} />
+      <BoardNamePopover
         open={open}
         onClose={() => setOpen(false)}
+        anchor={button}
         onDone={async (name) => {
           const b = await createBoard(name);
           navigate({ name: 'thread', threadId: b.id });
@@ -393,6 +477,8 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const pins = pinsOf(events);
   const picks = useLivePicks(board.id);
   const [starting, setStarting] = useState(false);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const [renaming, setRenaming] = useState(false);
 
   /**
    * A new thread with the picked pins in New thread's message box, with the checks a pick there
@@ -425,9 +511,22 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </Tip>
         )}
         <span className="board-head">
-          <Text as="h1" variant="headingSm" truncate>
-            {board.title}
+          <Text variant="headingSm" as="h1" leading="tight" truncate>
+            <Tip content="Rename board">
+              <button ref={titleButton} type="button" className="thread-title__rename cr-focusable" aria-expanded={renaming} onClick={() => setRenaming(true)}>
+                {board.title}
+              </button>
+            </Tip>
           </Text>
+          <BoardNamePopover
+            open={renaming}
+            onClose={() => setRenaming(false)}
+            anchor={titleButton}
+            title="Rename board"
+            action="Save"
+            suggest={board.title}
+            onDone={(name) => renameThread(board.id, name)}
+          />
           <span className="board-head__count numeric">{pinCount(pins.length)}</span>
         </span>
         <span className="cr-spacer" />
@@ -442,6 +541,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             </Button>
           </>
         ) : null}
+        <BoardMenu board={board} onRename={() => setRenaming(true)} />
       </PanelHeader>
       <div className="pane-scroll board-scroll">
         {pins.length === 0 ? (
@@ -459,6 +559,20 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
       </div>
     </Panel>
   );
+}
+
+/** The board's ⋯: rename it, close it (with Undo), or open a closed one again. */
+function BoardMenu({ board, onRename }: { board: Thread; onRename: () => void }) {
+  const closing = useApp((s) => Boolean(s.closing[board.id]));
+  const items: ActionMenuItem[] = [{ label: 'Rename', onSelect: onRename }];
+  if (!closing) {
+    items.push(
+      board.archived
+        ? { label: 'Reopen board', onSelect: () => reopen(board.id) }
+        : { label: 'Close board', separated: true, onSelect: () => closeWithUndo(board.id, 'board') },
+    );
+  }
+  return <ActionMenu label="Board actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label="Board actions" />} />;
 }
 
 function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: boolean }) {
@@ -548,7 +662,7 @@ export function PinnableImage({ threadId, file, children }: { threadId: string; 
   return (
     <span className="pinnable">
       {children}
-      <PinButton className="pinnable__pin" what={async () => ({ from: { threadId, file }, source: { threadId, threadTitle: title, file } })} />
+      <PinButton className="pinnable__pin" suggest={title} what={async () => ({ from: { threadId, file }, source: { threadId, threadTitle: title, file } })} />
     </span>
   );
 }

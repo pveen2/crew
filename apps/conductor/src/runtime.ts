@@ -1267,7 +1267,7 @@ export class Runtime {
 
   /** A new, empty board: a thread with the lead in it, and nothing to do yet. */
   async createBoard(title: string, by: string | null = null): Promise<Thread> {
-    const name = String(title ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    const name = String(title ?? '').trim().replace(/\s+/g, ' ').slice(0, 64);
     if (!name) throw new Error('A board needs a name.');
     const crew = await loadCrew();
     const now = Date.now();
