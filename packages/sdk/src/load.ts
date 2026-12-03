@@ -133,13 +133,25 @@ export function parseFrontmatter(text: string): Record<string, string> {
   return out;
 }
 
+/**
+ * Whether a SKILL.md may run in a helper agent (Claude Code's `context: fork`). Strict: any
+ * `context` key in the frontmatter (quoted, commented or folded) counts, unless its value is
+ * plainly `inline`.
+ */
+export function skillForks(text: string): boolean {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+  const key = /^\s*["']?context["']?\s*:(.*)$/im.exec(fm);
+  if (!key) return false;
+  return !/^\s*["']?inline["']?\s*$/i.test(key[1]!);
+}
+
 function readSkill(dir: string, name: string, shared: boolean): SkillDir {
   const file = join(dir, 'SKILL.md');
   if (!existsSync(file)) throw new Error(`Skill ${dir}: SKILL.md is missing`);
   const fm = parseFrontmatter(readFileSync(file, 'utf8'));
   if (fm.name && fm.name !== name) throw new Error(`Skill ${file}: frontmatter name "${fm.name}" must match folder "${name}"`);
   if (!fm.description) throw new Error(`Skill ${file}: frontmatter needs a description`);
-  return { name, dir, description: fm.description, shared, fork: fm.context === 'fork' };
+  return { name, dir, description: fm.description, shared, fork: skillForks(readFileSync(file, 'utf8')) };
 }
 
 async function loadSkills(root: string, dir: string): Promise<SkillDir[]> {
@@ -222,6 +234,9 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     // Codex's sandbox does not restrict reads, so a Codex shell could read .env.local.
     if (engine !== 'claude-code') throw new Error(`${where}: 'code' runs on claude-code only`);
   }
+  // Only Claude Code's helpers stay inside the turn with the agent's own tools. Grok's and
+  // Antigravity's run in the background, and Grok gives them a toolset of its own.
+  if (def.engineSubagents && engine !== 'claude-code') throw new Error(`${where}: engineSubagents runs on claude-code only`);
 
   const instructions = readText(join(dir, 'instructions.md'));
   if (!instructions) throw new Error(`${relative(root, dir) || 'agent'}/instructions.md is required`);

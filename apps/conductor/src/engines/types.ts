@@ -64,9 +64,8 @@ export interface EngineRunOptions {
   /** Web search and fetch. Off for roles that can read store or customer data. */
   webAccess: boolean;
   /**
-   * The engine's own helper agents (Claude Code's Agent tool, Codex multi-agent, Grok and
-   * Antigravity subagents). Off unless the agent's engineSubagents says so; every engine turns
-   * them off explicitly then, so no default of the CLI decides.
+   * Claude Code's own helper agents (the Agent tool), from the agent's engineSubagents. The other
+   * engines turn their own subagents off explicitly whatever this says.
    */
   engineSubagents?: boolean;
   signal: AbortSignal;

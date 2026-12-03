@@ -92,11 +92,11 @@ export interface AgentDefinition {
    */
   webAccess?: boolean;
   /**
-   * Specialists only: may start its engine's own helper agents for parallel work (Claude Code's
-   * Agent tool, Codex multi-agent, Grok and Antigravity subagents), for example to search a big
-   * repo without filling its own context. Helpers get the same tools, sandbox and web access as
-   * the specialist, and their work stays inside its card. Default false: every engine's own
-   * subagents are turned off, and the lead delegates only to the team's specialists.
+   * Specialists on claude-code only: may start Claude Code's own helper agents (the Agent tool)
+   * for parallel work, for example to search a big repo without filling its own context. Helpers
+   * get the same tools, sandbox and web access as the specialist and finish within its turn; their
+   * work stays inside its card. Default false. Every engine's own subagents are off otherwise, and
+   * the lead delegates only to the team's specialists.
    */
   engineSubagents?: boolean;
   /** Pause or refuse a Crew tool call. Return undefined to let the tool's own default apply. */

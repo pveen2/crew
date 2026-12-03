@@ -101,8 +101,7 @@ export const grok: EngineAdapter = {
     const promptFile = join(opts.runDir, `grok-prompt-${Date.now()}.md`);
     writeFileSync(promptFile, opts.prompt, { mode: 0o600 });
 
-    // task is Grok's spawn_subagent tool: --tools leaves it out unless named.
-    const tools = [...READ_TOOLS, ...(opts.webAccess ? WEB_TOOLS : []), ...(opts.permissions === 'draft' ? DRAFT_TOOLS : []), ...(opts.engineSubagents ? ['task'] : [])];
+    const tools = [...READ_TOOLS, ...(opts.webAccess ? WEB_TOOLS : []), ...(opts.permissions === 'draft' ? DRAFT_TOOLS : [])];
     const args = [
       '--prompt-file', promptFile,
       '--output-format', 'streaming-json',
@@ -110,7 +109,8 @@ export const grok: EngineAdapter = {
       '--trust',
       '--permission-mode', 'dontAsk',
       '--tools', tools.join(','),
-      ...(opts.engineSubagents ? [] : ['--no-subagents']),
+      // Grok's helpers run in the background with a toolset of their own: always off (engineSubagents is Claude Code only).
+      '--no-subagents',
       ...(opts.webAccess ? [] : ['--disable-web-search']),
       '--max-turns', '80',
       ...leaderSocket(),
