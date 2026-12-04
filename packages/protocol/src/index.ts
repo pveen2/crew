@@ -551,7 +551,7 @@ export interface MediaItem {
   models?: string[];
   /** Shopify products used to make this item (their names). */
   products?: string[];
-  /** The board it is pinned to once made. */
+  /** The board this generation belongs to (shown in the board's chat feed, ready to pin). */
   boardId?: string;
   saved: boolean;
   /** Team server: who asked for it. */
@@ -585,7 +585,7 @@ export interface GenerateImagesRequest {
   modelIds?: string[];
   /** Shopify product GIDs (packshots + verified facts). */
   productIds?: string[];
-  /** Pin each image to this board when it is made. */
+  /** Associate each image with this board's chat stream (user chooses which ones to pin). */
   board?: string;
 }
 

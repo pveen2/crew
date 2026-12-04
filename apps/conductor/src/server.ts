@@ -309,7 +309,13 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           const refsOk = (refs: Array<MediaRef | undefined>) => refs.every((r) => !r || !('board' in r) || boardOk(r.board));
           if (req.method === 'GET' && !id) {
             const filter = url.searchParams.get('filter');
-            const page = media.list({ filter: filter === 'saved' || filter === 'videos' ? filter : 'all', before: url.searchParams.get('before') ?? undefined });
+            const board = url.searchParams.get('board') ?? undefined;
+            if (board && !boardOk(board)) return send(res, 404, { error: 'No such board' });
+            const page = media.list({
+              filter: filter === 'saved' || filter === 'videos' ? filter : 'all',
+              before: url.searchParams.get('before') ?? undefined,
+              board,
+            });
             return send(res, 200, { ...page, models: media.models(), counts: media.counts() } satisfies MediaListResponse);
           }
           if (req.method === 'POST' && !id) {

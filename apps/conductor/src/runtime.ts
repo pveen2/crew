@@ -464,7 +464,6 @@ export class Runtime {
     });
     this.media = new Media(store.db, {
       broadcast: (msg) => this.broadcast(msg),
-      pin: (req, by) => this.pin(req, by),
       boardFile: (boardId, file) =>
         this.store.thread(boardId)?.board && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
       boardOpen: (boardId) => {

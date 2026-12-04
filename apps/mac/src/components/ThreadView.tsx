@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { CrewEvent, InboxItem, Session, TurnStatus, Usage } from '@crew/protocol';
+import type { CrewEvent, InboxItem, MediaItem, Session, TurnStatus, Usage } from '@crew/protocol';
 import {
   BlockStack,
   Button,
@@ -35,6 +35,7 @@ import {
   openAsPreview,
   openExternal,
   personName,
+  pinsOf,
   followThread,
   isMine,
   releaseThread,
@@ -92,8 +93,8 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
-import { BoardModeSwitch, GenerateComposer } from './Create';
-import { setBoardMode, useMedia } from '../media';
+import { BoardGenerationBatch, BoardModeSwitch, GenerateComposer } from './Create';
+import { boardMediaBatches, editInBoardComposer, loadBoardMedia, mediaBlob, setBoardMode, useMedia, type MediaBatch } from '../media';
 import { mentionedReferences, startsWithReference, useReferences } from '../references';
 import { useReferenceMentions } from './References';
 import { ThreadTitle } from './ThreadTitle';
@@ -1172,6 +1173,11 @@ function mentionsSpecialist(body: string, roles: Array<{ name: string; label: st
   return [...body.toLowerCase().matchAll(/(?:^|\s)@([\w-]+)(?=$|[\s.,;:!?)])/g)].some((m) => keys.has(m[1]!));
 }
 
+const ATTACH_MEDIA_TO_CHAT = 'crew:attach-media-to-chat';
+
+const itemTimestamp = (item: Item): number =>
+  item.kind === 'event' ? item.event.ts : item.kind === 'work' ? (item.events[0]?.ts ?? 0) : (item.starts[0]?.ts ?? 0);
+
 /**
  * What was typed but not sent, per agent. The composer moves between the thread and the chat beside
  * a doc (a new element each time), so the draft lives here rather than in its state.
@@ -1299,6 +1305,26 @@ const ThreadComposer = memo(function ThreadComposer({
     window.addEventListener(QUOTE_SELECTION, onQuote);
     return () => window.removeEventListener(QUOTE_SELECTION, onQuote);
   }, [threadId]);
+  const addChatImages = useRef(images.add);
+  addChatImages.current = images.add;
+  useEffect(() => {
+    const onAttachMedia = (e: Event) => {
+      const { threadId: id, item } = (e as CustomEvent<{ threadId: string; item: MediaItem }>).detail;
+      if (id !== threadId) return;
+      setBoardMode(threadId, 'chat');
+      void mediaBlob(item.id)
+        .then((blob) => {
+          const mime = blob.type || item.mime || 'image/png';
+          const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+          const file = new File([blob], `generated-${item.id}.${ext}`, { type: mime });
+          return addChatImages.current([file]);
+        })
+        .then(() => requestAnimationFrame(() => ref.current?.focus()))
+        .catch((err: Error) => toast.error({ title: 'Could not attach generated image', description: err.message }));
+    };
+    window.addEventListener(ATTACH_MEDIA_TO_CHAT, onAttachMedia);
+    return () => window.removeEventListener(ATTACH_MEDIA_TO_CHAT, onAttachMedia);
+  }, [threadId]);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 
@@ -1404,7 +1430,7 @@ const ThreadComposer = memo(function ThreadComposer({
       <BlockStack gap="200">
         {modeSwitch}
         <PickedPins board={threadId} />
-        <GenerateComposer board={threadId} />
+        <GenerateComposer board={threadId} onGenerated={onSending} />
       </BlockStack>
     );
   }
@@ -1828,6 +1854,35 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     () => (shownItems.current = keepItems(shownItems.current, events && session && sessions ? buildItems(events, session, labels, sessions) : [])),
     [events, session, labels, sessions],
   );
+  const mediaItems = useMedia((s) => s.items);
+  const onBoardLead = Boolean(thread?.board) && session?.depth === 0;
+  useEffect(() => {
+    if (onBoardLead) void loadBoardMedia(threadId);
+  }, [onBoardLead, threadId]);
+  const boardPins = useMemo(() => (onBoardLead ? pinsOf(events) : []), [onBoardLead, events]);
+  const boardBatches = useMemo(() => (onBoardLead ? boardMediaBatches(mediaItems, threadId) : []), [onBoardLead, mediaItems, threadId]);
+  const timeline = useMemo(() => {
+    const entries: Array<
+      | { kind: 'item'; item: Item; itemIndex: number; ts: number }
+      | { kind: 'batch'; batch: MediaBatch; ts: number }
+    > = items.map((item, itemIndex) => ({ kind: 'item', item, itemIndex, ts: itemTimestamp(item) }));
+    for (const batch of boardBatches) entries.push({ kind: 'batch', batch, ts: batch.createdAt });
+    if (boardBatches.length) entries.sort((a, b) => a.ts - b.ts);
+    return entries;
+  }, [items, boardBatches]);
+  const handleEditBoardMedia = useCallback(
+    (item: MediaItem) => {
+      editInBoardComposer(threadId, item);
+      setBoardMode(threadId, 'generate');
+    },
+    [threadId],
+  );
+  const handleChatBoardMedia = useCallback(
+    (item: MediaItem) => {
+      window.dispatchEvent(new CustomEvent(ATTACH_MEDIA_TO_CHAT, { detail: { threadId, item } }));
+    },
+    [threadId],
+  );
   const streamKeys = useApp((s) => s.streamKeys);
   const draft = useVisibleDraft(session, events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
@@ -1965,7 +2020,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [items.length, data?.events.length, chatShown, reading]);
+  }, [items.length, boardBatches.length, data?.events.length, chatShown, reading]);
   // A message that grows while it is written: stay at the bottom, unless scrolled up.
   const hasData = Boolean(data && session);
   useEffect(() => {
@@ -2066,18 +2121,31 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       >
         <SelectionReply threadId={threadId} scroller={scroller} />
         <div className="chat">
-          {items.length === 0 && !draft ? (
+          {timeline.length === 0 && !draft ? (
             <Text tone="secondary">
               {session.depth > 0
                 ? `Nothing from ${label} yet.`
                 : thread.board
-                  ? `Ask ${label} about this board. Pins you select go along with your message.`
+                  ? `Ask ${label} about this board, or switch to Generate below. Generated images land here first so you can review, edit, or pin the ones you want.`
                   : 'Nothing here yet.'}
             </Text>
           ) : (
             [
-              ...items.map((item, i) =>
-                item.kind === 'event' && item.event.type === 'message' && item.event.role === 'assistant' ? (
+              ...timeline.map((entry) => {
+                if (entry.kind === 'batch') {
+                  return (
+                    <BoardGenerationBatch
+                      key={`gen:${entry.batch.jobId}`}
+                      board={thread}
+                      batch={entry.batch}
+                      pins={boardPins}
+                      onEdit={handleEditBoardMedia}
+                      onChat={handleChatBoardMedia}
+                    />
+                  );
+                }
+                const { item, itemIndex: i } = entry;
+                return item.kind === 'event' && item.event.type === 'message' && item.event.role === 'assistant' ? (
                   // A streamed message keeps its draft's key: the same element, so nothing jumps.
                   <AgentMessage
                     key={streamKeys[item.event.id] ?? item.event.id}
@@ -2090,8 +2158,8 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
                   <SubagentGroup key={item.id} threadId={threadId} infos={item.infos} />
                 ) : (
                   <EventRow key={item.event.id} threadId={threadId} event={item.event} role={session.role} answer={item.answer} dropped={item.dropped} />
-                ),
-              ),
+                );
+              }),
               // The message being written, in the same list, so the finished one takes its place.
               draft ? <AgentMessage key={draft} streamKey={draft} draftOf={session.id} /> : null,
             ]
