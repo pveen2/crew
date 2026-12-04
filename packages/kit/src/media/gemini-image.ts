@@ -32,9 +32,13 @@ export class GeminiImageProvider implements ImageProvider {
 
   async generate(req: ImageRequest): Promise<GeneratedImage> {
     const inline = (ref: { mime: string; bytes: Uint8Array }) => ({ inline_data: { mime_type: ref.mime, data: toBase64(ref.bytes) } });
+    const models = req.models ?? [];
+    const products = req.products ?? [];
     const parts = [
       { text: imagePromptText(req) },
       ...(req.source ? [{ text: 'Source image to edit:' }, inline(req.source)] : []),
+      ...(models.length ? [{ text: 'Approved model reference images (identity only; do not copy split-grid layout or studio background):' }, ...models.map(inline)] : []),
+      ...(products.length ? [{ text: 'Product packshots (preserve packaging geometry, closure and artwork accurately):' }, ...products.map(inline)] : []),
       ...(req.references.length ? [{ text: req.source ? 'Additional reference images for the change:' : 'Reference images:' }, ...req.references.map(inline)] : []),
     ];
     const init: RequestInit = {

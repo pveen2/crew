@@ -9,7 +9,7 @@ import { MediaError, type ImageProvider, type MediaEnv } from './types.ts';
 
 export * from './types.ts';
 export { IMAGE_MODELS, imageModel, imageModels, videoAvailable, openAiDimensions, type ImageModel, type ImageModelId } from './models.ts';
-export { UPSCALE_PROMPT, VARIATIONS_PROMPT, imagePromptText } from './prompt.ts';
+export { UPSCALE_PROMPT, VARIATIONS_PROMPT, imagePromptText, productCardText } from './prompt.ts';
 export { OPENAI_MAX_IMAGES } from './openai-image.ts';
 export { VIDEO_MODEL, VIDEO_RATIOS, VIDEO_RESOLUTIONS, VIDEO_SECONDS, generateVideo, videoPrompt, type GeneratedVideo, type VideoRatio, type VideoRequest, type VideoResolution, type VideoSource } from './gemini-video.ts';
 export { gradientPng } from './fake.ts';

@@ -11,7 +11,8 @@
   "scripts": {
     "dev": "node --env-file-if-exists=../../.env.local --watch-path=src src/main.ts",
     "start": "node --env-file-if-exists=../../.env.local src/main.ts",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@crew/kit": "workspace:*",

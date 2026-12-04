@@ -52,6 +52,7 @@ import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts'
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
+import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
 import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
@@ -219,6 +220,62 @@ function attachmentNote(atts: Attachment[]): string {
   );
 }
 
+/**
+ * Copies tagged product packshots and model reference sheets into the thread's attachments/ folder
+ * (with stable filenames so re-tagging does not duplicate them) and formats a concise context note.
+ */
+function saveReferenceContext(threadId: string, resolved: ResolvedChatReferences): { note: string; files: string[] } {
+  if (!resolved.products.length && !resolved.models.length) return { note: '', files: [] };
+  const dir = join(paths.attachments, threadId);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const files: string[] = [];
+  const lines: string[] = [];
+
+  for (const { product, images } of resolved.products) {
+    const saved: string[] = [];
+    for (const img of images) {
+      const file = `ref-${img.name}`;
+      const dest = join(dir, file);
+      if (!existsSync(dest)) writeFileSync(dest, img.data, { mode: 0o600 });
+      saved.push(file);
+      files.push(file);
+    }
+    const facts = [
+      product.subtitle,
+      product.price ? `Price: ${product.price.amount} ${product.price.currency}` : undefined,
+      product.size ? `Net contents: ${product.size}` : undefined,
+      product.format ? `Format: ${product.format}` : undefined,
+      product.packDimensions
+        ? `Bare-container dimensions: ${product.packDimensions.containerHeightMm} mm high × ${product.packDimensions.containerDiameterMm} mm diameter (excluding closure)`
+        : undefined,
+      product.labelText ? `On-pack words: "${product.labelText}"` : undefined,
+      product.url ? `URL: ${product.url}` : undefined,
+    ].filter(Boolean);
+    lines.push(
+      `- Product @${product.handle}: ${product.title} (Shopify ID: ${product.id})` +
+        (facts.length ? `\n  ${facts.join(' · ')}` : '') +
+        (saved.length ? `\n  Packshots in attachments/: ${saved.map((f) => `attachments/${f}`).join(', ')}` : ''),
+    );
+  }
+
+  for (const { model, image } of resolved.models) {
+    const file = `ref-${image.name}`;
+    const dest = join(dir, file);
+    if (!existsSync(dest)) writeFileSync(dest, image.data, { mode: 0o600 });
+    files.push(file);
+    lines.push(
+      `- Model @${model.slug}: ${model.name}` +
+        (model.notes ? `\n  Notes: ${model.notes}` : '') +
+        `\n  Reference sheet in attachments/: attachments/${file}`,
+    );
+  }
+
+  const note =
+    `\n\n[Tagged references in this message:\n${lines.join('\n')}\n` +
+    'Reference images are in your attachments/ folder (and shared with specialists if you name the attachments/ file in their brief).]';
+  return { note, files };
+}
+
 /** Copy the thread's images into an agent's working folder (read-only). */
 function syncAttachments(threadId: string, workdir: string): void {
   const src = join(paths.attachments, threadId);
@@ -376,9 +433,15 @@ export class Runtime {
   private readonly store: Store;
   /** Create: images and videos made here. */
   readonly media: Media;
+  /** References: live Shopify products and saved model sheets. */
+  readonly references: References;
 
   constructor(store: Store) {
     this.store = store;
+    this.references = new References(store.db, {
+      broadcast: (msg) => this.broadcast(msg),
+      shopifyStore: async () => process.env.SHOPIFY_STORE?.trim() || (await loadCrew()).config.shopify?.store?.trim() || '',
+    });
     this.media = new Media(store.db, {
       broadcast: (msg) => this.broadcast(msg),
       pin: (req, by) => this.pin(req, by),
@@ -388,6 +451,7 @@ export class Runtime {
         const t = this.store.thread(boardId);
         return Boolean(t?.board && !t.archived);
       },
+      resolveReferences: (modelIds, productIds, reserved, maxRefs) => this.references.resolveForGeneration(modelIds, productIds, reserved, maxRefs),
     });
   }
 
@@ -649,18 +713,23 @@ export class Runtime {
   }
 
   /** Go ahead: the agent stops waiting and reads what it held off on. */
-  releaseHeld(threadId: string, by: string | null): { sessionId: string } {
+  async releaseHeld(threadId: string, by: string | null): Promise<{ sessionId: string }> {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
     const session = this.store.session(thread.rootSessionId)!;
     const held = this.store.heldMessages(threadId, session.id);
     if (!held.length) return { sessionId: session.id };
+    const heldText = held.map((e) => (e.type === 'message' ? e.text : '')).join('\n');
+    const resolvedRefs = await this.references.resolveFromText(heldText).catch(() => ({ products: [], models: [] }));
+    const refContext = saveReferenceContext(threadId, resolvedRefs);
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const who = by ? this.nameOf(by) : 'The owner';
     const prompt =
-      `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` + (thread.board ? this.boardNote(threadId) : '');
-    const images = held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : []));
+      `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` +
+      refContext.note +
+      (thread.board ? this.boardNote(threadId) : '');
+    const images = [...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
   }
@@ -1020,6 +1089,7 @@ export class Runtime {
     benchedNames: string[] = [],
     by: string | null = null,
     model?: string,
+    refs: { products?: string[]; models?: string[] } = {},
   ): Promise<Thread> {
     const crew = await loadCrew();
     const role = roleName ?? crew.lead;
@@ -1035,6 +1105,11 @@ export class Runtime {
     const threadId = newId('t');
     const rootId = 'pending';
     const attachments = saveAttachments(threadId, uploads);
+    const resolvedRefs =
+      refs.products?.length || refs.models?.length
+        ? await this.references.resolveForChat(refs.models ?? [], refs.products ?? []).catch(() => ({ products: [], models: [] }))
+        : { products: [], models: [] };
+    const refContext = saveReferenceContext(threadId, resolvedRefs);
     text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
@@ -1046,7 +1121,9 @@ export class Runtime {
     this.broadcast({ kind: 'thread', thread: saved });
 
     this.emit(root, null, { type: 'message', role: 'user', text, from: 'owner', ...(createdBy ? { by: createdBy } : {}), ...(attachments.length ? { attachments } : {}) });
-    void this.enqueueTurn(root.id, text + attachmentNote(attachments), { images: attachments.map((a) => a.file) });
+    void this.enqueueTurn(root.id, text + attachmentNote(attachments) + refContext.note, {
+      images: [...attachments.map((a) => a.file), ...refContext.files],
+    });
     // On the thread's own lead model when one was picked, so the message goes only to that provider.
     void this.autoTitle(pick ? root : (crew.agents[crew.lead] ?? crew.agents[role]!), threadId, text);
     return saved;
@@ -1136,15 +1213,15 @@ export class Runtime {
     return thread;
   }
 
-  sendMessage(
+  async sendMessage(
     threadId: string,
     text: string,
     sessionId?: string,
     replyTo?: string,
     uploads?: AttachmentUpload[],
     by: string | null = null,
-    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
-  ): { sessionId: string } {
+    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[]; products?: string[]; models?: string[] } = {},
+  ): Promise<{ sessionId: string }> {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
@@ -1221,6 +1298,27 @@ export class Runtime {
     const heldNote = held.length ? `${this.heldSummary(held)}\n\nThen ` : '';
     const wrote = heldNote ? `${multi ? sender : 'the owner'} wrote:\n\n` : multi ? `${sender} wrote:\n\n` : '';
     const quietNote = multi && !question ? `\n\n(Several people work in this thread. If this is people talking to each other and nothing is asked of you, answer with exactly ${QUIET} and nothing else.)` : '';
+    const directRefs =
+      opts.products?.length || opts.models?.length
+        ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? []).catch(() => ({ products: [], models: [] }))
+        : { products: [], models: [] };
+    const heldRefs = held.length
+      ? await this.references
+          .resolveFromText(held.map((e) => (e.type === 'message' ? e.text : '')).join('\n'))
+          .catch(() => ({ products: [], models: [] }))
+      : { products: [], models: [] };
+    const resolvedRefs: ResolvedChatReferences = {
+      products: [
+        ...directRefs.products,
+        ...heldRefs.products.filter((hp) => !directRefs.products.some((dp) => dp.product.id === hp.product.id)),
+      ],
+      models: [
+        ...directRefs.models,
+        ...heldRefs.models.filter((hm) => !directRefs.models.some((dm) => dm.model.id === hm.model.id)),
+      ],
+    };
+    const refContext = saveReferenceContext(threadId, resolvedRefs);
+
     const promptOf = (t: string) =>
       (question
         ? `${heldNote}${heldNote ? sender.charAt(0).toLowerCase() + sender.slice(1) : sender} answered your question "${snippet(question.body, 300)}":\n\n${t}`
@@ -1228,11 +1326,16 @@ export class Runtime {
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments) +
+      refContext.note +
       (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const prompt = promptOf(text);
-    // Images from the messages it held off on come along.
-    const images = [...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...attachments.map((a) => a.file)];
+    // Images from the messages it held off on come along, plus any tagged reference images.
+    const images = [
+      ...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])),
+      ...attachments.map((a) => a.file),
+      ...refContext.files,
+    ];
     const message = {
       type: 'message',
       role: 'user',

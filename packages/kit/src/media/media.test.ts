@@ -47,13 +47,41 @@ describe('prompt', () => {
     assert.match(imagePromptText(req({ variantIndex: 2, variantCount: 4 })), /Variant 2 of 4/);
     assert.match(imagePromptText(req({ references: [{ bytes: PNG, mime: 'image/png' }] })), /reference images as visual inspiration/);
   });
+  it('adds identity and packaging instructions for models and products', () => {
+    const out = imagePromptText(
+      req({
+        models: [{ bytes: PNG, mime: 'image/png' }],
+        products: [{ bytes: PNG, mime: 'image/png' }],
+        productCards: [
+          {
+            name: 'Natural Deodorant',
+            size: '50 ml',
+            format: 'matte bottle',
+            labelText: 'WAKEY DEO',
+            packDimensions: { containerHeightMm: 112, containerDiameterMm: 38 },
+          },
+        ],
+      }),
+    );
+    assert.match(out, /multi-view turnaround sheets/);
+    assert.match(out, /Natural Deodorant/);
+    assert.match(out, /112 mm high × 38 mm diameter/);
+    assert.match(out, /On-pack words: "WAKEY DEO"/);
+    assert.match(out, /Product packshots specify manufactured geometry/);
+  });
 });
 
 describe('Google images', () => {
   it('sends the prompt and images inline and reads the image back', async () => {
     const { f, calls } = mockFetch(json({ candidates: [{ content: { parts: [{ text: 'here' }, { inlineData: { mimeType: 'image/png', data: b64(PNG) } }] } }] }));
     const out = await imageProvider({ GEMINI_API_KEY: 'key' }, 'gemini-nano-banana-2.1', f).generate(
-      req({ imageSize: '4K', source: { bytes: PNG, mime: 'image/png' }, references: [{ bytes: PNG, mime: 'image/jpeg' }] }),
+      req({
+        imageSize: '4K',
+        source: { bytes: PNG, mime: 'image/png' },
+        models: [{ bytes: PNG, mime: 'image/png' }],
+        products: [{ bytes: PNG, mime: 'image/webp' }],
+        references: [{ bytes: PNG, mime: 'image/jpeg' }],
+      }),
     );
     assert.deepEqual(out.bytes, PNG);
     assert.equal(out.mime, 'image/png');
@@ -62,7 +90,10 @@ describe('Google images', () => {
     const body = JSON.parse(String(calls[0]!.init!.body));
     assert.deepEqual(body.generationConfig.imageConfig, { aspectRatio: '4:5', imageSize: '4K' });
     const inline = body.contents[0].parts.filter((p: { inline_data?: unknown }) => p.inline_data);
-    assert.equal(inline.length, 2);
+    assert.equal(inline.length, 4);
+    const texts = body.contents[0].parts.map((p: { text?: string }) => p.text ?? '').join('\n');
+    assert.match(texts, /Approved model reference images/);
+    assert.match(texts, /Product packshots/);
   });
   it('retries a busy provider, then says why it stopped', async () => {
     const { f, calls } = mockFetch(json({}, 503), json({ promptFeedback: { blockReason: 'SAFETY' } }));

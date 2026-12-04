@@ -94,6 +94,8 @@ import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPane
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
 import { BoardModeSwitch, GenerateComposer } from './Create';
 import { setBoardMode, useMedia } from '../media';
+import { mentionedReferences, startsWithReference, useReferences } from '../references';
+import { useReferenceMentions } from './References';
 import { ThreadTitle } from './ThreadTitle';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { QUOTE_SELECTION, QuoteCards, SelectionReply, splitQuotes, withQuotes } from './SelectionReply';
@@ -1256,19 +1258,23 @@ const ThreadComposer = memo(function ThreadComposer({
   useEffect(() => {
     if (leftNow) setJoinedHere(false);
   }, [leftNow]);
+  const allProducts = useReferences((s) => s.products);
+  const allModels = useReferences((s) => s.models);
+  const refMentions = useReferenceMentions();
   const mentions = useMemo<MentionOption[]>(
     () => [
       ...(leadOwns
-        ? team.map((r) => ({ value: r.name, label: r.label, description: r.isLead ? 'Keep it with the lead' : r.description, prefix: <RoleFace role={r.name} size="sm" decorative /> }))
-        : options.map((o) => ({ value: o.label.toLowerCase().replace(/\s+/g, '-'), label: o.label, prefix: <RoleFace role={o.role} size="sm" decorative /> }))),
+        ? team.map((r) => ({ value: r.name, label: r.label, description: r.isLead ? 'Keep it with the lead' : r.description, group: 'Agents', prefix: <RoleFace role={r.name} size="sm" decorative /> }))
+        : options.map((o) => ({ value: o.label.toLowerCase().replace(/\s+/g, '-'), label: o.label, group: 'Agents', prefix: <RoleFace role={o.role} size="sm" decorative /> }))),
       // Team server: colleagues too. Tagging one makes the agent wait for them.
       ...(me
         ? people
             .filter((p) => p.email !== me)
-            .map((p) => ({ value: p.name, label: p.name, description: p.email, prefix: <PersonFace email={p.email} size={20} decorative /> }))
+            .map((p) => ({ value: p.name, label: p.name, description: p.email, group: 'People', prefix: <PersonFace email={p.email} size={20} decorative /> }))
         : []),
+      ...refMentions,
     ],
-    [leadOwns, team, options, me, people],
+    [leadOwns, team, options, me, people, refMentions],
   );
 
   // Not on a phone: the keyboard would come up over the conversation you just opened.
@@ -1302,8 +1308,12 @@ const ThreadComposer = memo(function ThreadComposer({
     let target = session;
     // People tagged (@Juliette): with no agent called on as well, the agent waits for them.
     const tagged = me ? mentionedPeople(body, people, me) : [];
+    // Products (@handle) and models (@slug) tagged anywhere in the message.
+    const taggedRefs = mentionedReferences(body, allProducts, allModels);
     // "@Juliette, …" or "@Paul Veen, …" starts with a colleague, not an agent.
     const toPerson = Boolean(me && leadingPerson(body, people, me));
+    // "@deodorant-original …" starts with a product or model reference, not an agent.
+    const toReference = startsWithReference(body, allProducts, allModels);
     // Called on an agent as well (@GM, @developer): it answers, even with people tagged.
     let toAgent =
       mentionsSpecialist(body, roles) ||
@@ -1316,12 +1326,15 @@ const ThreadComposer = memo(function ThreadComposer({
       // "@developer …" goes to the lead in the main thread, word for word; the lead calls the developer.
       const named = mentionedRole(body, allNames);
       if ('error' in named) {
-        setError(named.error);
-        return;
+        if (!toReference) {
+          setError(named.error);
+          return;
+        }
+      } else {
+        target = root;
+        toAgent = true;
+        if (roles.find((r) => r.name === named.role)?.isLead) body = named.rest;
       }
-      target = root;
-      toAgent = true;
-      if (roles.find((r) => r.name === named.role)?.isLead) body = named.rest;
     } else if (leadOwns && session.id !== rootId && mentionsSpecialist(body, roles)) {
       // "Please ask @developer …" from a stepped-in session also goes to the lead.
       target = root;
@@ -1329,12 +1342,15 @@ const ThreadComposer = memo(function ThreadComposer({
       // "@store-manager …" or "@Store manager …" sends to that agent's session in this thread.
       const resolved = resolveMention(body, options, session.id);
       if ('error' in resolved) {
-        setError(resolved.error);
-        return;
+        if (!toReference) {
+          setError(resolved.error);
+          return;
+        }
+      } else {
+        target = sessions[resolved.sessionId]!;
+        body = resolved.rest;
+        toAgent = true;
       }
-      target = sessions[resolved.sessionId]!;
-      body = resolved.rest;
-      toAgent = true;
     }
     onSending?.();
     const sentText = text;
@@ -1344,7 +1360,13 @@ const ThreadComposer = memo(function ThreadComposer({
     setBusy(true);
     setError('');
     try {
-      await sendMessage(threadId, withQuotes(sentQuotes, body), target.depth === 0 ? undefined : target.id, undefined, sentFiles, { mentions: tagged, toAgent, ...(sentPins.length ? { pins: sentPins } : {}) });
+      await sendMessage(threadId, withQuotes(sentQuotes, body), target.depth === 0 ? undefined : target.id, undefined, sentFiles, {
+        mentions: tagged,
+        toAgent,
+        ...(sentPins.length ? { pins: sentPins } : {}),
+        ...(taggedRefs.productIds.length ? { products: taggedRefs.productIds } : {}),
+        ...(taggedRefs.modelIds.length ? { models: taggedRefs.modelIds } : {}),
+      });
       if (sentPins.length) clearPinPicks(threadId, sentPins);
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
       // A closed composer gets no setText: what was sent goes from its kept draft here.

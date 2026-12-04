@@ -22,10 +22,17 @@ export class OpenAiImageProvider implements ImageProvider {
   }
 
   async generate(req: ImageRequest): Promise<GeneratedImage> {
-    const images = [...(req.source ? [req.source] : []), ...req.references];
+    const models = req.models ?? [];
+    const products = req.products ?? [];
+    const images = [...(req.source ? [req.source] : []), ...models, ...products, ...req.references];
     if (images.length > OPENAI_MAX_IMAGES) throw new MediaError(`OpenAI takes at most ${OPENAI_MAX_IMAGES} images per request.`);
     const size = openAiDimensions(req.aspectRatio, req.imageSize);
-    const roles = [...(req.source ? ['The image to edit.'] : []), ...req.references.map(() => (req.source ? 'A reference for the change.' : 'A reference image.'))];
+    const roles = [
+      ...(req.source ? ['The image to edit.'] : []),
+      ...models.map(() => 'An approved model reference (identity only; do not copy grid layout or background).'),
+      ...products.map(() => 'A product packshot (preserve packaging geometry, closure and artwork accurately).'),
+      ...req.references.map(() => (req.source ? 'A reference for the change.' : 'A reference image.')),
+    ];
     const prompt = [imagePromptText(req, size), ...roles.map((r, i) => `Image ${i + 1}: ${r}`)].join('\n\n');
     const params = { model: this.model, prompt, size, quality: 'high', output_format: 'png', n: '1' };
     const headers: Record<string, string> = { authorization: `Bearer ${this.apiKey}` };

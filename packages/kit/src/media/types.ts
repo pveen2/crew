@@ -12,6 +12,15 @@ export interface ImageRef {
   mime: string;
 }
 
+/** Verified product facts supplied alongside packshots so labels and proportions stay true. */
+export interface ProductPromptCard {
+  name: string;
+  size?: string;
+  format?: string;
+  labelText?: string;
+  packDimensions?: { containerHeightMm: number; containerDiameterMm: number };
+}
+
 export interface ImageRequest {
   /** What the person asked for (or a preset for upscale and variations). */
   prompt: string;
@@ -20,8 +29,14 @@ export interface ImageRequest {
   imageSize?: ImageSize;
   /** The image to edit: the result keeps everything the prompt does not change. */
   source?: ImageRef;
-  /** Images to take after (light, setting, a logo, a product). */
+  /** Style / direction images to take after (light, setting, composition). */
   references: ImageRef[];
+  /** Approved model reference photos or multi-view turnaround sheets (identity only). */
+  models?: ImageRef[];
+  /** Approved product packshots (exact packaging geometry, closure and artwork). */
+  products?: ImageRef[];
+  /** Structured facts for selected products, included in the prompt alongside packshots. */
+  productCards?: ProductPromptCard[];
   /** Which of `variantCount` images this is, from 1: each asks for a slightly different take. */
   variantIndex: number;
   variantCount: number;

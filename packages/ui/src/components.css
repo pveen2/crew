@@ -988,6 +988,36 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.cr-mention-menu__group {
+  padding: var(--cr-space-150) var(--cr-space-250) var(--cr-space-050);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-275);
+  font-weight: var(--cr-font-weight-semibold);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.cr-mention-menu__group:not(:first-child) {
+  margin-top: var(--cr-space-100);
+  border-top: 1px solid var(--cr-color-border-secondary);
+  padding-top: var(--cr-space-200);
+}
+.cr-mention-menu__thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--cr-radius-100);
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--cr-color-bg-surface-secondary);
+}
+.cr-mention-menu__badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-surface-secondary);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-275);
+  flex-shrink: 0;
+}
 
 /* ------------------------------------------------------------------ chip select */
 
