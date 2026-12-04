@@ -270,8 +270,8 @@
 /* ---------------------------------------------------------------- dark
    Only the semantic colours change; components keep reading the same names.
    It follows the Mac (prefers-color-scheme), unless Settings → Appearance picks one:
-   <html data-theme="light|dark">. A doc's HTML frame sets data-theme="light", so agents'
-   pages keep the look they were made with. */
+   <html data-theme="light|dark">. A doc's HTML frame gets the app's data-theme, so agents'
+   pages follow it too. */
 :root[data-theme='dark'] {
   --cr-black-alpha-05: rgba(0, 0, 0, 0.35);
   --cr-black-alpha-06: rgba(0, 0, 0, 0.4);

@@ -328,14 +328,13 @@ async function sharedDataUrl(token: string, file: string): Promise<string> {
  * - Web links open as new tabs (the browser tab in the panel), never inside the frame: most sites
  *   refuse to be framed and the preview would go blank. Links within the report (#section) stay.
  */
-export async function prepareHtml(html: string, threadId: string | undefined, shareToken?: string, followApp = false): Promise<string> {
+export async function prepareHtml(html: string, threadId: string | undefined, shareToken?: string, inline = false): Promise<string> {
   const offline = shareToken !== undefined;
   const parsed = new DOMParser().parseFromString(html, 'text/html');
-  // An agent's page keeps the light look it was made with, also when Crew is dark. A visual in the
-  // thread follows the app instead: its theme when one is picked, else the system's (tokens.css).
+  // Every page follows the app's light or dark: its theme when one is picked, else the system's
+  // (tokens.css). Agents write plain HTML on Crew's tokens; a mock-up draws its own surfaces.
   const appTheme = document.documentElement.getAttribute('data-theme');
-  if (!followApp) parsed.documentElement.setAttribute('data-theme', 'light');
-  else if (appTheme) parsed.documentElement.setAttribute('data-theme', appTheme);
+  if (appTheme) parsed.documentElement.setAttribute('data-theme', appTheme);
   else parsed.documentElement.removeAttribute('data-theme');
   // The page sends no referrer: the app's own URL can carry its token (development in a browser),
   // and a page could otherwise ask for it to go along with an image request.
@@ -345,7 +344,7 @@ export async function prepareHtml(html: string, threadId: string | undefined, sh
   noReferrer.setAttribute('name', 'referrer');
   noReferrer.setAttribute('content', 'no-referrer');
   parsed.head.prepend(noReferrer);
-  if (followApp) {
+  if (inline) {
     // In the thread the page has no margin of its own and no background: the frame gives both.
     const fit = parsed.createElement('style');
     // Tighter leading than a full page for compact visuals in the thread. In :where() and
@@ -491,6 +490,7 @@ const docScrolls = new Map<string, number>();
 /** Renders one document: Markdown, HTML in a sandboxed frame, or a web page. */
 export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; threadId?: string; /** On the public share page: the link's token. */ shareToken?: string }) {
   const [html, setHtml] = useState<{ id: string; source: string; ready: string } | null>(null);
+  const theme = useApp((s) => s.theme);
   const scroller = useRef<HTMLDivElement>(null);
   const frameBox = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -508,7 +508,7 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
     return () => {
       live = false;
     };
-  }, [doc.id, doc.format, doc.content, threadId, shareToken]);
+  }, [doc.id, doc.format, doc.content, threadId, shareToken, theme]);
 
   if (doc.format === 'web' && threadId) return <WebDoc key={doc.id} doc={doc} threadId={threadId} />;
   return (
