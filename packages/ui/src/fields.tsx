@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type InputHTMLAttributes, type ReactNode } from 'react';
+import { Fragment, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Select, SelectContent, SelectGroup, SelectGroupLabel, SelectItem, SelectItemIndicator, SelectTrigger } from '@ui-sdk/react/select';
 import {
   TriggerMenu,
@@ -72,13 +72,15 @@ export interface ComposerProps {
 }
 
 export interface MentionOption {
-  /** Written after the "@", e.g. "developer". */
+  /** Written after the "@", e.g. "developer" or a product handle. */
   value: string;
   label: string;
-  /** A second line, e.g. what the agent does. */
+  /** A second line, e.g. what the agent does or product details. */
   description?: string;
-  /** Shown before the label, e.g. a Face. */
+  /** Shown before the label, e.g. a Face or thumbnail. */
   prefix?: ReactNode;
+  /** Optional section heading shown when the menu spans multiple groups (Agents, People, Products, Models). */
+  group?: string;
 }
 
 function fitHeight(el: HTMLTextAreaElement, maxHeight: number) {
@@ -103,15 +105,28 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   // The @ menu is UI SDK's Trigger Menu, connected to this textarea: it finds the "@word" at the
   // caret, filters, moves the highlight and writes "@<value> " in its place, as one undo step.
   const [editor, setEditor] = useState<TextEditorAdapter>();
-  const byValue = useMemo(() => new Map((mentions ?? []).map((o) => [o.value, o])), [mentions]);
+  // Deduplicate mentions case-insensitively by value (earlier higher-priority groups win: Agents > People > Products > Models).
+  const uniqueMentions = useMemo(() => {
+    if (!mentions?.length) return [];
+    const seen = new Set<string>();
+    const out: MentionOption[] = [];
+    for (const o of mentions) {
+      const k = o.value.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(o);
+    }
+    return out;
+  }, [mentions]);
+  const byValue = useMemo(() => new Map(uniqueMentions.map((o) => [o.value, o])), [uniqueMentions]);
   const triggers = useMemo<TriggerDefinition<string>[]>(
     () =>
-      mentions?.length
+      uniqueMentions.length
         ? [
             {
               char: '@',
               pattern: /[\w-]/,
-              items: mentions.map((o) => ({ value: o.value, label: o.label })),
+              items: uniqueMentions.map((o) => ({ value: o.value, label: o.label })),
               // A name that starts with what is typed first, then one that contains it ("@dev", "@analyst").
               filter: (item, query) => {
                 const q = query.toLowerCase();
@@ -122,7 +137,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
             },
           ]
         : [],
-    [mentions],
+    [uniqueMentions],
   );
 
   // Fit the box to its text: on every change, and whenever its width changes
@@ -198,21 +213,46 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       }}
     >
       <TriggerMenuContent side={size === 'tall' ? 'bottom' : 'top'} align="start" sideOffset={6} className="cr-pop cr-menu cr-mention-menu">
-        <TriggerMenuList aria-label="Agents">
-          {(state) =>
-            (state.items as TriggerMenuDataItem<string>[]).map((item) => {
+        <TriggerMenuList aria-label="Mentions">
+          {(state) => {
+            const list = state.items as TriggerMenuDataItem<string>[];
+            const seenGroups = new Set<string>();
+            let contiguous = true;
+            let prevGroup: string | undefined;
+            for (const it of list) {
+              const g = byValue.get(it.value)?.group;
+              if (g && g !== prevGroup) {
+                if (seenGroups.has(g)) contiguous = false;
+                seenGroups.add(g);
+                prevGroup = g;
+              }
+            }
+            const showHeaders = seenGroups.size > 1 && contiguous;
+            const showInlineBadge = seenGroups.size > 1 && !contiguous;
+            let lastGroup: string | undefined;
+            return list.map((item) => {
               const o = byValue.get(item.value);
+              const heading = showHeaders && o?.group && o.group !== lastGroup ? o.group : null;
+              if (o?.group) lastGroup = o.group;
               return (
-                <TriggerMenuItem key={item.value} value={item.value} label={item.label} className="cr-menu__item cr-mention-menu__item">
-                  {o?.prefix}
-                  <span className="cr-mention-menu__text">
-                    <span className="cr-mention-menu__label">{item.label}</span>
-                    {o?.description ? <span className="cr-mention-menu__description">{o.description}</span> : null}
-                  </span>
-                </TriggerMenuItem>
+                <Fragment key={item.value}>
+                  {heading ? (
+                    <div className="cr-mention-menu__group" role="presentation">
+                      {heading}
+                    </div>
+                  ) : null}
+                  <TriggerMenuItem value={item.value} label={item.label} className="cr-menu__item cr-mention-menu__item">
+                    {o?.prefix}
+                    <span className="cr-mention-menu__text">
+                      <span className="cr-mention-menu__label">{item.label}</span>
+                      {o?.description ? <span className="cr-mention-menu__description">{o.description}</span> : null}
+                    </span>
+                    {showInlineBadge && o?.group ? <span className="cr-mention-menu__badge">{o.group}</span> : null}
+                  </TriggerMenuItem>
+                </Fragment>
               );
-            })
-          }
+            });
+          }}
         </TriggerMenuList>
       </TriggerMenuContent>
     </TriggerMenu>

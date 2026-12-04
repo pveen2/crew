@@ -206,6 +206,13 @@ const paths = {
       <path d="M5 20a7 7 0 0 1 14 0" />
     </>
   ),
+  /** A product (shopping bag). */
+  bag: (
+    <>
+      <path d="M6 8h12l-1 12H7L6 8z" />
+      <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;

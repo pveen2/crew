@@ -18,7 +18,9 @@ import {
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
 import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, isPhone, navigate, sameEmail, setSelectedListRow, useApp } from '../store';
+import { mentionedReferences, useReferences } from '../references';
 import { AttachmentTray, LocalMessageImages, useDraft } from './attachments';
+import { useReferenceMentions } from './References';
 import { isPhoneTouch } from '../swipe';
 import { Markdown, PersonFace, RoleFace, age, isModKey, otherPeople, closeWithUndo, reopen, usageLabel, useHeldOrder, useNow, usePersonName, useRoleLabels, threadStatus } from './common';
 import { ModelPicker, TEAM_MODEL, useLeadModelChoice } from './ModelPicker';
@@ -59,30 +61,45 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
     clearFailedStart(failed);
   }, [failed, empty]);
 
+  const allProducts = useReferences((s) => s.products);
+  const allModels = useReferences((s) => s.models);
+  const refMentions = useReferenceMentions();
+
   // Opens the thread's page at once; this screen is left (and comes back if sending fails).
   const submit = () => {
     if ((!text.trim() && !images.files.length) || blocked || !online || images.processing || getState().view.name !== 'new') return;
     setError('');
+    const body = text.trim();
+    const reservedTokens = new Set<string>(
+      specialists
+        .filter((r) => !benched.includes(r.name))
+        .flatMap((r) => [r.name.toLowerCase(), r.label.toLowerCase(), r.label.toLowerCase().replace(/\s+/g, '-')]),
+    );
+    const taggedRefs = mentionedReferences(body, allProducts, allModels, reservedTokens);
     // Sent: a failed start comes back through startFailed, not as a draft.
     forget();
     void createThread({
-      text: text.trim(),
+      text: body,
       files: images.files,
       role,
       viewRole: initialRole,
       benched: role === lead ? benched.filter((n) => specialists.some((s) => s.name === n)) : [],
       pickedModel,
       model: role === lead && model !== TEAM_MODEL ? model : undefined,
+      ...(taggedRefs.productIds.length ? { products: taggedRefs.productIds } : {}),
+      ...(taggedRefs.modelIds.length ? { models: taggedRefs.modelIds } : {}),
     });
   };
 
-  // "@developer …" to the lead: the lead starts that specialist in the new thread.
+  // "@developer …" to the lead, plus @product / @model references.
   const mentions = useMemo<MentionOption[]>(
-    () =>
-      specialists
+    () => [
+      ...specialists
         .filter((r) => !benched.includes(r.name))
-        .map((r) => ({ value: r.name, label: r.label, description: r.description, prefix: <RoleFace role={r.name} size="sm" decorative /> })),
-    [specialists, benched],
+        .map((r) => ({ value: r.name, label: r.label, description: r.description, group: 'Agents', prefix: <RoleFace role={r.name} size="sm" decorative /> })),
+      ...refMentions,
+    ],
+    [specialists, benched, refMentions],
   );
 
   const team = specialists.filter((r) => !benched.includes(r.name));

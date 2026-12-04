@@ -25,10 +25,12 @@ import {
   type ImageRef,
   type ImageSize,
   type MediaEnv,
+  type ProductPromptCard,
   type VideoResolution,
 } from '@crew/kit/media';
 import type { DeriveMediaRequest, GenerateImagesRequest, MediaCounts, MediaItem, MediaModels, MediaRef, MediaTask, PinRequest, PinResponse, ServerMessage } from '@crew/protocol';
 import { paths } from './config.ts';
+import type { ResolvedGenerationReferences } from './references.ts';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS media_jobs (
@@ -44,6 +46,8 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   resolution TEXT,
   source_id TEXT,
   refs INTEGER NOT NULL DEFAULT 0,
+  model_names TEXT,
+  product_names TEXT,
   board_id TEXT,
   created_by TEXT,
   created_at INTEGER NOT NULL
@@ -70,7 +74,7 @@ CREATE INDEX IF NOT EXISTS media_job ON media(job_id);
 /** Images that can go to a provider (no GIFs: OpenAI refuses them, Google may). */
 const REF_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const OUT_TYPES: Record<string, string> = { ...REF_TYPES, 'video/mp4': 'mp4' };
-const MAX_REFS = 8;
+const MAX_REFS = 10;
 const MAX_REF_BYTES = 10 * 1024 * 1024;
 /** Google takes requests up to 20 MB, images inline. */
 const MAX_REFS_TOTAL = 18 * 1024 * 1024;
@@ -109,6 +113,11 @@ interface Job {
   /** In memory only, while it runs: the images to work from. */
   source?: ImageRef;
   references: ImageRef[];
+  models?: ImageRef[];
+  products?: ImageRef[];
+  productCards?: ProductPromptCard[];
+  modelNames?: string[];
+  productNames?: string[];
   /** A video change or upscale continues this interaction. */
   interactionId?: string;
 }
@@ -121,6 +130,13 @@ export interface MediaDeps {
   boardFile(boardId: string, file: string): { mime: string; data: Buffer } | undefined;
   /** Whether results can go on this board: it exists and is open. */
   boardOpen(boardId: string): boolean;
+  /** Resolves selected model IDs and Shopify product GIDs into role-specific images and facts. */
+  resolveReferences?: (
+    modelIds: readonly string[],
+    productIds: readonly string[],
+    reservedRefs: number,
+    maxRefs: number,
+  ) => Promise<ResolvedGenerationReferences>;
   env?: MediaEnv;
   fetcher?: typeof fetch;
   dir?: string;
@@ -144,6 +160,9 @@ export class Media {
     this.deps = deps;
     this.dir = deps.dir ?? paths.media;
     this.db.exec(SCHEMA);
+    const cols = new Set((this.db.prepare('PRAGMA table_info(media_jobs)').all() as Row[]).map((c) => String(c.name)));
+    if (!cols.has('model_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN model_names TEXT');
+    if (!cols.has('product_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN product_names TEXT');
   }
 
   private get env(): MediaEnv {
@@ -182,7 +201,7 @@ export class Media {
     const page = jobs.slice(0, PAGE_JOBS);
     if (!page.length) return { items: [], more: false, cursor: null };
     const items = this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0 ${match} AND m.job_id IN (${page.map(() => '?').join(',')})
        ORDER BY j.created_at DESC, j.id DESC, m.idx`,
       ...page.map((j) => j.id as string),
@@ -200,7 +219,7 @@ export class Media {
 
   item(id: string): MediaItem | undefined {
     const r = this.one(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ? AND m.deleted = 0`,
       id,
     );
@@ -220,7 +239,7 @@ export class Media {
   // Making
 
   /** Starts `count` images from a prompt; they come back pending and are told about as they finish. */
-  generate(req: GenerateImagesRequest, by: string | null): MediaItem[] {
+  async generate(req: GenerateImagesRequest, by: string | null): Promise<MediaItem[]> {
     const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
     if (!prompt) fail('Describe the image you want.');
     const model = this.checkModel(req.model);
@@ -229,13 +248,42 @@ export class Media {
     const count = Math.trunc(Number(req.count ?? 1));
     if (!(count >= 1 && count <= MAX_COUNT)) fail(`Make 1 to ${MAX_COUNT} images at a time.`);
     const refs = Array.isArray(req.references) ? req.references : [];
-    if (refs.length + (req.source ? 1 : 0) > MAX_REFS) fail(`Use at most ${MAX_REFS} images to work from.`);
+    const modelIds = Array.isArray(req.modelIds) ? req.modelIds.map(String).filter(Boolean) : [];
+    const productIds = Array.isArray(req.productIds) ? req.productIds.map(String).filter(Boolean) : [];
+    const reserved = refs.length + (req.source ? 1 : 0);
+    if (reserved > MAX_REFS) fail(`Use at most ${MAX_REFS} images to work from.`);
     const source = req.source ? this.ref(req.source) : undefined;
     const references = refs.map((r) => this.ref(r));
-    checkTotal([...(source ? [source] : []), ...references]);
+    const resolved =
+      modelIds.length || productIds.length
+        ? this.deps.resolveReferences
+          ? await this.deps.resolveReferences(modelIds, productIds, reserved, MAX_REFS)
+          : fail('Model and product references are not set up on this server.')
+        : undefined;
+    const models = resolved?.modelImages ?? [];
+    const products = resolved?.productImages ?? [];
+    if (reserved + models.length + products.length > MAX_REFS) fail(`Use at most ${MAX_REFS} images to work from.`);
+    checkTotal([...(source ? [source] : []), ...models, ...products, ...references]);
     const sourceId = req.source && 'media' in req.source ? String(req.source.media) : undefined;
     return this.start(
-      { kind: 'image', task: 'generate', prompt, model, aspectRatio, imageSize, sourceId, boardId: this.checkBoard(req.board), by, source, references },
+      {
+        kind: 'image',
+        task: 'generate',
+        prompt,
+        model,
+        aspectRatio,
+        imageSize,
+        sourceId,
+        boardId: this.checkBoard(req.board),
+        by,
+        source,
+        references,
+        ...(models.length ? { models } : {}),
+        ...(products.length ? { products } : {}),
+        ...(resolved?.productCards.length ? { productCards: resolved.productCards } : {}),
+        ...(resolved?.modelNames.length ? { modelNames: resolved.modelNames } : {}),
+        ...(resolved?.productNames.length ? { productNames: resolved.productNames } : {}),
+      },
       count,
     );
   }
@@ -348,8 +396,8 @@ export class Media {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, board_id, created_by, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, model_names, product_names, board_id, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -363,7 +411,9 @@ export class Media {
         job.sound === undefined ? null : job.sound ? 1 : 0,
         job.resolution ?? null,
         job.sourceId ?? null,
-        job.references.length,
+        job.references.length + (job.models?.length ?? 0) + (job.products?.length ?? 0),
+        job.modelNames?.length ? JSON.stringify(job.modelNames) : null,
+        job.productNames?.length ? JSON.stringify(job.productNames) : null,
         job.boardId ?? null,
         job.by?.toLowerCase() ?? null,
         now,
@@ -416,6 +466,9 @@ export class Media {
             imageSize: job.imageSize,
             source: job.source,
             references: job.references,
+            ...(job.models?.length ? { models: job.models } : {}),
+            ...(job.products?.length ? { products: job.products } : {}),
+            ...(job.productCards?.length ? { productCards: job.productCards } : {}),
             variantIndex: Number(row.idx) + 1,
             variantCount: total,
             signal: AbortSignal.any([stop.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]),
@@ -523,7 +576,7 @@ export class Media {
 
   private itemsOf(jobId: string): MediaItem[] {
     return this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.job_id = ? AND m.deleted = 0 ORDER BY m.idx`,
       jobId,
     ).map((r) => withPoster(this.db, toItem(r)));
@@ -558,8 +611,21 @@ function withPoster(db: DatabaseSync, item: MediaItem): MediaItem {
   return item;
 }
 
+function parseStringList(v: SQLInputValue | undefined): string[] | undefined {
+  if (typeof v !== 'string' || !v) return undefined;
+  try {
+    const parsed = JSON.parse(v);
+    if (Array.isArray(parsed) && parsed.length) return parsed.map(String);
+  } catch {
+    /* ignore malformed legacy values */
+  }
+  return undefined;
+}
+
 function toItem(r: Row): MediaItem {
   const opt = <T>(v: SQLInputValue | undefined, f: (x: SQLInputValue) => T) => (v === null || v === undefined ? undefined : f(v));
+  const models = parseStringList(r.model_names);
+  const products = parseStringList(r.product_names);
   return {
     id: r.id as string,
     jobId: r.job_id as string,
@@ -578,6 +644,8 @@ function toItem(r: Row): MediaItem {
     ...(r.resolution ? { resolution: r.resolution as MediaItem['resolution'] } : {}),
     ...(r.source_id ? { sourceId: r.source_id as string } : {}),
     references: Number(r.refs ?? 0),
+    ...(models ? { models } : {}),
+    ...(products ? { products } : {}),
     ...(r.board_id ? { boardId: r.board_id as string } : {}),
     saved: Boolean(r.saved),
     ...(r.created_by ? { by: r.created_by as string } : {}),

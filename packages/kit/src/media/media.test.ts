@@ -47,13 +47,42 @@ describe('prompt', () => {
     assert.match(imagePromptText(req({ variantIndex: 2, variantCount: 4 })), /Variant 2 of 4/);
     assert.match(imagePromptText(req({ references: [{ bytes: PNG, mime: 'image/png' }] })), /reference images as visual inspiration/);
   });
+  it('adds identity and packaging instructions for models and products', () => {
+    const out = imagePromptText(
+      req({
+        models: [{ bytes: PNG, mime: 'image/png' }],
+        products: [{ bytes: PNG, mime: 'image/png' }],
+        productCards: [
+          {
+            name: 'Natural Deodorant',
+            handle: 'deodorant',
+            size: '50 ml',
+            format: 'matte bottle',
+            labelText: 'WAKEY DEO',
+            packDimensions: { containerHeightMm: 112, containerDiameterMm: 38 },
+          },
+        ],
+      }),
+    );
+    assert.match(out, /multi-view turnaround sheets/);
+    assert.match(out, /Natural Deodorant \(@deodorant\)/);
+    assert.match(out, /112 mm high × 38 mm diameter/);
+    assert.match(out, /On-pack words: "WAKEY DEO"/);
+    assert.match(out, /Product packshots specify manufactured geometry/);
+  });
 });
 
 describe('Google images', () => {
   it('sends the prompt and images inline and reads the image back', async () => {
     const { f, calls } = mockFetch(json({ candidates: [{ content: { parts: [{ text: 'here' }, { inlineData: { mimeType: 'image/png', data: b64(PNG) } }] } }] }));
     const out = await imageProvider({ GEMINI_API_KEY: 'key' }, 'gemini-nano-banana-2.1', f).generate(
-      req({ imageSize: '4K', source: { bytes: PNG, mime: 'image/png' }, references: [{ bytes: PNG, mime: 'image/jpeg' }] }),
+      req({
+        imageSize: '4K',
+        source: { bytes: PNG, mime: 'image/png' },
+        models: [{ bytes: PNG, mime: 'image/png', label: 'Model Emma (@emma)' }],
+        products: [{ bytes: PNG, mime: 'image/webp', label: 'Product Natural Deodorant (@deodorant) — packshot 1 of 2' }],
+        references: [{ bytes: PNG, mime: 'image/jpeg' }],
+      }),
     );
     assert.deepEqual(out.bytes, PNG);
     assert.equal(out.mime, 'image/png');
@@ -62,7 +91,11 @@ describe('Google images', () => {
     const body = JSON.parse(String(calls[0]!.init!.body));
     assert.deepEqual(body.generationConfig.imageConfig, { aspectRatio: '4:5', imageSize: '4K' });
     const inline = body.contents[0].parts.filter((p: { inline_data?: unknown }) => p.inline_data);
-    assert.equal(inline.length, 2);
+    assert.equal(inline.length, 4);
+    const texts = body.contents[0].parts.map((p: { text?: string }) => p.text ?? '').join('\n');
+    assert.match(texts, /Approved model reference images/);
+    assert.match(texts, /Model Emma \(@emma\):/);
+    assert.match(texts, /Product Natural Deodorant \(@deodorant\) — packshot 1 of 2:/);
   });
   it('retries a busy provider, then says why it stopped', async () => {
     const { f, calls } = mockFetch(json({}, 503), json({ promptFeedback: { blockReason: 'SAFETY' } }));
@@ -77,13 +110,22 @@ describe('OpenAI images', () => {
     const { f, calls } = mockFetch(json({ data: [{ b64_json: b64(PNG) }] }), json({ data: [{ b64_json: b64(PNG) }] }));
     const p = imageProvider({ OPENAI_API_KEY: 'sk' }, 'gpt-image-2.5-flare', f);
     await p.generate(req());
-    await p.generate(req({ aspectRatio: '16:9', references: [{ bytes: PNG, mime: 'image/png' }] }));
+    await p.generate(
+      req({
+        aspectRatio: '16:9',
+        models: [{ bytes: PNG, mime: 'image/png', label: 'Model Mia (@mia)' }],
+        products: [{ bytes: PNG, mime: 'image/png', label: 'Product Toner (@hydrating-toner)' }],
+        references: [{ bytes: PNG, mime: 'image/png' }],
+      }),
+    );
     assert.match(calls[0]!.url, /images\/generations$/);
     assert.equal(JSON.parse(String(calls[0]!.init!.body)).size, '1024x1280');
     assert.match(calls[1]!.url, /images\/edits$/);
     const form = calls[1]!.init!.body as FormData;
     assert.equal(form.get('size'), '1536x864');
-    assert.equal(form.getAll('image[]').length, 1);
+    assert.equal(form.getAll('image[]').length, 3);
+    assert.match(String(form.get('prompt')), /Image 1: Model Mia \(@mia\)/);
+    assert.match(String(form.get('prompt')), /Image 2: Product Toner \(@hydrating-toner\)/);
   });
   it('does not retry a used-up quota', async () => {
     const { f, calls } = mockFetch(json({ error: { code: 'insufficient_quota' } }, 429));

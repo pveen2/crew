@@ -37,6 +37,8 @@ export const paths = {
   attachments: join(CREW_HOME, 'attachments'),
   /** Images and videos made in Create. Agents never see this folder. */
   media: join(CREW_HOME, 'media'),
+  /** Saved model reference photos / turnaround sheets. Agents only see copies copied into a thread's attachments/. */
+  models: join(CREW_HOME, 'models'),
   /** Separate engine configuration folders, signed in once with `pnpm crew login`. */
   engines: {
     claude: join(ENGINES, 'claude'),
@@ -79,6 +81,7 @@ export function ensureDirs(): void {
     paths.repos,
     paths.attachments,
     paths.media,
+    paths.models,
     paths.engines.claude,
     paths.engines.codex,
     paths.engines.codexHome,
@@ -156,6 +159,7 @@ export function denyPaths(): string[] {
     paths.attachments,
     // Create's images and videos: an agent sees one only once it is pinned to its board.
     paths.media,
+    paths.models,
     // The Mac app's settings, which can hold keys for the conductor (env).
     join(paths.home, 'app.json'),
     paths.info,

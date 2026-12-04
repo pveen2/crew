@@ -109,7 +109,7 @@ type LastStage = {
   threads?: { name: 'thread'; threadId: string; sessionId?: string } | { name: 'all' } | { name: 'done' };
   people?: { name: 'dm'; dmId: string } | { name: 'message'; to?: string };
   boards?: { name: 'boards' } | { name: 'thread'; threadId: string };
-  create?: { name: 'create'; filter?: 'saved' | 'videos' };
+  create?: { name: 'create'; filter?: 'saved' | 'videos' | 'products' | 'models' };
   docs?: { name: 'docs' } | { name: 'doc'; id: string; threadId: string };
 };
 function loadLastStage(): LastStage {

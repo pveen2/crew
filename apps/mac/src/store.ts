@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
 import { onMediaMessage, reloadMedia, type MediaFilter } from './media';
+import { onModelRefMessage, reloadReferences } from './references';
 import type {
   SearchHit,
   AgentActivity,
@@ -223,6 +224,8 @@ export function threadIndex(events: CrewEvent[]): ThreadIndex {
   return index;
 }
 
+export type CreateTab = MediaFilter | 'products' | 'models';
+
 export type View =
   | { name: 'new'; role?: string }
   | { name: 'done' }
@@ -230,8 +233,8 @@ export type View =
   | { name: 'docs' }
   /** Boards: every open board, newest first. */
   | { name: 'boards' }
-  /** Create: images and videos made here (a filter, and one opened in full). */
-  | { name: 'create'; filter?: MediaFilter; item?: string }
+  /** Create: images and videos made here (or References: Products / Models). */
+  | { name: 'create'; filter?: CreateTab; item?: string }
   /** Every thread on the server, the team's too, open and done. */
   | { name: 'all' }
   | { name: 'team' }
@@ -375,8 +378,8 @@ function viewFromHash(): View {
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
   if ((name === 'docs' || name === 'boards') && !a) return { name };
   if (name === 'create') {
-    const filter = a === 'saved' || a === 'videos' ? a : undefined;
-    return { name, ...(filter ? { filter } : {}), ...(b ? { item: b } : {}) };
+    const filter = a === 'saved' || a === 'videos' || a === 'products' || a === 'models' ? a : undefined;
+    return { name, ...(filter ? { filter } : {}), ...(b && filter !== 'products' && filter !== 'models' ? { item: b } : {}) };
   }
   // Screens that are gone (Threads, Inbox, Agents) land on New thread; an old link to a doc
   // opens it in its thread once the app is connected (openLinkedDoc).
@@ -991,6 +994,9 @@ function onMessage(msg: ServerMessage): void {
     case 'media':
       onMediaMessage(msg.item, msg.deleted === true);
       break;
+    case 'model_ref':
+      onModelRefMessage(msg.model, msg.deleted === true);
+      break;
     case 'dm_message': {
       const m = msg.message;
       const list = state.dmMessages[m.dmId];
@@ -1255,6 +1261,7 @@ export async function connect(): Promise<void> {
     void loadDocs().catch(() => undefined);
     // Create, if it was open: what finished while offline.
     void reloadMedia().catch(() => undefined);
+    void reloadReferences().catch(() => undefined);
     if (currentThread) await loadThread(currentThread);
     if (currentDm) await loadDm(currentDm);
   } catch {
@@ -1603,6 +1610,10 @@ export interface NewThreadDraft {
   pickedModel: string | null;
   /** The model the thread starts on; none for its agent.ts. */
   model?: string;
+  /** Tagged Shopify product GIDs (from @handle in the message). */
+  products?: string[];
+  /** Tagged saved model reference IDs (from @slug in the message). */
+  models?: string[];
   /** Why sending failed. */
   error?: string;
 }
@@ -1624,6 +1635,8 @@ export async function createThread(draft: NewThreadDraft): Promise<void> {
       attachments: await toUploads(draft.files),
       benched: draft.benched,
       ...(draft.model ? { model: draft.model } : {}),
+      ...(draft.products?.length ? { products: draft.products } : {}),
+      ...(draft.models?.length ? { models: draft.models } : {}),
     });
     set((s) => ({ threads: { ...s.threads, [t.id]: t } }));
     // The message stays on screen until the thread can show it (a few tries: a hiccup shows no error).
@@ -1652,7 +1665,7 @@ export async function sendMessage(
   sessionId?: string,
   replyTo?: string,
   files?: File[],
-  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
+  people: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[]; products?: string[]; models?: string[] } = {},
 ): Promise<void> {
   await api('POST', `/api/threads/${threadId}/messages`, { text, sessionId, replyTo, attachments: await toUploads(files), ...people });
 }
@@ -1942,7 +1955,7 @@ export function mentionedPeople(text: string, people: Person[] = state.people, m
   }
   let rest = text;
   for (const name of [...byName.keys()].sort((a, b) => b.length - a.length)) {
-    const re = new RegExp(`(^|[^\\w@])@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'gi');
+    const re = new RegExp(`(^|[^\\w@])@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
     if (!re.test(rest)) continue;
     const who = byName.get(name)!;
     if (who.length === 1) out.push(who[0]!.email);
@@ -1958,7 +1971,7 @@ export function leadingPerson(text: string, people: Person[] = state.people, me:
   return people
     .filter((p) => !sameEmail(p.email, me))
     .sort((a, b) => b.name.length - a.name.length)
-    .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w]/.test(lower.charAt(p.name.length + 1)));
+    .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w-]/.test(lower.charAt(p.name.length + 1)));
 }
 
 /** Whether a waiting item is for whoever is signed in: tags are only for the person tagged. */

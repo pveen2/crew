@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { blobBase64, navigate, personName, useApp } from '../store';
+import { blobBase64, navigate, personName, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
@@ -26,7 +26,22 @@ import {
   type ComposerChoices,
   type MediaFilter,
 } from '../media';
+import {
+  ensureReferences,
+  mentionedReferences,
+  pickReferenceForCreate,
+  stripReferenceMention,
+  useReferences,
+} from '../references';
 import { PinButton, useLivePicks } from './Boards';
+import {
+  ModelPickerButton,
+  ModelsView,
+  ProductPickerButton,
+  ProductsView,
+  SelectedReferenceChips,
+  useReferenceMentions,
+} from './References';
 import { shrinkImage } from './attachments';
 import { age, useNow } from './common';
 
@@ -46,7 +61,13 @@ export function mediaTitle(item: MediaItem): string {
 // ---------------------------------------------------------------------------
 // The page
 
-export function CreateView({ filter = 'all', item }: { filter?: MediaFilter; item?: string }) {
+export function CreateView({ filter = 'all', item }: { filter?: CreateTab; item?: string }) {
+  if (filter === 'products') return <ProductsView />;
+  if (filter === 'models') return <ModelsView />;
+  return <CreateMediaView filter={filter} item={item} />;
+}
+
+function CreateMediaView({ filter = 'all', item }: { filter?: MediaFilter; item?: string }) {
   const items = useMedia((s) => s.items);
   const models = useMedia((s) => s.models);
   const page = useMedia((s) => s.pages[filter]);
@@ -283,12 +304,17 @@ export function CreateSidebar({ onSelect }: { onSelect?: () => void }) {
   const view = useApp((s) => s.view);
   const counts = useMedia((s) => s.counts);
   const items = useMedia((s) => s.items);
+  const productCount = useReferences((s) => s.products.length);
+  const modelCount = useReferences((s) => s.models.length);
   const online = useApp((s) => s.connection === 'online');
   useEffect(() => {
-    if (online) void loadMedia('all');
+    if (online) {
+      void loadMedia('all');
+      void ensureReferences();
+    }
   }, [online]);
   const filter = view.name === 'create' ? (view.filter ?? 'all') : null;
-  const pick = (f: MediaFilter) => {
+  const pick = (f: CreateTab) => {
     onSelect?.();
     navigate({ name: 'create', ...(f === 'all' ? {} : { filter: f }) });
   };
@@ -305,6 +331,13 @@ export function CreateSidebar({ onSelect }: { onSelect?: () => void }) {
         <NavItem icon="gallery" label="All" selected={filter === 'all'} suffix={count(counts.all)} onClick={() => pick('all')} />
         <NavItem icon="heart" label="Saved" selected={filter === 'saved'} suffix={count(counts.saved)} onClick={() => pick('saved')} />
         <NavItem icon="play" label="Videos" selected={filter === 'videos'} suffix={count(counts.videos)} onClick={() => pick('videos')} />
+      </section>
+      <div className="sidebar-section">
+        <span>References</span>
+      </div>
+      <section className="sidebar-group" aria-label="References">
+        <NavItem icon="bag" label="Products" selected={filter === 'products'} suffix={count(productCount)} onClick={() => pick('products')} />
+        <NavItem icon="user" label="Models" selected={filter === 'models'} suffix={count(modelCount)} onClick={() => pick('models')} />
       </section>
       {making.length ? (
         <>
@@ -353,10 +386,17 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
   const models = useMedia((s) => s.models);
   const editing = useMedia((s) => s.editing);
   const online = useApp((s) => s.connection === 'online');
+  const allProducts = useReferences((s) => s.products);
+  const allModels = useReferences((s) => s.models);
+  const modelsLoaded = useReferences((s) => s.modelsLoaded);
+  const pendingPick = useReferences((s) => s.pendingPick);
+  const refMentions = useReferenceMentions();
   const [text, setText] = useState('');
   const [choices, setChoices] = useState<ComposerChoices>(() => loadChoices(models));
   const [source, setSource] = useState<ComposerRef | null>(null);
   const [refs, setRefs] = useState<ComposerRef[]>([]);
+  const [pickedProductIds, setPickedProductIds] = useState<string[]>([]);
+  const [pickedModelIds, setPickedModelIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -364,6 +404,64 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
   // On a board, the picked pins go along as references.
   const picks = useLivePicks(board ?? '');
   const boardRefs = board ? picks : [];
+
+  // Combine manually picked products/models with any @handle / @slug tagged directly in the prompt.
+  const tagged = useMemo(() => mentionedReferences(text, allProducts, allModels), [text, allProducts, allModels]);
+  const selectedProductIds = useMemo(
+    () => [...new Set([...pickedProductIds, ...tagged.productIds])].filter((id) => allProducts.some((p) => p.id === id)),
+    [pickedProductIds, tagged.productIds, allProducts],
+  );
+  const selectedModelIds = useMemo(
+    () => [...new Set([...pickedModelIds, ...tagged.modelIds])].filter((id) => allModels.some((m) => m.id === id)),
+    [pickedModelIds, tagged.modelIds, allModels],
+  );
+  const selectedProducts = useMemo(
+    () => selectedProductIds.map((id) => allProducts.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => Boolean(p)),
+    [selectedProductIds, allProducts],
+  );
+  const selectedModels = useMemo(
+    () => selectedModelIds.map((id) => allModels.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => Boolean(m)),
+    [selectedModelIds, allModels],
+  );
+
+  // If a teammate deletes a model the user had picked, warn explicitly instead of silently dropping it.
+  useEffect(() => {
+    if (!modelsLoaded || !pickedModelIds.length) return;
+    const valid = pickedModelIds.filter((id) => allModels.some((m) => m.id === id));
+    if (valid.length < pickedModelIds.length) {
+      setPickedModelIds(valid);
+      setError('A selected model was deleted. Pick another model or review your prompt before generating.');
+    }
+  }, [modelsLoaded, allModels, pickedModelIds]);
+
+  // "Use in Create" from the Products or Models page pre-selects that reference.
+  useEffect(() => {
+    if (!pendingPick || board) return;
+    pickReferenceForCreate(null);
+    if (pendingPick.kind === 'product') {
+      setPickedProductIds((ids) => (ids.includes(pendingPick.id) ? ids : [...ids, pendingPick.id]));
+    } else {
+      setPickedModelIds((ids) => (ids.includes(pendingPick.id) ? ids : [...ids, pendingPick.id]));
+    }
+    requestAnimationFrame(() => area.current?.focus());
+  }, [pendingPick, board]);
+
+  const toggleProduct = (product: { id: string; handle: string }) => {
+    if (selectedProductIds.includes(product.id)) {
+      setPickedProductIds((ids) => ids.filter((id) => id !== product.id));
+      if (tagged.productIds.includes(product.id)) setText((t) => stripReferenceMention(t, product.handle));
+    } else {
+      setPickedProductIds((ids) => [...ids, product.id]);
+    }
+  };
+  const toggleModel = (model: { id: string; slug: string }) => {
+    if (selectedModelIds.includes(model.id)) {
+      setPickedModelIds((ids) => ids.filter((id) => id !== model.id));
+      if (tagged.modelIds.includes(model.id)) setText((t) => stripReferenceMention(t, model.slug));
+    } else {
+      setPickedModelIds((ids) => [...ids, model.id]);
+    }
+  };
 
   useEffect(() => {
     if (!models) void loadMedia('all');
@@ -406,13 +504,13 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
     }
   };
 
-  const total = refs.length + (source ? 1 : 0) + boardRefs.length;
+  const total = refs.length + (source ? 1 : 0) + boardRefs.length + selectedModels.length + selectedProducts.length;
   const addFiles = async (files: File[]) => {
     setError('');
     const images = files.filter((f) => IMAGE_TYPES.includes(f.type));
     if (images.length < files.length) setError('Only PNG, JPEG and WebP images can be used here.');
-    const room = Math.max(0, 8 - total);
-    if (images.length > room) setError('Use at most 8 images to work from.');
+    const room = Math.max(0, 10 - total);
+    if (images.length > room) setError('Use at most 10 images to work from.');
     const added: ComposerRef[] = [];
     for (const f of images.slice(0, room)) {
       const small = await shrinkImage(f);
@@ -458,6 +556,8 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
         count: choices.count,
         ...(source ? { source: source.ref } : {}),
         references: [...refs.map((r) => r.ref), ...boardRefs.map((file) => ({ board: board!, file }))],
+        ...(selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
+        ...(selectedProductIds.length ? { productIds: selectedProductIds } : {}),
         ...(board ? { board } : {}),
       });
       setText('');
@@ -471,9 +571,10 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
 
   const modelOptions = (models?.image ?? []).map((m) => ({ value: m.id, label: m.label, group: m.provider === 'openai' ? 'OpenAI' : 'Google' }));
   const disabled = !online || !models?.image.length;
+  const hasTray = Boolean(source || refs.length || selectedModels.length || selectedProducts.length);
   return (
     <div className="create-composer" {...dropProps}>
-      {source || refs.length ? (
+      {hasTray ? (
         <div className="attach-tray create-refs" role="group" aria-label="Images to work from">
           {source ? (
             <span className="attach-thumb create-ref create-ref--source" title={source.name}>
@@ -491,6 +592,12 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
               />
             </span>
           ) : null}
+          <SelectedReferenceChips
+            models={selectedModels}
+            products={selectedProducts}
+            onRemoveModel={toggleModel}
+            onRemoveProduct={toggleProduct}
+          />
           {refs.map((r) => (
             <span key={r.key} className="attach-thumb create-ref" title={r.name}>
               <img src={r.url} alt="" />
@@ -522,9 +629,14 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
         onChange={setText}
         onSubmit={() => void submit()}
         onPaste={onPaste}
+        mentions={refMentions.length ? refMentions : undefined}
         disabled={disabled}
         placeholder={
-          source ? 'What should change in this image?' : board && boardRefs.length ? 'Describe the image to make from the picked pins…' : 'Describe the image, the camera feel and the background…'
+          source
+            ? 'What should change in this image?'
+            : board && boardRefs.length
+              ? 'Describe the image to make from the picked pins, or @ a product or model…'
+              : 'Describe the image, camera feel and background, or @ a product or model…'
         }
         leading={
           <>
@@ -540,6 +652,8 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
               }}
             />
             <IconButton icon="plus" label="Add images to work from" title="Add images to work from (or paste / drop them)" disabled={disabled} onClick={() => input.current?.click()} />
+            <ProductPickerButton selectedIds={selectedProductIds} onToggle={toggleProduct} disabled={disabled} />
+            <ModelPickerButton selectedIds={selectedModelIds} onToggle={toggleModel} disabled={disabled} />
           </>
         }
         trailing={
@@ -785,6 +899,18 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
               {item.aspectRatio}
               {video ? ` · ${item.durationSeconds ?? 6}s · ${item.resolution ?? '720p'}${item.sound ? ' · sound' : ''}` : item.imageSize ? ` · ${item.imageSize}` : ''}
             </dd>
+            {item.products?.length ? (
+              <>
+                <dt>Products</dt>
+                <dd>{item.products.join(', ')}</dd>
+              </>
+            ) : null}
+            {item.models?.length ? (
+              <>
+                <dt>Models</dt>
+                <dd>{item.models.join(', ')}</dd>
+              </>
+            ) : null}
             {item.references ? (
               <>
                 <dt>From</dt>

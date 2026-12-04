@@ -52,6 +52,7 @@ import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts'
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
+import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
 import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
@@ -97,7 +98,10 @@ interface QueuedMessage {
   sessionId: string;
   /** Builds the agent's prompt from the (possibly edited) text. */
   prompt: (text: string) => string;
+  /** Re-resolves @ references when the queued message was edited before starting. */
+  resolveEdited?: (text: string) => Promise<{ prompt: string; images: string[] }>;
   text: string;
+  edited?: boolean;
   removed: boolean;
   /** The question this message answers: reopened when the message is taken back. */
   replyTo?: string;
@@ -217,6 +221,77 @@ function attachmentNote(atts: Attachment[]): string {
     '. They are in your attachments/ folder; look at them before you answer. ' +
     'To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
   );
+}
+
+/**
+ * Copies tagged product packshots and model reference sheets into the thread's attachments/ folder
+ * (with stable filenames so re-tagging does not duplicate them) and formats a concise context note.
+ */
+function saveReferenceContext(threadId: string, resolved: ResolvedChatReferences): { note: string; files: string[] } {
+  const warnings = resolved.warnings ?? [];
+  if (!resolved.products.length && !resolved.models.length && !warnings.length) return { note: '', files: [] };
+  const dir = join(paths.attachments, threadId);
+  if (resolved.products.some((p) => p.images.length) || resolved.models.length) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const files: string[] = [];
+  const lines: string[] = [];
+
+  for (const { product, images } of resolved.products) {
+    const saved: string[] = [];
+    for (const img of images) {
+      const file = `ref-${img.name}`;
+      const dest = join(dir, file);
+      if (!existsSync(dest)) writeFileSync(dest, img.data, { mode: 0o600 });
+      saved.push(file);
+      files.push(file);
+    }
+    const facts = [
+      product.subtitle,
+      product.price ? `Price: ${product.price.amount} ${product.price.currency}` : undefined,
+      product.size ? `Net contents: ${product.size}` : undefined,
+      product.format ? `Format: ${product.format}` : undefined,
+      product.packDimensions
+        ? `Bare-container dimensions: ${product.packDimensions.containerHeightMm} mm high × ${product.packDimensions.containerDiameterMm} mm diameter (excluding closure)`
+        : undefined,
+      product.labelText ? `On-pack words: "${product.labelText}"` : undefined,
+      product.url ? `URL: ${product.url}` : undefined,
+    ].filter(Boolean);
+    lines.push(
+      `- Product @${product.handle}: ${product.title} (Shopify ID: ${product.id})` +
+        (facts.length ? `\n  ${facts.join(' · ')}` : '') +
+        (saved.length ? `\n  Packshots in attachments/: ${saved.map((f) => `attachments/${f}`).join(', ')}` : ''),
+    );
+  }
+
+  for (const { model, image } of resolved.models) {
+    const file = `ref-${image.name}`;
+    const dest = join(dir, file);
+    if (!existsSync(dest)) writeFileSync(dest, image.data, { mode: 0o600 });
+    files.push(file);
+    lines.push(
+      `- Model @${model.slug}: ${model.name}` +
+        (model.notes ? `\n  Notes: ${model.notes}` : '') +
+        `\n  Reference sheet in attachments/: attachments/${file}`,
+    );
+  }
+
+  for (const w of warnings) lines.push(`- Note: ${w}`);
+
+  const note =
+    `\n\n[Tagged references in this message:\n${lines.join('\n')}` +
+    (files.length ? '\nReference images are in your attachments/ folder (and shared with specialists if you name the attachments/ file in their brief).' : '') +
+    ']';
+  return { note, files };
+}
+
+function mergeResolvedReferences(a: ResolvedChatReferences, b: ResolvedChatReferences): ResolvedChatReferences {
+  const warnings = [...(a.warnings ?? []), ...(b.warnings ?? [])];
+  return {
+    products: [...a.products, ...b.products.filter((bp) => !a.products.some((ap) => ap.product.id === bp.product.id))],
+    models: [...a.models, ...b.models.filter((bm) => !a.models.some((am) => am.model.id === bm.model.id))],
+    ...(warnings.length ? { warnings } : {}),
+  };
 }
 
 /** Copy the thread's images into an agent's working folder (read-only). */
@@ -357,6 +432,8 @@ export class Runtime {
   private readonly titleJobs = new Map<string, AbortController>();
   /** Owner messages still waiting for their turn, by message event id. */
   private readonly queuedMessages = new Map<number, QueuedMessage>();
+  /** Exact submitted reference IDs for held messages, by event id, so Go ahead uses the chosen model/product IDs. */
+  private readonly heldRefIds = new Map<number, { products?: string[]; models?: string[] }>();
   private readonly queues = new Map<string, Promise<unknown>>();
   /** Turns waiting to start, per session. */
   private readonly pending = new Map<string, number>();
@@ -376,9 +453,15 @@ export class Runtime {
   private readonly store: Store;
   /** Create: images and videos made here. */
   readonly media: Media;
+  /** References: live Shopify products and saved model sheets. */
+  readonly references: References;
 
   constructor(store: Store) {
     this.store = store;
+    this.references = new References(store.db, {
+      broadcast: (msg) => this.broadcast(msg),
+      shopifyStore: async () => process.env.SHOPIFY_STORE?.trim() || (await loadCrew()).config.shopify?.store?.trim() || '',
+    });
     this.media = new Media(store.db, {
       broadcast: (msg) => this.broadcast(msg),
       pin: (req, by) => this.pin(req, by),
@@ -388,6 +471,7 @@ export class Runtime {
         const t = this.store.thread(boardId);
         return Boolean(t?.board && !t.archived);
       },
+      resolveReferences: (modelIds, productIds, reserved, maxRefs) => this.references.resolveForGeneration(modelIds, productIds, reserved, maxRefs),
     });
   }
 
@@ -648,21 +732,97 @@ export class Runtime {
     return [...new Set(held.flatMap((e) => (e.type === 'message' ? (e.mentions ?? []) : [])))];
   }
 
+  /**
+   * Resolves references for a specific batch of held messages: uses the exact model/product IDs
+   * submitted with each held message when known (so a deleted-and-replaced slug cannot attach
+   * the wrong portrait), falling back to free-text resolution only after a conductor restart.
+   */
+  private async resolveHeldBatch(threadId: string, batch: CrewEvent[]): Promise<ResolvedChatReferences> {
+    if (!batch.length) return { products: [], models: [] };
+    const knownProducts: string[] = [];
+    const knownModels: string[] = [];
+    const fallbackTexts: string[] = [];
+    for (const h of batch) {
+      const saved = this.heldRefIds.get(h.id);
+      if (saved) {
+        for (const p of saved.products ?? []) if (!knownProducts.includes(p)) knownProducts.push(p);
+        for (const m of saved.models ?? []) if (!knownModels.includes(m)) knownModels.push(m);
+      } else if (h.type === 'message' && h.text) {
+        fallbackTexts.push(h.text);
+      }
+    }
+    const fromIds =
+      knownProducts.length || knownModels.length
+        ? await this.references.resolveForChat(knownModels, knownProducts, { strict: false })
+        : { products: [], models: [] };
+    const fromText = fallbackTexts.length
+      ? await this.references.resolveFromText(fallbackTexts.join('\n'), await this.mentionExclusions(threadId))
+      : { products: [], models: [] };
+    return mergeResolvedReferences(fromIds, fromText);
+  }
+
   /** Go ahead: the agent stops waiting and reads what it held off on. */
-  releaseHeld(threadId: string, by: string | null): { sessionId: string } {
+  async releaseHeld(threadId: string, by: string | null): Promise<{ sessionId: string }> {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
     const session = this.store.session(thread.rootSessionId)!;
-    const held = this.store.heldMessages(threadId, session.id);
+    const initialHeld = this.store.heldMessages(threadId, session.id);
+    if (!initialHeld.length) return { sessionId: session.id };
+    const targetIds = new Set(initialHeld.map((h) => h.id));
+    const resolvedRefs = await this.resolveHeldBatch(threadId, initialHeld);
+
+    // Re-check thread state and live held messages synchronously after awaiting lookup:
+    // only release messages that were part of the resolved batch and are still held.
+    const liveThread = this.store.thread(threadId);
+    if (!liveThread) throw new Error(`No thread ${threadId}`);
+    if (liveThread.archived) throw new Error('This thread is closed.');
+    const liveHeld = this.store.heldMessages(threadId, session.id);
+    const held = liveHeld.filter((h) => targetIds.has(h.id));
     if (!held.length) return { sessionId: session.id };
-    for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+
+    // If a subset of the original batch was already released concurrently, keep only references
+    // for the remaining batch; otherwise use the pre-resolved batch directly.
+    const batchRefs = held.length === initialHeld.length ? resolvedRefs : await this.resolveHeldBatch(threadId, held);
+    // Final synchronous guard if we had to re-resolve a shrunk subset.
+    const finalLive = held.length === initialHeld.length ? held : this.store.heldMessages(threadId, session.id).filter((h) => targetIds.has(h.id));
+    if (!finalLive.length) return { sessionId: session.id };
+    if (this.store.thread(threadId)?.archived) throw new Error('This thread is closed.');
+
+    const refContext = saveReferenceContext(threadId, batchRefs);
+    for (const h of finalLive) {
+      this.heldRefIds.delete(h.id);
+      this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    }
     const who = by ? this.nameOf(by) : 'The owner';
     const prompt =
-      `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` + (thread.board ? this.boardNote(threadId) : '');
-    const images = held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : []));
+      `${this.heldSummary(finalLive)}\n\n${who} asked you to go ahead without waiting for an answer.` +
+      refContext.note +
+      (liveThread.board ? this.boardNote(threadId) : '');
+    const images = [...finalLive.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
+  }
+
+  /** Tokens reserved for agents and teammates so free-text @ resolution never mistakes them for products/models. */
+  private async mentionExclusions(threadId: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    try {
+      const crew = await loadCrew();
+      for (const a of Object.values(crew.agents)) {
+        out.add(a.name.toLowerCase());
+        if (a.label) {
+          out.add(a.label.toLowerCase());
+          out.add(a.label.toLowerCase().replace(/\s+/g, '-'));
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const people = this.store.peopleOfThread(threadId);
+    const names = namePeople(people);
+    for (const n of names.values()) out.add(n.toLowerCase());
+    return out;
   }
 
   async roles(): Promise<RoleSummary[]> {
@@ -1020,6 +1180,7 @@ export class Runtime {
     benchedNames: string[] = [],
     by: string | null = null,
     model?: string,
+    refs: { products?: string[]; models?: string[] } = {},
   ): Promise<Thread> {
     const crew = await loadCrew();
     const role = roleName ?? crew.lead;
@@ -1034,7 +1195,13 @@ export class Runtime {
     const now = Date.now();
     const threadId = newId('t');
     const rootId = 'pending';
+    // Resolve tagged references before creating the thread or saving uploads so failures surface cleanly.
+    const resolvedRefs =
+      refs.products?.length || refs.models?.length
+        ? await this.references.resolveForChat(refs.models ?? [], refs.products ?? [])
+        : { products: [], models: [] };
     const attachments = saveAttachments(threadId, uploads);
+    const refContext = saveReferenceContext(threadId, resolvedRefs);
     text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
     const thread = { id: threadId, title: titleFrom(text), status: 'running' as const, rootSessionId: rootId, createdAt: now, updatedAt: now, archived: false, benched, createdBy };
@@ -1046,7 +1213,9 @@ export class Runtime {
     this.broadcast({ kind: 'thread', thread: saved });
 
     this.emit(root, null, { type: 'message', role: 'user', text, from: 'owner', ...(createdBy ? { by: createdBy } : {}), ...(attachments.length ? { attachments } : {}) });
-    void this.enqueueTurn(root.id, text + attachmentNote(attachments), { images: attachments.map((a) => a.file) });
+    void this.enqueueTurn(root.id, text + attachmentNote(attachments) + refContext.note, {
+      images: [...attachments.map((a) => a.file), ...refContext.files],
+    });
     // On the thread's own lead model when one was picked, so the message goes only to that provider.
     void this.autoTitle(pick ? root : (crew.agents[crew.lead] ?? crew.agents[role]!), threadId, text);
     return saved;
@@ -1136,15 +1305,15 @@ export class Runtime {
     return thread;
   }
 
-  sendMessage(
+  async sendMessage(
     threadId: string,
     text: string,
     sessionId?: string,
     replyTo?: string,
     uploads?: AttachmentUpload[],
     by: string | null = null,
-    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[] } = {},
-  ): { sessionId: string } {
+    opts: { mentions?: string[]; toAgent?: boolean; notAnAnswer?: boolean; pins?: string[]; products?: string[]; models?: string[] } = {},
+  ): Promise<{ sessionId: string }> {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
@@ -1178,14 +1347,34 @@ export class Runtime {
       const attachmentsHeld = [...saveAttachments(threadId, uploads), ...pinAtts];
       takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
-      this.emit(session, null, {
+      const heldEvent = this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
         ...(attachmentsHeld.length ? { attachments: attachmentsHeld } : {}),
+      });
+      this.heldRefIds.set(heldEvent.id, {
+        ...(opts.products?.length ? { products: opts.products } : {}),
+        ...(opts.models?.length ? { models: opts.models } : {}),
       });
       if (by) this.notifyMentions(session, by, mentions, heldText);
       this.refreshThread(threadId);
       return { sessionId: session.id };
     }
+
+    // Resolve tagged references BEFORE mutating state (saving attachments, resolving questions, or
+    // releasing held messages), then re-check that the thread is still open synchronously below.
+    const initialHeld = session.depth === 0 ? this.store.heldMessages(threadId, session.id) : [];
+    const targetHeldIds = new Set(initialHeld.map((h) => h.id));
+    const directRefs =
+      opts.products?.length || opts.models?.length
+        ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? [])
+        : { products: [], models: [] };
+    const heldRefs = initialHeld.length ? await this.resolveHeldBatch(threadId, initialHeld) : { products: [], models: [] };
+
+    // Re-check thread & session synchronously after awaiting lookups: if the thread was archived
+    // while Shopify responded, refuse the send cleanly with no side effects.
+    const liveThread = this.store.thread(threadId);
+    if (!liveThread) throw new Error(`No thread ${threadId}`);
+    if (liveThread.archived) throw new Error('This thread is closed.');
 
     let question: InboxItem | undefined;
     if (replyTo) {
@@ -1216,23 +1405,37 @@ export class Runtime {
     // With several people in the thread the agent is told who wrote, and what it held off on.
     const multi = Boolean(by) && this.store.peopleOfThread(threadId).length > 1;
     const sender = multi && by ? this.nameOf(by) : 'The owner';
-    const held = session.depth === 0 ? this.store.heldMessages(threadId, session.id) : [];
+    // Only release held messages that belong to the resolved batch and are still held.
+    const held = session.depth === 0 ? this.store.heldMessages(threadId, session.id).filter((h) => targetHeldIds.has(h.id)) : [];
     // What it held off on comes first, for an answer to its question too.
     const heldNote = held.length ? `${this.heldSummary(held)}\n\nThen ` : '';
     const wrote = heldNote ? `${multi ? sender : 'the owner'} wrote:\n\n` : multi ? `${sender} wrote:\n\n` : '';
     const quietNote = multi && !question ? `\n\n(Several people work in this thread. If this is people talking to each other and nothing is asked of you, answer with exactly ${QUIET} and nothing else.)` : '';
-    const promptOf = (t: string) =>
+    const activeHeldRefs = held.length === initialHeld.length && held.length > 0 ? heldRefs : { products: [], models: [] };
+    const resolvedRefs = mergeResolvedReferences(directRefs, activeHeldRefs);
+    const refContext = saveReferenceContext(threadId, resolvedRefs);
+
+    const buildPrompt = (t: string, refNote: string) =>
       (question
         ? `${heldNote}${heldNote ? sender.charAt(0).toLowerCase() + sender.slice(1) : sender} answered your question "${snippet(question.body, 300)}":\n\n${t}`
         : session.depth === 0
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments) +
-      (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
-    for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+      refNote +
+      (liveThread.board && session.depth === 0 ? this.boardNote(threadId) : '');
+    const promptOf = (t: string) => buildPrompt(t, refContext.note);
+    for (const h of held) {
+      this.heldRefIds.delete(h.id);
+      this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    }
     const prompt = promptOf(text);
-    // Images from the messages it held off on come along.
-    const images = [...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...attachments.map((a) => a.file)];
+    // Images from the messages it held off on come along, plus any tagged reference images.
+    const baseImages = [
+      ...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])),
+      ...attachments.map((a) => a.file),
+    ];
+    const images = [...baseImages, ...refContext.files];
     const message = {
       type: 'message',
       role: 'user',
@@ -1279,7 +1482,21 @@ export class Runtime {
     const turnId = newId('u');
     const event = this.emit(session, busy ? turnId : null, busy ? { ...message, delivery: 'queue' } : message);
     const queuedMessage: QueuedMessage | undefined = busy
-      ? { eventId: event.id, sessionId: session.id, prompt: promptOf, text, removed: false, replyTo: answers, held: held.map((h) => h.id) }
+      ? {
+          eventId: event.id,
+          sessionId: session.id,
+          prompt: promptOf,
+          resolveEdited: async (editedText: string) => {
+            const editedRefs = await this.references.resolveFromText(editedText, await this.mentionExclusions(threadId));
+            const merged = mergeResolvedReferences(editedRefs, activeHeldRefs);
+            const editedContext = saveReferenceContext(threadId, merged);
+            return { prompt: buildPrompt(editedText, editedContext.note), images: [...baseImages, ...editedContext.files] };
+          },
+          text,
+          removed: false,
+          replyTo: answers,
+          held: held.map((h) => h.id),
+        }
       : undefined;
     if (queuedMessage) this.queuedMessages.set(event.id, queuedMessage);
     void this.enqueueTurn(session.id, prompt, { turnId, notifyParent: answered && session.depth > 0, images, queuedMessage });
@@ -1404,6 +1621,7 @@ export class Runtime {
     text = text.trim();
     if (!text) throw new Error('The message is empty.');
     q.text = text;
+    q.edited = true;
     this.emit(this.store.session(q.sessionId)!, null, { type: 'message_delivery', messageId: eventId, state: 'edited', text });
   }
 
@@ -1521,17 +1739,32 @@ export class Runtime {
     const prev = this.queues.get(sessionId) ?? Promise.resolve();
     const gen = this.stopGen.get(sessionId) ?? 0;
     this.pending.set(sessionId, (this.pending.get(sessionId) ?? 0) + 1);
-    const next = prev.catch(() => {}).then(() => {
+    const next = prev.catch(() => {}).then(async () => {
       // A queued owner message is fixed from here: it was edited, or taken back.
       const q = opts.queuedMessage;
+      let turnOpts = opts;
       if (q) {
         this.queuedMessages.delete(q.eventId);
         if (q.removed) return this.skipTurn(sessionId, { ...opts, quiet: true });
-        prompt = q.prompt(q.text);
+        if (this.shuttingDown) return this.skipTurn(sessionId, turnOpts, q.prompt(q.text));
+        if (q.edited && q.resolveEdited) {
+          try {
+            const resolved = await q.resolveEdited(q.text);
+            prompt = resolved.prompt;
+            turnOpts = { ...opts, images: resolved.images };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            prompt = q.prompt(q.text) + `\n\n[Note: could not update tagged references for this edited message (${msg}).]`;
+          }
+        } else {
+          prompt = q.prompt(q.text);
+        }
       }
-      if (this.shuttingDown) return this.skipTurn(sessionId, opts, prompt);
-      if ((this.stopGen.get(sessionId) ?? 0) !== gen || opts.signal?.aborted) return this.skipTurn(sessionId, opts);
-      return this.runTurn(sessionId, prompt, opts);
+      if (this.shuttingDown) return this.skipTurn(sessionId, turnOpts, prompt);
+      const sess = this.store.session(sessionId);
+      if (sess && this.store.thread(sess.threadId)?.archived) return this.skipTurn(sessionId, turnOpts);
+      if ((this.stopGen.get(sessionId) ?? 0) !== gen || opts.signal?.aborted) return this.skipTurn(sessionId, turnOpts);
+      return this.runTurn(sessionId, prompt, turnOpts);
     });
     this.queues.set(sessionId, next);
     void next.finally(() => {
@@ -2529,7 +2762,8 @@ export class Runtime {
     for (const c of this.titleJobs.values()) c.abort();
     const pending = [...this.running.values()];
     for (const r of pending) r.controller.abort('shutdown' satisfies AbortReason);
-    await Promise.race([Promise.allSettled(pending.map((r) => r.done)), new Promise((r) => setTimeout(r, 8000))]);
+    const waiting = [...pending.map((r) => r.done), ...this.queues.values()];
+    await Promise.race([Promise.allSettled(waiting), new Promise((r) => setTimeout(r, 8000))]);
     // Anything still marked running is picked up by recover() on the next start.
   }
 }

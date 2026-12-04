@@ -5,7 +5,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, CreateBoardRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import { MediaError } from '@crew/kit/media';
 import type { Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
@@ -315,7 +315,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (req.method === 'POST' && !id) {
             const body = await readJson<GenerateImagesRequest>(req);
             if (!boardOk(body.board) || !refsOk([body.source, ...(Array.isArray(body.references) ? body.references : [])])) return send(res, 404, { error: 'No such board' });
-            return send(res, 200, { items: media.generate(body, email) });
+            return send(res, 200, { items: await media.generate(body, email) });
           }
           if (id && req.method === 'POST' && action === 'derive') {
             const body = await readJson<DeriveMediaRequest>(req);
@@ -332,6 +332,40 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           }
           if (id && req.method === 'GET' && action === 'file') {
             const file = media.file(id);
+            if (!file) return send(res, 404, { error: 'Not found' });
+            res.writeHead(200, { 'content-type': file.mime, 'content-length': String(file.data.length), 'cache-control': 'private, max-age=31536000, immutable' });
+            res.end(file.data);
+            return;
+          }
+          return send(res, 404, { error: 'Not found' });
+        } catch (err) {
+          if (err instanceof MediaError) return send(res, 400, { error: err.message });
+          throw err;
+        }
+      }
+
+      // References (Shopify products live lookup + saved model sheets):
+      //   GET  /api/products[?refresh=1]
+      //   GET  /api/models   POST /api/models   POST /api/models/<id>/delete   GET /api/models/<id>/file
+      if (a === 'products' && req.method === 'GET' && !id) {
+        const refresh = url.searchParams.get('refresh') === '1';
+        return send(res, 200, await runtime.references.listProducts({ refresh }));
+      }
+      if (a === 'models') {
+        try {
+          if (req.method === 'GET' && !id) {
+            return send(res, 200, { models: runtime.references.listModels() });
+          }
+          if (req.method === 'POST' && !id) {
+            const body = await readJson<CreateModelReferenceRequest>(req);
+            return send(res, 200, { model: runtime.references.createModel(body, email) });
+          }
+          if (id && req.method === 'POST' && action === 'delete') {
+            runtime.references.deleteModel(id);
+            return send(res, 200, { ok: true });
+          }
+          if (id && req.method === 'GET' && action === 'file') {
+            const file = runtime.references.modelFile(id);
             if (!file) return send(res, 404, { error: 'Not found' });
             res.writeHead(200, { 'content-type': file.mime, 'content-length': String(file.data.length), 'cache-control': 'private, max-age=31536000, immutable' });
             res.end(file.data);
@@ -370,7 +404,22 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           } catch (err) {
             return send(res, 400, { error: (err as Error).message });
           }
-          return send(res, 200, await runtime.createThread(body.text, body.role, body.attachments, Array.isArray(body.benched) ? body.benched.map(String) : [], email, model));
+          return send(
+            res,
+            200,
+            await runtime.createThread(
+              body.text,
+              body.role,
+              body.attachments,
+              Array.isArray(body.benched) ? body.benched.map(String) : [],
+              email,
+              model,
+              {
+                products: Array.isArray(body.products) ? body.products.map(String) : undefined,
+                models: Array.isArray(body.models) ? body.models.map(String) : undefined,
+              },
+            ),
+          );
         }
         if (req.method === 'GET' && id && !action) {
           const detail = runtime.threadDetail(id);
@@ -398,17 +447,19 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           return send(
             res,
             200,
-            runtime.sendMessage(id, body.text, body.sessionId, body.replyTo, body.attachments, email, {
+            await runtime.sendMessage(id, body.text, body.sessionId, body.replyTo, body.attachments, email, {
               mentions: accessEnabled && Array.isArray(body.mentions) ? body.mentions.map(String) : [],
               toAgent: body.toAgent === true,
               notAnAnswer: body.notAnAnswer === true,
               pins: Array.isArray(body.pins) ? body.pins.map(String) : undefined,
+              products: Array.isArray(body.products) ? body.products.map(String) : undefined,
+              models: Array.isArray(body.models) ? body.models.map(String) : undefined,
             }),
           );
         }
         // Go ahead: the agent stops waiting for the people it held off for.
         if (req.method === 'POST' && id && action === 'release') {
-          return send(res, 200, runtime.releaseHeld(id, email));
+          return send(res, 200, await runtime.releaseHeld(id, email));
         }
         // Follow a thread: it shows in your threads. Only with people (a team server).
         if (req.method === 'POST' && id && action === 'follow') {
@@ -536,6 +587,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
 
       return send(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (err instanceof MediaError) return send(res, 400, { error: err.message });
       console.error('[server]', err);
       return send(res, 500, { error: (err as Error).message });
     }

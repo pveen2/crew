@@ -461,6 +461,10 @@ export interface CreateThreadRequest {
    * 'claude-code/opus@high'. Defaults to the model in its agent.ts. Fixed for the thread.
    */
   model?: string;
+  /** Tagged Shopify product GIDs (from @handle in the message). */
+  products?: string[];
+  /** Tagged model reference IDs (from @slug in the message). */
+  models?: string[];
 }
 
 export interface SendMessageRequest {
@@ -478,6 +482,10 @@ export interface SendMessageRequest {
   notAnAnswer?: boolean;
   /** A board: pins (their files) that go along with the message, as references. */
   pins?: string[];
+  /** Tagged Shopify product GIDs (from @handle in the message). */
+  products?: string[];
+  /** Tagged model reference IDs (from @slug in the message). */
+  models?: string[];
 }
 
 /** POST /api/boards: a new, empty board. */
@@ -539,6 +547,10 @@ export interface MediaItem {
   posterId?: string;
   /** How many reference images went along. */
   references: number;
+  /** Saved model references used to make this item (their names). */
+  models?: string[];
+  /** Shopify products used to make this item (their names). */
+  products?: string[];
   /** The board it is pinned to once made. */
   boardId?: string;
   saved: boolean;
@@ -567,8 +579,12 @@ export interface GenerateImagesRequest {
   count: number;
   /** The image to edit: the result keeps what the prompt does not change. */
   source?: MediaRef;
-  /** Images to take after. */
+  /** Style / direction images to take after. */
   references?: MediaRef[];
+  /** Saved model reference IDs (identities / turnaround sheets). */
+  modelIds?: string[];
+  /** Shopify product GIDs (packshots + verified facts). */
+  productIds?: string[];
   /** Pin each image to this board when it is made. */
   board?: string;
 }
@@ -605,6 +621,70 @@ export interface MediaCounts {
 }
 
 // ---------------------------------------------------------------------------
+// References: Shopify products (live lookup) and saved model sheets (identities).
+
+export interface ProductPackDimensions {
+  containerHeightMm: number;
+  containerDiameterMm: number;
+  sourceUrl: string;
+}
+
+export interface ProductRefImage {
+  url: string;
+  alt: string;
+}
+
+/** A Shopify product available to select in Create and tag with @ in chat. */
+export interface ProductReference {
+  /** Shopify product GID, e.g. 'gid://shopify/Product/123'. */
+  id: string;
+  /** Store handle, used for @tagging (e.g. 'natural-deodorant'). */
+  handle: string;
+  title: string;
+  subtitle?: string;
+  /** Primary preview image (first studio packshot, else featured image). */
+  image?: ProductRefImage;
+  /** Approved studio packshots (up to 4), falling back to featured image when none are set. */
+  packshots: ProductRefImage[];
+  /** True when packshots come from Shopify's studio_packshots metafield. */
+  hasStudioPackshots?: boolean;
+  size?: string;
+  format?: string;
+  labelText?: string;
+  packDimensions?: ProductPackDimensions;
+  price?: { amount: string; currency: string };
+  url?: string;
+}
+
+export interface ProductsResponse {
+  /** Configured Shopify store domain, or null when no store is configured. */
+  store: string | null;
+  products: ProductReference[];
+  error?: string;
+}
+
+/** A saved model reference (portrait or multi-view turnaround sheet) for Create and chat. */
+export interface ModelReference {
+  id: string;
+  /** Handle for @tagging (e.g. 'emma'). Unique among saved models. */
+  slug: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** Optional identity or appearance notes. */
+  notes?: string;
+  by?: string;
+  createdAt: number;
+}
+
+export interface CreateModelReferenceRequest {
+  name: string;
+  slug?: string;
+  notes?: string;
+  photo: AttachmentUpload;
+}
+
+// ---------------------------------------------------------------------------
 // WebSocket messages from the conductor to clients.
 
 export type ServerMessage =
@@ -615,6 +695,8 @@ export type ServerMessage =
   | { kind: 'turn'; turn: Turn }
   /** An image or video in Create changed (made, failed, saved, deleted). */
   | { kind: 'media'; item: MediaItem; deleted?: boolean }
+  /** A saved model reference changed (added or deleted). */
+  | { kind: 'model_ref'; model: ModelReference; deleted?: boolean }
   | { kind: 'inbox'; item: InboxItem }
   | { kind: 'doc'; doc: DocSummary }
   /** Team server: who has a thread open right now, and who is typing in it (emails). */
