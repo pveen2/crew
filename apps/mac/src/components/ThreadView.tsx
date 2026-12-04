@@ -48,6 +48,7 @@ import {
   sendMessage,
   forgetPreview,
   getState,
+  waitingByThread,
   setChatBeside,
   setPreviewWidth,
   stopSession,
@@ -1806,13 +1807,14 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const reading = previewOpen && docs.length > 0;
   // A board (its lead's chat): the grid of pins. A board opens full width; its chat slides in beside
   // it only when asked (Chat, ⌘J), and stays open while the board does (clicking it again keeps it).
+  // A board that waits on you opens with its chat: that is where its question is.
   const boardMode = Boolean(thread?.board) && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
-  const [boardChat, setBoardChat] = useState(false);
+  const [boardChat, setBoardChat] = useState(() => waitingByThread(getState()).waiting.some((w) => w.threadId === threadId));
   // The board's chat opened by hand (⌘J, Chat): its message box takes focus. Until then the board
   // has it, so an image pasted there goes on the board.
   const [boardChatAsked, setBoardChatAsked] = useState(false);
   useEffect(() => setBoardChatAsked(false), [threadId]);
-  const [boardChatMounted, setBoardChatMounted] = useState(false);
+  const [boardChatMounted, setBoardChatMounted] = useState(boardChat);
   if (boardChat && !boardChatMounted) setBoardChatMounted(true);
   useEffect(() => {
     if (boardChat || !boardChatMounted) return;
