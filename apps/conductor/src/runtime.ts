@@ -98,7 +98,10 @@ interface QueuedMessage {
   sessionId: string;
   /** Builds the agent's prompt from the (possibly edited) text. */
   prompt: (text: string) => string;
+  /** Re-resolves @ references when the queued message was edited before starting. */
+  resolveEdited?: (text: string) => Promise<{ prompt: string; images: string[] }>;
   text: string;
+  edited?: boolean;
   removed: boolean;
   /** The question this message answers: reopened when the message is taken back. */
   replyTo?: string;
@@ -225,9 +228,12 @@ function attachmentNote(atts: Attachment[]): string {
  * (with stable filenames so re-tagging does not duplicate them) and formats a concise context note.
  */
 function saveReferenceContext(threadId: string, resolved: ResolvedChatReferences): { note: string; files: string[] } {
-  if (!resolved.products.length && !resolved.models.length) return { note: '', files: [] };
+  const warnings = resolved.warnings ?? [];
+  if (!resolved.products.length && !resolved.models.length && !warnings.length) return { note: '', files: [] };
   const dir = join(paths.attachments, threadId);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (resolved.products.some((p) => p.images.length) || resolved.models.length) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
   const files: string[] = [];
   const lines: string[] = [];
 
@@ -270,10 +276,22 @@ function saveReferenceContext(threadId: string, resolved: ResolvedChatReferences
     );
   }
 
+  for (const w of warnings) lines.push(`- Note: ${w}`);
+
   const note =
-    `\n\n[Tagged references in this message:\n${lines.join('\n')}\n` +
-    'Reference images are in your attachments/ folder (and shared with specialists if you name the attachments/ file in their brief).]';
+    `\n\n[Tagged references in this message:\n${lines.join('\n')}` +
+    (files.length ? '\nReference images are in your attachments/ folder (and shared with specialists if you name the attachments/ file in their brief).' : '') +
+    ']';
   return { note, files };
+}
+
+function mergeResolvedReferences(a: ResolvedChatReferences, b: ResolvedChatReferences): ResolvedChatReferences {
+  const warnings = [...(a.warnings ?? []), ...(b.warnings ?? [])];
+  return {
+    products: [...a.products, ...b.products.filter((bp) => !a.products.some((ap) => ap.product.id === bp.product.id))],
+    models: [...a.models, ...b.models.filter((bm) => !a.models.some((am) => am.model.id === bm.model.id))],
+    ...(warnings.length ? { warnings } : {}),
+  };
 }
 
 /** Copy the thread's images into an agent's working folder (read-only). */
@@ -718,20 +736,51 @@ export class Runtime {
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
     const session = this.store.session(thread.rootSessionId)!;
+    const initialHeld = this.store.heldMessages(threadId, session.id);
+    if (!initialHeld.length) return { sessionId: session.id };
+    const heldText = initialHeld.map((e) => (e.type === 'message' ? e.text : '')).join('\n');
+    const excludeTokens = await this.mentionExclusions(threadId);
+    const resolvedRefs = await this.references.resolveFromText(heldText, excludeTokens);
+
+    // Re-check thread state and held messages synchronously after awaiting lookup so concurrent
+    // releases cannot deliver the same held message twice and an archived thread never starts a turn.
+    const liveThread = this.store.thread(threadId);
+    if (!liveThread) throw new Error(`No thread ${threadId}`);
+    if (liveThread.archived) throw new Error('This thread is closed.');
     const held = this.store.heldMessages(threadId, session.id);
     if (!held.length) return { sessionId: session.id };
-    const heldText = held.map((e) => (e.type === 'message' ? e.text : '')).join('\n');
-    const resolvedRefs = await this.references.resolveFromText(heldText).catch(() => ({ products: [], models: [] }));
+
     const refContext = saveReferenceContext(threadId, resolvedRefs);
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const who = by ? this.nameOf(by) : 'The owner';
     const prompt =
       `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` +
       refContext.note +
-      (thread.board ? this.boardNote(threadId) : '');
+      (liveThread.board ? this.boardNote(threadId) : '');
     const images = [...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
+  }
+
+  /** Tokens reserved for agents and teammates so free-text @ resolution never mistakes them for products/models. */
+  private async mentionExclusions(threadId: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    try {
+      const crew = await loadCrew();
+      for (const a of Object.values(crew.agents)) {
+        out.add(a.name.toLowerCase());
+        if (a.label) {
+          out.add(a.label.toLowerCase());
+          out.add(a.label.toLowerCase().replace(/\s+/g, '-'));
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const people = this.store.peopleOfThread(threadId);
+    const names = namePeople(people);
+    for (const n of names.values()) out.add(n.toLowerCase());
+    return out;
   }
 
   async roles(): Promise<RoleSummary[]> {
@@ -1104,11 +1153,12 @@ export class Runtime {
     const now = Date.now();
     const threadId = newId('t');
     const rootId = 'pending';
-    const attachments = saveAttachments(threadId, uploads);
+    // Resolve tagged references before creating the thread or saving uploads so failures surface cleanly.
     const resolvedRefs =
       refs.products?.length || refs.models?.length
-        ? await this.references.resolveForChat(refs.models ?? [], refs.products ?? []).catch(() => ({ products: [], models: [] }))
+        ? await this.references.resolveForChat(refs.models ?? [], refs.products ?? [])
         : { products: [], models: [] };
+    const attachments = saveAttachments(threadId, uploads);
     const refContext = saveReferenceContext(threadId, resolvedRefs);
     text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
@@ -1264,6 +1314,26 @@ export class Runtime {
       return { sessionId: session.id };
     }
 
+    // Resolve tagged references BEFORE mutating state (saving attachments, resolving questions, or
+    // releasing held messages), then re-check that the thread is still open synchronously below.
+    const initialHeld = session.depth === 0 ? this.store.heldMessages(threadId, session.id) : [];
+    const directRefs =
+      opts.products?.length || opts.models?.length
+        ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? [])
+        : { products: [], models: [] };
+    const heldRefs = initialHeld.length
+      ? await this.references.resolveFromText(
+          initialHeld.map((e) => (e.type === 'message' ? e.text : '')).join('\n'),
+          await this.mentionExclusions(threadId),
+        )
+      : { products: [], models: [] };
+
+    // Re-check thread & session synchronously after awaiting lookups: if the thread was archived
+    // while Shopify responded, refuse the send cleanly with no side effects.
+    const liveThread = this.store.thread(threadId);
+    if (!liveThread) throw new Error(`No thread ${threadId}`);
+    if (liveThread.archived) throw new Error('This thread is closed.');
+
     let question: InboxItem | undefined;
     if (replyTo) {
       // An answer to one question resolves that question only. A second answer
@@ -1298,44 +1368,28 @@ export class Runtime {
     const heldNote = held.length ? `${this.heldSummary(held)}\n\nThen ` : '';
     const wrote = heldNote ? `${multi ? sender : 'the owner'} wrote:\n\n` : multi ? `${sender} wrote:\n\n` : '';
     const quietNote = multi && !question ? `\n\n(Several people work in this thread. If this is people talking to each other and nothing is asked of you, answer with exactly ${QUIET} and nothing else.)` : '';
-    const directRefs =
-      opts.products?.length || opts.models?.length
-        ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? []).catch(() => ({ products: [], models: [] }))
-        : { products: [], models: [] };
-    const heldRefs = held.length
-      ? await this.references
-          .resolveFromText(held.map((e) => (e.type === 'message' ? e.text : '')).join('\n'))
-          .catch(() => ({ products: [], models: [] }))
-      : { products: [], models: [] };
-    const resolvedRefs: ResolvedChatReferences = {
-      products: [
-        ...directRefs.products,
-        ...heldRefs.products.filter((hp) => !directRefs.products.some((dp) => dp.product.id === hp.product.id)),
-      ],
-      models: [
-        ...directRefs.models,
-        ...heldRefs.models.filter((hm) => !directRefs.models.some((dm) => dm.model.id === hm.model.id)),
-      ],
-    };
+    const activeHeldRefs = held.length ? heldRefs : { products: [], models: [] };
+    const resolvedRefs = mergeResolvedReferences(directRefs, activeHeldRefs);
     const refContext = saveReferenceContext(threadId, resolvedRefs);
 
-    const promptOf = (t: string) =>
+    const buildPrompt = (t: string, refNote: string) =>
       (question
         ? `${heldNote}${heldNote ? sender.charAt(0).toLowerCase() + sender.slice(1) : sender} answered your question "${snippet(question.body, 300)}":\n\n${t}`
         : session.depth === 0
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments) +
-      refContext.note +
-      (thread.board && session.depth === 0 ? this.boardNote(threadId) : '');
+      refNote +
+      (liveThread.board && session.depth === 0 ? this.boardNote(threadId) : '');
+    const promptOf = (t: string) => buildPrompt(t, refContext.note);
     for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     const prompt = promptOf(text);
     // Images from the messages it held off on come along, plus any tagged reference images.
-    const images = [
+    const baseImages = [
       ...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])),
       ...attachments.map((a) => a.file),
-      ...refContext.files,
     ];
+    const images = [...baseImages, ...refContext.files];
     const message = {
       type: 'message',
       role: 'user',
@@ -1382,7 +1436,21 @@ export class Runtime {
     const turnId = newId('u');
     const event = this.emit(session, busy ? turnId : null, busy ? { ...message, delivery: 'queue' } : message);
     const queuedMessage: QueuedMessage | undefined = busy
-      ? { eventId: event.id, sessionId: session.id, prompt: promptOf, text, removed: false, replyTo: answers, held: held.map((h) => h.id) }
+      ? {
+          eventId: event.id,
+          sessionId: session.id,
+          prompt: promptOf,
+          resolveEdited: async (editedText: string) => {
+            const editedRefs = await this.references.resolveFromText(editedText, await this.mentionExclusions(threadId));
+            const merged = mergeResolvedReferences(editedRefs, activeHeldRefs);
+            const editedContext = saveReferenceContext(threadId, merged);
+            return { prompt: buildPrompt(editedText, editedContext.note), images: [...baseImages, ...editedContext.files] };
+          },
+          text,
+          removed: false,
+          replyTo: answers,
+          held: held.map((h) => h.id),
+        }
       : undefined;
     if (queuedMessage) this.queuedMessages.set(event.id, queuedMessage);
     void this.enqueueTurn(session.id, prompt, { turnId, notifyParent: answered && session.depth > 0, images, queuedMessage });
@@ -1507,6 +1575,7 @@ export class Runtime {
     text = text.trim();
     if (!text) throw new Error('The message is empty.');
     q.text = text;
+    q.edited = true;
     this.emit(this.store.session(q.sessionId)!, null, { type: 'message_delivery', messageId: eventId, state: 'edited', text });
   }
 
@@ -1624,17 +1693,26 @@ export class Runtime {
     const prev = this.queues.get(sessionId) ?? Promise.resolve();
     const gen = this.stopGen.get(sessionId) ?? 0;
     this.pending.set(sessionId, (this.pending.get(sessionId) ?? 0) + 1);
-    const next = prev.catch(() => {}).then(() => {
+    const next = prev.catch(() => {}).then(async () => {
       // A queued owner message is fixed from here: it was edited, or taken back.
       const q = opts.queuedMessage;
+      let turnOpts = opts;
       if (q) {
         this.queuedMessages.delete(q.eventId);
         if (q.removed) return this.skipTurn(sessionId, { ...opts, quiet: true });
-        prompt = q.prompt(q.text);
+        if (q.edited && q.resolveEdited) {
+          const resolved = await q.resolveEdited(q.text);
+          prompt = resolved.prompt;
+          turnOpts = { ...opts, images: resolved.images };
+        } else {
+          prompt = q.prompt(q.text);
+        }
       }
-      if (this.shuttingDown) return this.skipTurn(sessionId, opts, prompt);
-      if ((this.stopGen.get(sessionId) ?? 0) !== gen || opts.signal?.aborted) return this.skipTurn(sessionId, opts);
-      return this.runTurn(sessionId, prompt, opts);
+      if (this.shuttingDown) return this.skipTurn(sessionId, turnOpts, prompt);
+      const sess = this.store.session(sessionId);
+      if (sess && this.store.thread(sess.threadId)?.archived) return this.skipTurn(sessionId, turnOpts);
+      if ((this.stopGen.get(sessionId) ?? 0) !== gen || opts.signal?.aborted) return this.skipTurn(sessionId, turnOpts);
+      return this.runTurn(sessionId, prompt, turnOpts);
     });
     this.queues.set(sessionId, next);
     void next.finally(() => {

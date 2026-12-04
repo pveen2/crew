@@ -10,6 +10,8 @@ export type ImageSize = (typeof IMAGE_SIZES)[number];
 export interface ImageRef {
   bytes: Uint8Array;
   mime: string;
+  /** Optional label identifying the subject or product shown (e.g. 'Model Emma (@emma)'). */
+  label?: string;
 }
 
 /** Verified product facts supplied alongside packshots so labels and proportions stay true. */

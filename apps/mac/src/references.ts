@@ -6,10 +6,13 @@ import { useSyncExternalStore } from 'react';
 import type { CreateModelReferenceRequest, ModelReference, ProductReference, ProductsResponse } from '@crew/protocol';
 import { apiCall, conductorUrl, fetchBlob } from './store';
 
+const PRODUCTS_TTL_MS = 5 * 60_000;
+
 interface ReferencesState {
   products: ProductReference[];
   productsStore: string | null;
   productsLoaded: boolean;
+  productsFetchedAt: number;
   productsLoading: boolean;
   productsError: string | null;
   models: ModelReference[];
@@ -24,6 +27,7 @@ let state: ReferencesState = {
   products: [],
   productsStore: null,
   productsLoaded: false,
+  productsFetchedAt: 0,
   productsLoading: false,
   productsError: null,
   models: [],
@@ -56,23 +60,28 @@ export const referencesState = () => state;
 
 export async function loadProducts(opts: { refresh?: boolean } = {}): Promise<void> {
   if (state.productsLoading) return;
-  if (state.productsLoaded && !opts.refresh) return;
+  const fresh = state.productsFetchedAt > 0 && Date.now() - state.productsFetchedAt < PRODUCTS_TTL_MS;
+  if (fresh && !opts.refresh) return;
   set({ productsLoading: true, productsError: null });
   const mine = epoch;
   try {
     const q = opts.refresh ? '?refresh=1' : '';
     const r = await apiCall<ProductsResponse>('GET', `/api/products${q}`);
     if (mine !== epoch) return;
+    // Only stamp productsFetchedAt when the lookup succeeded cleanly (no error with empty products),
+    // so failed initial loads automatically retry the next time a picker or view opens.
+    const ok = !r.error || r.products.length > 0;
     set({
       products: r.products,
       productsStore: r.store,
       productsLoaded: true,
+      productsFetchedAt: ok ? Date.now() : 0,
       productsLoading: false,
       productsError: r.error ?? null,
     });
   } catch (err) {
     if (mine !== epoch) return;
-    set({ productsLoading: false, productsLoaded: true, productsError: (err as Error).message });
+    set({ productsLoading: false, productsLoaded: true, productsFetchedAt: 0, productsError: (err as Error).message });
   }
 }
 
@@ -105,7 +114,7 @@ export async function reloadReferences(): Promise<void> {
   const hadProducts = state.productsLoaded || state.productsLoading;
   epoch += 1;
   goneModels.clear();
-  set({ modelsLoaded: false, modelsLoading: false, productsLoaded: false, productsLoading: false });
+  set({ modelsLoaded: false, modelsLoading: false, productsLoaded: false, productsFetchedAt: 0, productsLoading: false });
   if (hadModels) void loadModels({ fresh: true });
   if (hadProducts) void loadProducts({ refresh: false });
 }
@@ -205,11 +214,16 @@ function extractAtTokens(text: string): string[] {
   return out;
 }
 
-/** Finds all products (by @handle) and models (by @slug) mentioned in `text`. */
+/**
+ * Finds all products (by @handle) and models (by @slug) mentioned in `text`.
+ * Matches the @ menu's deduplication priority: tokens in `excludeTokens` (agents/people) are skipped,
+ * and Products take precedence over Models when both share the same handle/slug.
+ */
 export function mentionedReferences(
   text: string,
   products: readonly ProductReference[],
   models: readonly ModelReference[],
+  excludeTokens?: ReadonlySet<string>,
 ): { productIds: string[]; modelIds: string[] } {
   const tokens = extractAtTokens(text);
   if (!tokens.length) return { productIds: [], modelIds: [] };
@@ -218,8 +232,12 @@ export function mentionedReferences(
   const productIds: string[] = [];
   const modelIds: string[] = [];
   for (const tok of tokens) {
+    if (excludeTokens?.has(tok)) continue;
     const pid = productByHandle.get(tok);
-    if (pid && !productIds.includes(pid)) productIds.push(pid);
+    if (pid) {
+      if (!productIds.includes(pid)) productIds.push(pid);
+      continue;
+    }
     const mid = modelBySlug.get(tok);
     if (mid && !modelIds.includes(mid)) modelIds.push(mid);
   }

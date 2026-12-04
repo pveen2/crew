@@ -147,13 +147,18 @@ describe('References Shopify products', () => {
       await refs.listProducts({ refresh: true });
       assert.equal(gqlCalls, 2);
 
-      // Generation resolution combines saved model + Shopify product packshots + facts.
+      // Generation resolution combines saved models + Shopify product packshots + per-image labels.
       const model = refs.createModel({ name: 'Emma', photo: { name: 'emma.png', mime: 'image/png', data: PNG_B64 } }, null);
-      const gen = await refs.resolveForGeneration([model.id], ['gid://shopify/Product/101'], 0, 10);
-      assert.deepEqual(gen.modelNames, ['Emma']);
+      const model2 = refs.createModel({ name: 'Mia', photo: { name: 'mia.png', mime: 'image/png', data: PNG_B64 } }, null);
+      const gen = await refs.resolveForGeneration([model.id, model2.id], ['gid://shopify/Product/101'], 0, 10);
+      assert.deepEqual(gen.modelNames, ['Emma', 'Mia']);
       assert.deepEqual(gen.productNames, ['Natural Deodorant']);
-      assert.equal(gen.modelImages.length, 1);
+      assert.equal(gen.modelImages.length, 2);
+      assert.match(gen.modelImages[0]!.label ?? '', /Model Emma \(@emma\)/);
+      assert.match(gen.modelImages[1]!.label ?? '', /Model Mia \(@mia\)/);
       assert.equal(gen.productImages.length, 2);
+      assert.match(gen.productImages[0]!.label ?? '', /Natural Deodorant.*packshot 1 of 2/);
+      assert.match(gen.productImages[1]!.label ?? '', /Natural Deodorant.*packshot 2 of 2/);
       assert.equal(gen.productCards[0]!.labelText, 'WAKEY DEO');
       assert.equal(fetchedUrls.length, 2);
       assert.match(fetchedUrls[0]!, /width=2048/);
@@ -166,9 +171,20 @@ describe('References Shopify products', () => {
       assert.equal(chat.products[0]!.images.length, 2);
       assert.match(chat.products[0]!.images[0]!.name, /^product-natural-deodorant-1-[a-f0-9]{6}\.png$/);
 
-      // Held team message text resolution picks up @natural-deodorant and @emma.
-      const fromText = await refs.resolveFromText('@Juliette should @emma hold (@natural-deodorant)?');
+      // Strict chat resolution rejects > 4 tagged models instead of silently dropping the 5th.
+      const m3 = refs.createModel({ name: 'Nora', photo: { name: 'n.png', mime: 'image/png', data: PNG_B64 } }, null);
+      const m4 = refs.createModel({ name: 'Lina', photo: { name: 'l.png', mime: 'image/png', data: PNG_B64 } }, null);
+      const m5 = refs.createModel({ name: 'Zoe', photo: { name: 'z.png', mime: 'image/png', data: PNG_B64 } }, null);
+      await assert.rejects(
+        () => refs.resolveForChat([model.id, model2.id, m3.id, m4.id, m5.id], []),
+        /Tag at most 4 products and 4 models/,
+      );
+
+      // Held team message text resolution picks up @natural-deodorant and @emma, and Products beat Models on a shared handle.
+      refs.createModel({ name: 'Natural Deodorant', photo: { name: 'dup.png', mime: 'image/png', data: PNG_B64 } }, null);
+      const fromText = await refs.resolveFromText('@Juliette should @emma hold (@natural-deodorant)?', new Set(['juliette']));
       assert.equal(fromText.models.length, 1);
+      assert.equal(fromText.models[0]!.model.slug, 'emma');
       assert.equal(fromText.products.length, 1);
       assert.equal(fromText.products[0]!.product.handle, 'natural-deodorant');
     } finally {

@@ -70,7 +70,12 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
     if ((!text.trim() && !images.files.length) || blocked || !online || images.processing || getState().view.name !== 'new') return;
     setError('');
     const body = text.trim();
-    const taggedRefs = mentionedReferences(body, allProducts, allModels);
+    const reservedTokens = new Set<string>(
+      specialists
+        .filter((r) => !benched.includes(r.name))
+        .flatMap((r) => [r.name.toLowerCase(), r.label.toLowerCase(), r.label.toLowerCase().replace(/\s+/g, '-')]),
+    );
+    const taggedRefs = mentionedReferences(body, allProducts, allModels, reservedTokens);
     // Sent: a failed start comes back through startFailed, not as a draft.
     forget();
     void createThread({

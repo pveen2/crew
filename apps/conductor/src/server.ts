@@ -587,6 +587,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
 
       return send(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (err instanceof MediaError) return send(res, 400, { error: err.message });
       console.error('[server]', err);
       return send(res, 500, { error: (err as Error).message });
     }

@@ -29,9 +29,17 @@ export class OpenAiImageProvider implements ImageProvider {
     const size = openAiDimensions(req.aspectRatio, req.imageSize);
     const roles = [
       ...(req.source ? ['The image to edit.'] : []),
-      ...models.map(() => 'An approved model reference (identity only; do not copy grid layout or background).'),
-      ...products.map(() => 'A product packshot (preserve packaging geometry, closure and artwork accurately).'),
-      ...req.references.map(() => (req.source ? 'A reference for the change.' : 'A reference image.')),
+      ...models.map((m) =>
+        m.label
+          ? `${m.label} — approved model reference (identity only; do not copy grid layout or background).`
+          : 'An approved model reference (identity only; do not copy grid layout or background).',
+      ),
+      ...products.map((p) =>
+        p.label
+          ? `${p.label} — product packshot (preserve packaging geometry, closure and artwork accurately).`
+          : 'A product packshot (preserve packaging geometry, closure and artwork accurately).',
+      ),
+      ...req.references.map((r) => (r.label ? `${r.label} — reference image.` : req.source ? 'A reference for the change.' : 'A reference image.')),
     ];
     const prompt = [imagePromptText(req, size), ...roles.map((r, i) => `Image ${i + 1}: ${r}`)].join('\n\n');
     const params = { model: this.model, prompt, size, quality: 'high', output_format: 'png', n: '1' };

@@ -141,7 +141,7 @@ export function ProductsView() {
             onChange={setQuery}
           />
         ) : null}
-        {store ? (
+        {store || error ? (
           <Button
             size="slim"
             variant="secondary"
@@ -167,6 +167,16 @@ export function ProductsView() {
             <Spinner size={14} label="Loading products" />
             <Text variant="bodySm" tone="secondary">
               Loading products from Shopify…
+            </Text>
+          </div>
+        ) : !store && error ? (
+          <div className="refs-empty">
+            <Icon name="alert" size={16} />
+            <Text variant="bodyLg" weight="medium">
+              Could not load products
+            </Text>
+            <Text variant="bodySm" tone="secondary">
+              Check your connection and click Refresh to try again.
             </Text>
           </div>
         ) : !store ? (

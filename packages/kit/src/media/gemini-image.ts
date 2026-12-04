@@ -34,12 +34,18 @@ export class GeminiImageProvider implements ImageProvider {
     const inline = (ref: { mime: string; bytes: Uint8Array }) => ({ inline_data: { mime_type: ref.mime, data: toBase64(ref.bytes) } });
     const models = req.models ?? [];
     const products = req.products ?? [];
+    const labeledParts = (list: Array<{ bytes: Uint8Array; mime: string; label?: string }>) =>
+      list.flatMap((ref) => (ref.label ? [{ text: `${ref.label}:` }, inline(ref)] : [inline(ref)]));
     const parts = [
       { text: imagePromptText(req) },
       ...(req.source ? [{ text: 'Source image to edit:' }, inline(req.source)] : []),
-      ...(models.length ? [{ text: 'Approved model reference images (identity only; do not copy split-grid layout or studio background):' }, ...models.map(inline)] : []),
-      ...(products.length ? [{ text: 'Product packshots (preserve packaging geometry, closure and artwork accurately):' }, ...products.map(inline)] : []),
-      ...(req.references.length ? [{ text: req.source ? 'Additional reference images for the change:' : 'Reference images:' }, ...req.references.map(inline)] : []),
+      ...(models.length
+        ? [{ text: 'Approved model reference images (identity only; do not copy split-grid layout or studio background):' }, ...labeledParts(models)]
+        : []),
+      ...(products.length
+        ? [{ text: 'Product packshots (preserve packaging geometry, closure and artwork accurately):' }, ...labeledParts(products)]
+        : []),
+      ...(req.references.length ? [{ text: req.source ? 'Additional reference images for the change:' : 'Reference images:' }, ...labeledParts(req.references)] : []),
     ];
     const init: RequestInit = {
       method: 'POST',

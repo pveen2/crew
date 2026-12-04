@@ -78,8 +78,8 @@ describe('Google images', () => {
       req({
         imageSize: '4K',
         source: { bytes: PNG, mime: 'image/png' },
-        models: [{ bytes: PNG, mime: 'image/png' }],
-        products: [{ bytes: PNG, mime: 'image/webp' }],
+        models: [{ bytes: PNG, mime: 'image/png', label: 'Model Emma (@emma)' }],
+        products: [{ bytes: PNG, mime: 'image/webp', label: 'Product Natural Deodorant (@deodorant) — packshot 1 of 2' }],
         references: [{ bytes: PNG, mime: 'image/jpeg' }],
       }),
     );
@@ -93,7 +93,8 @@ describe('Google images', () => {
     assert.equal(inline.length, 4);
     const texts = body.contents[0].parts.map((p: { text?: string }) => p.text ?? '').join('\n');
     assert.match(texts, /Approved model reference images/);
-    assert.match(texts, /Product packshots/);
+    assert.match(texts, /Model Emma \(@emma\):/);
+    assert.match(texts, /Product Natural Deodorant \(@deodorant\) — packshot 1 of 2:/);
   });
   it('retries a busy provider, then says why it stopped', async () => {
     const { f, calls } = mockFetch(json({}, 503), json({ promptFeedback: { blockReason: 'SAFETY' } }));
@@ -108,13 +109,22 @@ describe('OpenAI images', () => {
     const { f, calls } = mockFetch(json({ data: [{ b64_json: b64(PNG) }] }), json({ data: [{ b64_json: b64(PNG) }] }));
     const p = imageProvider({ OPENAI_API_KEY: 'sk' }, 'gpt-image-2.5-flare', f);
     await p.generate(req());
-    await p.generate(req({ aspectRatio: '16:9', references: [{ bytes: PNG, mime: 'image/png' }] }));
+    await p.generate(
+      req({
+        aspectRatio: '16:9',
+        models: [{ bytes: PNG, mime: 'image/png', label: 'Model Mia (@mia)' }],
+        products: [{ bytes: PNG, mime: 'image/png', label: 'Product Toner (@hydrating-toner)' }],
+        references: [{ bytes: PNG, mime: 'image/png' }],
+      }),
+    );
     assert.match(calls[0]!.url, /images\/generations$/);
     assert.equal(JSON.parse(String(calls[0]!.init!.body)).size, '1024x1280');
     assert.match(calls[1]!.url, /images\/edits$/);
     const form = calls[1]!.init!.body as FormData;
     assert.equal(form.get('size'), '1536x864');
-    assert.equal(form.getAll('image[]').length, 1);
+    assert.equal(form.getAll('image[]').length, 3);
+    assert.match(String(form.get('prompt')), /Image 1: Model Mia \(@mia\)/);
+    assert.match(String(form.get('prompt')), /Image 2: Product Toner \(@hydrating-toner\)/);
   });
   it('does not retry a used-up quota', async () => {
     const { f, calls } = mockFetch(json({ error: { code: 'insufficient_quota' } }, 429));

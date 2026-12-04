@@ -38,6 +38,7 @@ CREATE INDEX IF NOT EXISTS model_references_active ON model_references(deleted, 
 const IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const MAX_MODEL_BYTES = 10 * 1024 * 1024;
 const MAX_PACKSHOTS_PER_PRODUCT = 4;
+const MAX_CHAT_REFS = 4;
 const PACKSHOT_WIDTH = 2048;
 const PRODUCT_CACHE_TTL_MS = 5 * 60_000;
 const PRODUCT_GID = /^gid:\/\/shopify\/Product\/\d+$/;
@@ -94,6 +95,8 @@ export interface ResolvedChatReferences {
     model: ModelReference;
     image: { name: string; mime: string; data: Buffer };
   }>;
+  /** Non-fatal warnings (e.g. from best-effort held-message resolution) surfaced to the agent. */
+  warnings?: string[];
 }
 
 export interface ReferencesDeps {
@@ -284,7 +287,11 @@ export class References {
       const model = this.getModel(id);
       const file = model ? this.modelFile(id) : undefined;
       if (!model || !file) throw new MediaError('One of the selected models is no longer there.');
-      modelImages.push({ bytes: new Uint8Array(file.data), mime: file.mime });
+      modelImages.push({
+        bytes: new Uint8Array(file.data),
+        mime: file.mime,
+        label: `Model ${model.name} (@${model.slug})${model.notes ? ` — ${model.notes}` : ''}`,
+      });
       modelNames.push(model.name);
     }
 
@@ -340,22 +347,58 @@ export class References {
               }
             : {}),
         });
-        for (const f of files) productImages.push({ bytes: new Uint8Array(f.data), mime: f.mime });
+        files.forEach((f, idx) => {
+          productImages.push({
+            bytes: new Uint8Array(f.data),
+            mime: f.mime,
+            label: `Product ${product.title} (@${product.handle})${files.length > 1 ? ` — packshot ${idx + 1} of ${files.length}` : ''}`,
+          });
+        });
       }
     }
 
     return { modelImages, modelNames, productImages, productCards, productNames };
   }
 
-  async resolveForChat(modelIds: readonly string[], productIds: readonly string[]): Promise<ResolvedChatReferences> {
-    const uniqueModelIds = [...new Set(modelIds.map(String).filter(Boolean))].slice(0, 4);
-    const uniqueProductIds = [...new Set(productIds.map(String).filter((id) => PRODUCT_GID.test(id)))].slice(0, 4);
+  async resolveForChat(
+    modelIds: readonly string[],
+    productIds: readonly string[],
+    opts: { strict?: boolean } = {},
+  ): Promise<ResolvedChatReferences> {
+    const strict = opts.strict !== false;
+    const allModelIds = [...new Set(modelIds.map(String).filter(Boolean))];
+    const rawProductIds = [...new Set(productIds.map(String).filter(Boolean))];
+    const warnings: string[] = [];
+
+    for (const pid of rawProductIds) {
+      if (!PRODUCT_GID.test(pid)) {
+        if (strict) throw new MediaError('One of the tagged product references is invalid.');
+      }
+    }
+    const allProductIds = rawProductIds.filter((id) => PRODUCT_GID.test(id));
+
+    if (strict && (allModelIds.length > MAX_CHAT_REFS || allProductIds.length > MAX_CHAT_REFS)) {
+      throw new MediaError(`Tag at most ${MAX_CHAT_REFS} products and ${MAX_CHAT_REFS} models in one message.`);
+    }
+    if (!strict && allModelIds.length > MAX_CHAT_REFS) {
+      warnings.push(`Only the first ${MAX_CHAT_REFS} tagged models were attached (${allModelIds.length - MAX_CHAT_REFS} omitted).`);
+    }
+    if (!strict && allProductIds.length > MAX_CHAT_REFS) {
+      warnings.push(`Only the first ${MAX_CHAT_REFS} tagged products were attached (${allProductIds.length - MAX_CHAT_REFS} omitted).`);
+    }
+
+    const uniqueModelIds = allModelIds.slice(0, MAX_CHAT_REFS);
+    const uniqueProductIds = allProductIds.slice(0, MAX_CHAT_REFS);
 
     const models: ResolvedChatReferences['models'] = [];
     for (const id of uniqueModelIds) {
       const model = this.getModel(id);
       const file = model ? this.modelFile(id) : undefined;
-      if (!model || !file) continue;
+      if (!model || !file) {
+        if (strict) throw new MediaError('One of the tagged models is no longer saved. Remove the tag and try again.');
+        warnings.push(`A previously tagged model (${id}) is no longer available.`);
+        continue;
+      }
       const ext = IMAGE_TYPES[file.mime] ?? 'png';
       const safeSlug = slugify(model.slug) || 'model';
       const suffix = model.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'ref';
@@ -364,49 +407,83 @@ export class References {
 
     const products: ResolvedChatReferences['products'] = [];
     if (uniqueProductIds.length) {
-      const { products: all } = await this.listProducts();
-      const byId = new Map(all.map((p) => [p.id, p]));
-      for (const pid of uniqueProductIds) {
-        const product = byId.get(pid);
-        if (!product) continue;
-        // Download up to 2 packshots per tagged product for chat context so turns stay fast and light.
-        const imgs = product.packshots.slice(0, 2);
-        const safeHandle = slugify(product.handle) || 'product';
-        const downloaded = await Promise.all(
-          imgs.map(async (img, idx) => {
-            try {
-              const f = await this.downloadProductImage(img.url);
-              const ext = IMAGE_TYPES[f.mime] ?? 'png';
-              const hash = createHash('sha256').update(f.data).digest('hex').slice(0, 6);
-              return { name: `product-${safeHandle}-${idx + 1}-${hash}.${ext}`, mime: f.mime, data: f.data };
-            } catch {
-              return null;
-            }
-          }),
-        );
-        products.push({ product, images: downloaded.filter((x): x is NonNullable<typeof x> => x !== null) });
+      const { products: all, error } = await this.listProducts();
+      if (error && !all.length) {
+        if (strict) throw new MediaError(`Could not load tagged Shopify products: ${error}`);
+        warnings.push(`Could not load tagged Shopify products (${error}).`);
+      } else {
+        const byId = new Map(all.map((p) => [p.id, p]));
+        for (const pid of uniqueProductIds) {
+          const product = byId.get(pid);
+          if (!product) {
+            if (strict) throw new MediaError('One of the tagged products could not be found in Shopify.');
+            warnings.push(`Tagged Shopify product ${pid} could not be found.`);
+            continue;
+          }
+          // Download up to 2 packshots per tagged product for chat context so turns stay fast and light.
+          const imgs = product.packshots.slice(0, 2);
+          const safeHandle = slugify(product.handle) || 'product';
+          const downloaded = await Promise.all(
+            imgs.map(async (img, idx) => {
+              try {
+                const f = await this.downloadProductImage(img.url);
+                const ext = IMAGE_TYPES[f.mime] ?? 'png';
+                const hash = createHash('sha256').update(f.data).digest('hex').slice(0, 6);
+                return { name: `product-${safeHandle}-${idx + 1}-${hash}.${ext}`, mime: f.mime, data: f.data };
+              } catch (err) {
+                if (strict) {
+                  throw new MediaError(
+                    `Could not load packshot for ${product.title}: ${err instanceof Error ? err.message : 'download failed'}. Try again.`,
+                  );
+                }
+                warnings.push(`Packshot image for @${product.handle} could not be downloaded.`);
+                return null;
+              }
+            }),
+          );
+          products.push({ product, images: downloaded.filter((x): x is NonNullable<typeof x> => x !== null) });
+        }
       }
     }
 
-    return { products, models };
+    return { products, models, ...(warnings.length ? { warnings } : {}) };
   }
 
-  /** Finds @handle / @slug tokens in free text (e.g. held team messages) and resolves matching products and models. */
-  async resolveFromText(text: string): Promise<ResolvedChatReferences> {
-    const tokens = new Set<string>();
+  /**
+   * Finds @handle / @slug tokens in free text (e.g. held team messages or edited queued messages)
+   * and resolves matching products and models. Follows the @ menu priority: Products beat Models
+   * on a shared handle, and tokens in `excludeTokens` (agents/people) are skipped.
+   */
+  async resolveFromText(text: string, excludeTokens?: ReadonlySet<string>): Promise<ResolvedChatReferences> {
+    const tokens: string[] = [];
     for (const m of text.matchAll(/(?:^|[^\w@])@([\w-]+)(?=$|[^\w-])/g)) {
       const tok = m[1]?.toLowerCase();
-      if (tok) tokens.add(tok);
+      if (tok && !excludeTokens?.has(tok) && !tokens.includes(tok)) tokens.push(tok);
     }
-    if (!tokens.size) return { products: [], models: [] };
+    if (!tokens.length) return { products: [], models: [] };
 
-    const modelIds = this.listModels()
-      .filter((m) => tokens.has(m.slug.toLowerCase()))
-      .map((m) => m.id);
-    const { products } = await this.listProducts().catch(() => ({ products: [] as ProductReference[] }));
-    const productIds = products.filter((p) => tokens.has(p.handle.toLowerCase())).map((p) => p.id);
-    if (!modelIds.length && !productIds.length) return { products: [], models: [] };
-    return this.resolveForChat(modelIds, productIds);
+    const { products, error } = await this.listProducts().catch((err: unknown) => ({
+      products: [] as ProductReference[],
+      error: err instanceof Error ? err.message : String(err),
+    }));
+    const productByHandle = new Map(products.map((p) => [p.handle.toLowerCase(), p.id]));
+    const modelBySlug = new Map(this.listModels().map((m) => [m.slug.toLowerCase(), m.id]));
+
+    const productIds: string[] = [];
+    const modelIds: string[] = [];
+    for (const tok of tokens) {
+      const pid = productByHandle.get(tok);
+      if (pid) {
+        if (!productIds.includes(pid)) productIds.push(pid);
+        continue;
+      }
+      const mid = modelBySlug.get(tok);
+      if (mid && !modelIds.includes(mid)) modelIds.push(mid);
+    }
+    if (!modelIds.length && !productIds.length) {
+      return error ? { products: [], models: [], warnings: [`Shopify product lookup failed while resolving @ tags (${error}).`] } : { products: [], models: [] };
+    }
+    return this.resolveForChat(modelIds, productIds, { strict: false });
   }
 
   async downloadProductImage(url: string): Promise<{ mime: string; data: Buffer }> {

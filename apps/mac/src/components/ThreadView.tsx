@@ -1308,8 +1308,14 @@ const ThreadComposer = memo(function ThreadComposer({
     let target = session;
     // People tagged (@Juliette): with no agent called on as well, the agent waits for them.
     const tagged = me ? mentionedPeople(body, people, me) : [];
+    // Tokens already claimed by agents or teammates never attach a shadowed product/model.
+    const reservedTokens = new Set<string>([
+      ...allNames.flatMap((r) => [r.name.toLowerCase(), r.label.toLowerCase(), r.label.toLowerCase().replace(/\s+/g, '-')]),
+      ...options.map((o) => o.label.toLowerCase().replace(/\s+/g, '-')),
+      ...(me ? people.filter((p) => p.email !== me).map((p) => p.name.toLowerCase()) : []),
+    ]);
     // Products (@handle) and models (@slug) tagged anywhere in the message.
-    const taggedRefs = mentionedReferences(body, allProducts, allModels);
+    const taggedRefs = mentionedReferences(body, allProducts, allModels, reservedTokens);
     // "@Juliette, …" or "@Paul Veen, …" starts with a colleague, not an agent.
     const toPerson = Boolean(me && leadingPerson(body, people, me));
     // "@deodorant-original …" starts with a product or model reference, not an agent.
