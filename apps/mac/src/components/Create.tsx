@@ -1,16 +1,18 @@
 // Create: make images (and videos from them) with the models the server has keys for. One grid of
 // everything, newest first, with the composer floating at the bottom; an image opens in full with
-// its actions written out. On a board the same composer makes images from the picked pins, and
-// they land on the board.
+// its actions written out. On a board the same composer makes images from the picked pins; they
+// appear in the board's chat stream so you can review, iterate, or pin the ones you want.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
-import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution } from '@crew/protocol';
+import { createPortal } from 'react-dom';
+import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { blobBase64, navigate, personName, useApp, type CreateTab } from '../store';
+import { blobBase64, navigate, personName, pinImage, unpin, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
+  editInBoardComposer,
   editInComposer,
   generateImages,
   loadChoices,
@@ -24,6 +26,7 @@ import {
   saveMedia,
   useMedia,
   type ComposerChoices,
+  type MediaBatch,
   type MediaFilter,
 } from '../media';
 import {
@@ -382,9 +385,9 @@ interface ComposerRef {
 
 let refKeys = 0;
 
-export function GenerateComposer({ board, autoFocus }: { board?: string; autoFocus?: boolean }) {
+export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: string; autoFocus?: boolean; onGenerated?: () => void }) {
   const models = useMedia((s) => s.models);
-  const editing = useMedia((s) => s.editing);
+  const editing = useMedia((s) => (board ? s.boardEditing[board] ?? null : s.editing));
   const online = useApp((s) => s.connection === 'online');
   const allProducts = useReferences((s) => s.products);
   const allModels = useReferences((s) => s.models);
@@ -477,15 +480,19 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
       return next;
     });
 
-  // Change… in the detail view: this image becomes the one to edit, in its ratio.
+  // Change… in Create's detail view, or Edit on a board generation: this image becomes the one to edit.
   useEffect(() => {
-    if (!editing || board) return;
+    if (!editing) return;
     let live = true;
     void mediaThumb(editing.id).then((url) => {
       if (!live) return;
       // Taken only once it is in the composer (an effect that ran twice must not lose it).
-      editInComposer(null);
-      setSource({ key: `r${++refKeys}`, ref: { media: editing.id }, url, name: mediaTitle(editing) });
+      if (board) editInBoardComposer(board, null);
+      else editInComposer(null);
+      setSource((prev) => {
+        drop(prev);
+        return { key: `r${++refKeys}`, ref: { media: editing.id }, url, name: mediaTitle(editing) };
+      });
       choose({ aspectRatio: editing.aspectRatio });
       requestAnimationFrame(() => area.current?.focus());
     });
@@ -561,7 +568,8 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
         ...(board ? { board } : {}),
       });
       setText('');
-      if (!board) navigate({ name: 'create' });
+      if (board) onGenerated?.();
+      else navigate({ name: 'create' });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -1058,18 +1066,340 @@ function ChangeVideo({ item, onDone }: { item: MediaItem; onDone: () => void }) 
 // ---------------------------------------------------------------------------
 // On a board
 
-/** Images being made for a board: placeholders at the top of its grid until they land as pins. */
-export function BoardMaking({ board }: { board: string }) {
-  const items = useMedia((s) => s.items);
-  const making = useMemo(() => Object.values(items).filter((i) => i.boardId === board && i.status !== 'ready'), [items, board]);
+/** One generation request rendered inside a board's chat stream so the user can review, iterate, or pin. */
+export function BoardGenerationBatch({
+  board,
+  batch,
+  pins,
+  onEdit,
+  onChat,
+}: {
+  board: Thread;
+  batch: MediaBatch;
+  pins: Pin[];
+  onEdit: (item: MediaItem) => void;
+  onChat: (item: MediaItem) => void;
+}) {
+  const models = useMedia((s) => s.models);
+  const [pinningAll, setPinningAll] = useState(false);
+  const first = batch.items[0]!;
+  const pinnedByMedia = useMemo(() => {
+    const map = new Map<string, Pin>();
+    for (const p of pins) {
+      if (p.source?.mediaId) map.set(p.source.mediaId, p);
+    }
+    return map;
+  }, [pins]);
+  const ready = batch.items.filter((i) => i.status === 'ready');
+  const pendingCount = batch.items.filter((i) => i.status === 'pending').length;
+  const unpinnedReady = ready.filter((i) => !pinnedByMedia.has(i.id));
+  const pinnedCount = ready.length - unpinnedReady.length;
+  const modelLabel = models?.image.find((m) => m.id === first.model)?.label ?? (first.kind === 'video' ? 'Gemini Omni' : first.model);
+  const canPin = !board.archived;
+
+  const pinAll = async () => {
+    if (!canPin || pinningAll || !unpinnedReady.length) return;
+    setPinningAll(true);
+    try {
+      for (const item of unpinnedReady) {
+        await pinImage({ board: board.id, ...pinWhat(item) });
+      }
+    } catch (err) {
+      toast.error({ title: 'Could not pin all images', description: (err as Error).message });
+    } finally {
+      setPinningAll(false);
+    }
+  };
+
+  const summary =
+    pendingCount > 0
+      ? ready.length > 0
+        ? `Making ${pendingCount} more… · ${pinnedCount} pinned`
+        : `Making ${pendingCount === 1 ? '1 image' : `${pendingCount} images`}…`
+      : ready.length === 0
+        ? 'Generation failed'
+        : pinnedCount === 0
+          ? 'Not pinned to board yet'
+          : `${pinnedCount} of ${ready.length} pinned to board`;
+
   return (
-    <>
-      {making.map((i) => (
-        <div key={i.id} className="pin-card create-board-tile">
-          <MediaTile item={i} />
+    <div className="board-gen" role="group" aria-label={mediaTitle(first)}>
+      <div className="board-gen__head">
+        <div className="board-gen__head-text">
+          <div className="board-gen__prompt">{mediaTitle(first)}</div>
+          <div className="board-gen__meta">
+            <span>
+              {modelLabel} · {first.aspectRatio}
+              {first.imageSize ? ` · ${first.imageSize}` : ''}
+            </span>
+            {first.products?.map((name) => (
+              <span key={`p:${name}`} className="board-gen__tag">
+                <Icon name="bag" size={11} />
+                {name}
+              </span>
+            ))}
+            {first.models?.map((name) => (
+              <span key={`m:${name}`} className="board-gen__tag">
+                <Icon name="user" size={11} />
+                {name}
+              </span>
+            ))}
+          </div>
         </div>
-      ))}
-    </>
+        {canPin && ready.length > 1 && unpinnedReady.length > 0 ? (
+          <Button size="slim" variant="secondary" disabled={pinningAll} onClick={() => void pinAll()}>
+            {pinningAll ? 'Pinning…' : 'Pin all'}
+          </Button>
+        ) : null}
+      </div>
+
+      <div className={cx('board-gen__grid', batch.items.length === 1 && 'board-gen__grid--one')}>
+        {batch.items.map((item) => (
+          <BoardGenTile
+            key={item.id}
+            board={board}
+            item={item}
+            pin={pinnedByMedia.get(item.id)}
+            canPin={canPin}
+            onEdit={onEdit}
+            onChat={onChat}
+          />
+        ))}
+      </div>
+
+      <div className="board-gen__foot">
+        <span>{summary}</span>
+        {ready[0] ? (
+          <button
+            type="button"
+            className="board-gen__link cr-focusable"
+            onClick={() => navigate({ name: 'create', item: ready[0]!.id })}
+          >
+            Open in Create
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BoardGenTile({
+  board,
+  item,
+  pin,
+  canPin,
+  onEdit,
+  onChat,
+}: {
+  board: Thread;
+  item: MediaItem;
+  pin: Pin | undefined;
+  canPin: boolean;
+  onEdit: (item: MediaItem) => void;
+  onChat: (item: MediaItem) => void;
+}) {
+  const ready = item.status === 'ready';
+  const video = item.kind === 'video';
+  const poster = useMedia((s) => posterOf(item, s.items));
+  const thumb = useThumb(ready ? poster : undefined);
+  const [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState(false);
+  const full = useFull(ready && viewing ? item.id : undefined);
+  const closeBtn = useRef<HTMLButtonElement>(null);
+  const pinned = Boolean(pin);
+
+  const togglePin = async () => {
+    if (!canPin || busy || !ready) return;
+    setBusy(true);
+    try {
+      if (pin) await unpin(board.id, pin.file);
+      else await pinImage({ board: board.id, ...pinWhat(item) });
+    } catch (err) {
+      toast.error({
+        title: pin ? 'Could not remove the pin' : 'Could not pin to the board',
+        description: (err as Error).message,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!viewing) return;
+    closeBtn.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setViewing(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [viewing]);
+
+  return (
+    <div
+      className={cx('board-gen-tile', `board-gen-tile--${item.status}`, pinned && 'is-pinned', busy && 'is-busy')}
+      style={{ aspectRatio: ratioCss(item.aspectRatio) }}
+    >
+      {item.status === 'pending' ? (
+        <span className="create-tile__making">
+          <Spinner size={12} label="Making" />
+          <span>{video ? 'Making video…' : 'Making…'}</span>
+          <Button
+            size="slim"
+            variant="plain"
+            className="create-tile__cancel"
+            onClick={() => void deleteMedia(item.id).catch((err: Error) => toast.error({ title: 'Could not cancel it', description: err.message }))}
+          >
+            Cancel
+          </Button>
+        </span>
+      ) : item.status === 'failed' ? (
+        <span className="create-tile__failed">
+          <Icon name="alert" size={14} />
+          <span>{item.error ?? 'This one failed.'}</span>
+          <Button
+            size="slim"
+            variant="plain"
+            onClick={() => void deleteMedia(item.id).catch((err: Error) => toast.error({ title: 'Could not remove it', description: err.message }))}
+          >
+            Remove
+          </Button>
+        </span>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="board-gen-tile__preview cr-focusable"
+            aria-label={`Preview ${mediaTitle(item)}`}
+            onClick={() => setViewing(true)}
+          >
+            {thumb ? <img src={thumb} alt="" draggable={false} /> : <span className="create-tile__loading" />}
+            {video ? (
+              <span className="create-tile__badge">
+                <Icon name="play" size={11} />
+                {item.durationSeconds ? `${item.durationSeconds}s` : 'Video'}
+              </span>
+            ) : null}
+          </button>
+
+          {canPin || pinned ? (
+            <Tip content={!canPin ? 'Pinned to board' : pinned ? 'Pinned to board — click to remove' : 'Pin to board'}>
+              <button
+                type="button"
+                className={cx('board-gen-tile__pin cr-focusable', pinned && 'is-pinned')}
+                aria-pressed={pinned}
+                disabled={busy || !canPin}
+                onClick={() => void togglePin()}
+              >
+                {busy ? <Spinner size={11} label="Working" /> : <Icon name={pinned ? 'check' : 'pin'} size={11} />}
+                <span>{pinned ? 'Pinned' : 'Pin'}</span>
+              </button>
+            </Tip>
+          ) : null}
+
+          {!video ? (
+            <div className="board-gen-tile__bar">
+              {!board.archived ? (
+                <button
+                  type="button"
+                  className="board-gen-tile__act cr-focusable"
+                  onClick={() => onEdit(item)}
+                >
+                  Edit
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="board-gen-tile__act cr-focusable"
+                onClick={() => onChat(item)}
+              >
+                Chat
+              </button>
+            </div>
+          ) : null}
+
+          {viewing
+            ? createPortal(
+                <div className="image-lightbox board-gen-lightbox" role="dialog" aria-modal="true" aria-label={mediaTitle(item)} onClick={() => setViewing(false)}>
+                  <IconButton
+                    ref={closeBtn}
+                    icon="close"
+                    label="Close preview"
+                    className="image-lightbox__close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setViewing(false);
+                    }}
+                  />
+                  <div className="board-gen-lightbox__stage" onClick={(e) => e.stopPropagation()}>
+                    {video && full ? (
+                      <video src={full} controls autoPlay loop playsInline />
+                    ) : full || thumb ? (
+                      <img src={full || thumb} alt={mediaTitle(item)} />
+                    ) : (
+                      <Spinner size={14} label="Loading" />
+                    )}
+                    <div className="board-gen-lightbox__actions">
+                      {canPin ? (
+                        <Button
+                          size="slim"
+                          variant={pinned ? 'secondary' : 'primary'}
+                          icon={pinned ? 'check' : 'pin'}
+                          disabled={busy}
+                          onClick={() => void togglePin()}
+                        >
+                          {pinned ? 'Pinned to board' : 'Pin to board'}
+                        </Button>
+                      ) : null}
+                      {!video && !board.archived ? (
+                        <Button
+                          size="slim"
+                          variant="secondary"
+                          icon="edit"
+                          onClick={() => {
+                            setViewing(false);
+                            onEdit(item);
+                          }}
+                        >
+                          Edit
+                        </Button>
+                      ) : null}
+                      {!video ? (
+                        <Button
+                          size="slim"
+                          variant="secondary"
+                          icon="chats"
+                          onClick={() => {
+                            setViewing(false);
+                            onChat(item);
+                          }}
+                        >
+                          Chat about this
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="slim"
+                        variant="tertiary"
+                        icon="arrowUpRight"
+                        onClick={() => {
+                          setViewing(false);
+                          navigate({ name: 'create', item: item.id });
+                        }}
+                      >
+                        Open in Create
+                      </Button>
+                    </div>
+                  </div>
+                </div>,
+                document.body,
+              )
+            : null}
+        </>
+      )}
+    </div>
   );
 }
 

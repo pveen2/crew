@@ -28,7 +28,6 @@ import {
   useApp,
 } from '../store';
 import { addToDraft, shrinkImage } from './attachments';
-import { BoardMaking } from './Create';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
@@ -721,8 +720,6 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const pins = pinsOf(events);
   const picks = useLivePicks(board.id);
   const [starting, setStarting] = useState(false);
-  // Images being made for this board: shown in the grid until they land as pins.
-  const making = useMedia((s) => Object.values(s.items).some((i) => i.boardId === board.id && i.status !== 'ready'));
   const canGenerate = useMedia((s) => Boolean(s.models?.image.length));
   useEffect(() => {
     if (!mediaState().models) void loadMedia('all');
@@ -840,7 +837,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
         <BoardMenu board={board} onRename={() => setRenaming(true)} />
       </PanelHeader>
       <div className={cx('pane-scroll board-scroll', picks.length > 0 && 'board-scroll--with-bar')}>
-        {pins.length === 0 && !making ? (
+        {pins.length === 0 ? (
           <div className="board-empty">
             <Icon name="pin" size={16} />
             <Text variant="bodyLg" weight="medium">
@@ -854,7 +851,6 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           </div>
         ) : (
           <div className="board-grid">
-            <BoardMaking board={board.id} />
             {pins.map((p) => (
               <PinCard key={p.file} board={board} pin={p} picked={picks.includes(p.file)} />
             ))}

@@ -219,6 +219,7 @@ export function useAttachments(initial?: File[]) {
     processing: processing > 0,
     error,
     button,
+    add,
     onPaste,
     dropProps,
     remove: (i: number) => {

@@ -8,6 +8,12 @@ import { apiCall, conductorUrl, fetchBlob } from './store';
 
 export type MediaFilter = 'all' | 'saved' | 'videos';
 
+export interface MediaBatch {
+  jobId: string;
+  createdAt: number;
+  items: MediaItem[];
+}
+
 interface MediaState {
   /** Every item loaded so far, by id (all filters together). */
   items: Record<string, MediaItem>;
@@ -17,11 +23,17 @@ interface MediaState {
   pages: Partial<Record<MediaFilter, { more: boolean; cursor: string | null }>>;
   /** Per filter: a page is on its way. */
   loading: Partial<Record<MediaFilter, boolean>>;
+  /** Per board: its generation history has been loaded once. */
+  boardLoaded: Record<string, boolean>;
+  /** Per board: a board generation fetch is in flight. */
+  boardLoading: Record<string, boolean>;
   error: string | null;
   /** On each board: its chat's composer writes messages, or makes images. */
   boardMode: Record<string, 'chat' | 'generate'>;
-  /** Asked from elsewhere (Change… in the detail view): the image the composer should edit. */
+  /** Asked from elsewhere (Change… in the detail view): the image the Create composer should edit. */
   editing: MediaItem | null;
+  /** Asked from a board's chat output: the image that board's Generate composer should edit. */
+  boardEditing: Record<string, MediaItem | null>;
 }
 
 let state: MediaState = {
@@ -30,9 +42,12 @@ let state: MediaState = {
   counts: { all: 0, saved: 0, videos: 0 },
   pages: {},
   loading: {},
+  boardLoaded: {},
+  boardLoading: {},
   error: null,
   boardMode: {},
   editing: null,
+  boardEditing: {},
 };
 /** Bumped on a fresh start (reconnect): answers to older requests are dropped. */
 let epoch = 0;
@@ -62,6 +77,46 @@ export function mediaOf(items: Record<string, MediaItem>, filter: MediaFilter): 
   return Object.values(items)
     .filter((i) => (filter === 'saved' ? i.saved : filter === 'videos' ? i.kind === 'video' : true))
     .sort((a, b) => b.createdAt - a.createdAt || (a.jobId < b.jobId ? 1 : a.jobId > b.jobId ? -1 : 0) || a.id.localeCompare(b.id));
+}
+
+/** Generations belonging to a board, grouped by request in chronological order (oldest first). */
+export function boardMediaBatches(items: Record<string, MediaItem>, boardId: string): MediaBatch[] {
+  const byJob = new Map<string, MediaItem[]>();
+  for (const item of Object.values(items)) {
+    if (item.boardId !== boardId) continue;
+    const list = byJob.get(item.jobId);
+    if (list) list.push(item);
+    else byJob.set(item.jobId, [item]);
+  }
+  const batches: MediaBatch[] = [];
+  for (const [jobId, list] of byJob) {
+    list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    batches.push({ jobId, createdAt: list[0]!.createdAt, items: list });
+  }
+  batches.sort((a, b) => a.createdAt - b.createdAt || a.jobId.localeCompare(b.jobId));
+  return batches;
+}
+
+/** Loads the generation history for one board so its chat feed always shows past runs. */
+export async function loadBoardMedia(boardId: string, opts: { fresh?: boolean } = {}): Promise<void> {
+  if (!boardId || state.boardLoading[boardId] || (state.boardLoaded[boardId] && !opts.fresh)) return;
+  set((s) => ({ boardLoading: { ...s.boardLoading, [boardId]: true } }));
+  const mine = epoch;
+  try {
+    const q = new URLSearchParams({ board: boardId });
+    const r = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
+    if (mine !== epoch) return;
+    set((s) => ({
+      items: mergePage(s.items, r.items),
+      models: r.models,
+      counts: r.counts,
+      boardLoaded: { ...s.boardLoaded, [boardId]: true },
+      boardLoading: { ...s.boardLoading, [boardId]: false },
+    }));
+  } catch {
+    if (mine !== epoch) return;
+    set((s) => ({ boardLoading: { ...s.boardLoading, [boardId]: false } }));
+  }
 }
 
 /** The first page of a filter (again, with `fresh`), or the next one. */
@@ -102,15 +157,17 @@ function mergePage(items: Record<string, MediaItem>, page: MediaItem[]): Record<
   return out;
 }
 
-/** After a reconnect: the filters opened (or opening) before, from the top again (things finished meanwhile). */
+/** After a reconnect: the filters and boards opened before, from the top again (things finished meanwhile). */
 export async function reloadMedia(): Promise<void> {
   const opened = [...new Set([...Object.keys(state.pages), ...Object.keys(state.loading).filter((f) => state.loading[f as MediaFilter])])] as MediaFilter[];
+  const boards = [...new Set([...Object.keys(state.boardLoaded), ...Object.keys(state.boardLoading).filter((b) => state.boardLoading[b])])];
   // Answers to anything asked before this are dropped, whether or not a page was open.
   epoch += 1;
-  if (!opened.length) return;
+  if (!opened.length && !boards.length) return;
   // From scratch: something a teammate deleted meanwhile must not stay on screen.
-  set({ pages: {}, items: {}, loading: {} });
+  set({ pages: {}, items: {}, loading: {}, boardLoaded: {}, boardLoading: {} });
   for (const f of opened) await loadMedia(f, { fresh: true });
+  for (const b of boards) await loadBoardMedia(b, { fresh: true });
 }
 
 /** An item changed on the conductor (made, failed, saved, deleted). Counts follow along. */
@@ -173,6 +230,10 @@ export function setBoardMode(board: string, mode: 'chat' | 'generate'): void {
 
 export function editInComposer(item: MediaItem | null): void {
   set({ editing: item });
+}
+
+export function editInBoardComposer(board: string, item: MediaItem | null): void {
+  set((s) => ({ boardEditing: { ...s.boardEditing, [board]: item } }));
 }
 
 // ---------------------------------------------------------------------------

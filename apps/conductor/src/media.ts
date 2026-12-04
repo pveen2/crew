@@ -28,7 +28,7 @@ import {
   type ProductPromptCard,
   type VideoResolution,
 } from '@crew/kit/media';
-import type { DeriveMediaRequest, GenerateImagesRequest, MediaCounts, MediaItem, MediaModels, MediaRef, MediaTask, PinRequest, PinResponse, ServerMessage } from '@crew/protocol';
+import type { DeriveMediaRequest, GenerateImagesRequest, MediaCounts, MediaItem, MediaModels, MediaRef, MediaTask, ServerMessage } from '@crew/protocol';
 import { paths } from './config.ts';
 import type { ResolvedGenerationReferences } from './references.ts';
 
@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS media_jobs_created ON media_jobs(created_at);
+CREATE INDEX IF NOT EXISTS media_jobs_board ON media_jobs(board_id, created_at);
 CREATE TABLE IF NOT EXISTS media (
   id TEXT PRIMARY KEY,
   job_id TEXT NOT NULL REFERENCES media_jobs(id),
@@ -124,11 +125,9 @@ interface Job {
 
 export interface MediaDeps {
   broadcast(msg: ServerMessage): void;
-  /** Pins a finished item to its board. */
-  pin(req: PinRequest, by: string | null): Promise<PinResponse>;
   /** A pin's bytes on a board (undefined: no such board or pin). */
   boardFile(boardId: string, file: string): { mime: string; data: Buffer } | undefined;
-  /** Whether results can go on this board: it exists and is open. */
+  /** Whether results can be generated for this board: it exists and is open. */
   boardOpen(boardId: string): boolean;
   /** Resolves selected model IDs and Shopify product GIDs into role-specific images and facts. */
   resolveReferences?: (
@@ -186,13 +185,14 @@ export class Media {
   // Reading
 
   /** Newest first, a page of requests at a time. `before`: the `cursor` of the last page. */
-  list(opts: { filter?: 'all' | 'saved' | 'videos'; before?: string } = {}): { items: MediaItem[]; more: boolean; cursor: string | null } {
+  list(opts: { filter?: 'all' | 'saved' | 'videos'; before?: string; board?: string } = {}): { items: MediaItem[]; more: boolean; cursor: string | null } {
     const match = opts.filter === 'saved' ? 'AND m.saved = 1' : opts.filter === 'videos' ? "AND j.kind = 'video'" : '';
     const [at, id] = (opts.before ?? '').split('|');
+    const boardCond = opts.board ? 'AND j.board_id = ?' : '';
     const cursor = at && id ? 'AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))' : '';
-    const params: SQLInputValue[] = at && id ? [Number(at), Number(at), id] : [];
+    const params: SQLInputValue[] = [...(opts.board ? [opts.board] : []), ...(at && id ? [Number(at), Number(at), id] : [])];
     const jobs = this.all(
-      `SELECT j.id, j.created_at FROM media_jobs j WHERE EXISTS (SELECT 1 FROM media m WHERE m.job_id = j.id AND m.deleted = 0 ${match}) ${cursor}
+      `SELECT j.id, j.created_at FROM media_jobs j WHERE EXISTS (SELECT 1 FROM media m WHERE m.job_id = j.id AND m.deleted = 0 ${match}) ${boardCond} ${cursor}
        ORDER BY j.created_at DESC, j.id DESC LIMIT ?`,
       ...params,
       PAGE_JOBS + 1,
@@ -517,11 +517,6 @@ export class Media {
     const item = this.item(id);
     if (!item) return;
     this.deps.broadcast({ kind: 'media', item });
-    if (job.boardId) {
-      await this.deps
-        .pin({ board: job.boardId, media: id, source: { mediaId: id, ...(job.prompt ? { prompt: job.prompt.slice(0, 200) } : {}) } }, job.by)
-        .catch((err: Error) => console.warn(`[media] could not pin ${id} to ${job.boardId}: ${err.message}`));
-    }
   }
 
   private failed(id: string, err: unknown): void {
