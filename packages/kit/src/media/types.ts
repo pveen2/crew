@@ -17,6 +17,7 @@ export interface ImageRef {
 /** Verified product facts supplied alongside packshots so labels and proportions stay true. */
 export interface ProductPromptCard {
   name: string;
+  handle?: string;
   size?: string;
   format?: string;
   labelText?: string;

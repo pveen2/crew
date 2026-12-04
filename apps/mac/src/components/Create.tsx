@@ -388,6 +388,7 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
   const online = useApp((s) => s.connection === 'online');
   const allProducts = useReferences((s) => s.products);
   const allModels = useReferences((s) => s.models);
+  const modelsLoaded = useReferences((s) => s.modelsLoaded);
   const pendingPick = useReferences((s) => s.pendingPick);
   const refMentions = useReferenceMentions();
   const [text, setText] = useState('');
@@ -422,6 +423,16 @@ export function GenerateComposer({ board, autoFocus }: { board?: string; autoFoc
     () => selectedModelIds.map((id) => allModels.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => Boolean(m)),
     [selectedModelIds, allModels],
   );
+
+  // If a teammate deletes a model the user had picked, warn explicitly instead of silently dropping it.
+  useEffect(() => {
+    if (!modelsLoaded || !pickedModelIds.length) return;
+    const valid = pickedModelIds.filter((id) => allModels.some((m) => m.id === id));
+    if (valid.length < pickedModelIds.length) {
+      setPickedModelIds(valid);
+      setError('A selected model was deleted. Pick another model or review your prompt before generating.');
+    }
+  }, [modelsLoaded, allModels, pickedModelIds]);
 
   // "Use in Create" from the Products or Models page pre-selects that reference.
   useEffect(() => {

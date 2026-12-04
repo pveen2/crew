@@ -432,6 +432,8 @@ export class Runtime {
   private readonly titleJobs = new Map<string, AbortController>();
   /** Owner messages still waiting for their turn, by message event id. */
   private readonly queuedMessages = new Map<number, QueuedMessage>();
+  /** Exact submitted reference IDs for held messages, by event id, so Go ahead uses the chosen model/product IDs. */
+  private readonly heldRefIds = new Map<number, { products?: string[]; models?: string[] }>();
   private readonly queues = new Map<string, Promise<unknown>>();
   /** Turns waiting to start, per session. */
   private readonly pending = new Map<string, number>();
@@ -730,6 +732,35 @@ export class Runtime {
     return [...new Set(held.flatMap((e) => (e.type === 'message' ? (e.mentions ?? []) : [])))];
   }
 
+  /**
+   * Resolves references for a specific batch of held messages: uses the exact model/product IDs
+   * submitted with each held message when known (so a deleted-and-replaced slug cannot attach
+   * the wrong portrait), falling back to free-text resolution only after a conductor restart.
+   */
+  private async resolveHeldBatch(threadId: string, batch: CrewEvent[]): Promise<ResolvedChatReferences> {
+    if (!batch.length) return { products: [], models: [] };
+    const knownProducts: string[] = [];
+    const knownModels: string[] = [];
+    const fallbackTexts: string[] = [];
+    for (const h of batch) {
+      const saved = this.heldRefIds.get(h.id);
+      if (saved) {
+        for (const p of saved.products ?? []) if (!knownProducts.includes(p)) knownProducts.push(p);
+        for (const m of saved.models ?? []) if (!knownModels.includes(m)) knownModels.push(m);
+      } else if (h.type === 'message' && h.text) {
+        fallbackTexts.push(h.text);
+      }
+    }
+    const fromIds =
+      knownProducts.length || knownModels.length
+        ? await this.references.resolveForChat(knownModels, knownProducts, { strict: false })
+        : { products: [], models: [] };
+    const fromText = fallbackTexts.length
+      ? await this.references.resolveFromText(fallbackTexts.join('\n'), await this.mentionExclusions(threadId))
+      : { products: [], models: [] };
+    return mergeResolvedReferences(fromIds, fromText);
+  }
+
   /** Go ahead: the agent stops waiting and reads what it held off on. */
   async releaseHeld(threadId: string, by: string | null): Promise<{ sessionId: string }> {
     const thread = this.store.thread(threadId);
@@ -738,26 +769,37 @@ export class Runtime {
     const session = this.store.session(thread.rootSessionId)!;
     const initialHeld = this.store.heldMessages(threadId, session.id);
     if (!initialHeld.length) return { sessionId: session.id };
-    const heldText = initialHeld.map((e) => (e.type === 'message' ? e.text : '')).join('\n');
-    const excludeTokens = await this.mentionExclusions(threadId);
-    const resolvedRefs = await this.references.resolveFromText(heldText, excludeTokens);
+    const targetIds = new Set(initialHeld.map((h) => h.id));
+    const resolvedRefs = await this.resolveHeldBatch(threadId, initialHeld);
 
-    // Re-check thread state and held messages synchronously after awaiting lookup so concurrent
-    // releases cannot deliver the same held message twice and an archived thread never starts a turn.
+    // Re-check thread state and live held messages synchronously after awaiting lookup:
+    // only release messages that were part of the resolved batch and are still held.
     const liveThread = this.store.thread(threadId);
     if (!liveThread) throw new Error(`No thread ${threadId}`);
     if (liveThread.archived) throw new Error('This thread is closed.');
-    const held = this.store.heldMessages(threadId, session.id);
+    const liveHeld = this.store.heldMessages(threadId, session.id);
+    const held = liveHeld.filter((h) => targetIds.has(h.id));
     if (!held.length) return { sessionId: session.id };
 
-    const refContext = saveReferenceContext(threadId, resolvedRefs);
-    for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    // If a subset of the original batch was already released concurrently, keep only references
+    // for the remaining batch; otherwise use the pre-resolved batch directly.
+    const batchRefs = held.length === initialHeld.length ? resolvedRefs : await this.resolveHeldBatch(threadId, held);
+    // Final synchronous guard if we had to re-resolve a shrunk subset.
+    const finalLive = held.length === initialHeld.length ? held : this.store.heldMessages(threadId, session.id).filter((h) => targetIds.has(h.id));
+    if (!finalLive.length) return { sessionId: session.id };
+    if (this.store.thread(threadId)?.archived) throw new Error('This thread is closed.');
+
+    const refContext = saveReferenceContext(threadId, batchRefs);
+    for (const h of finalLive) {
+      this.heldRefIds.delete(h.id);
+      this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    }
     const who = by ? this.nameOf(by) : 'The owner';
     const prompt =
-      `${this.heldSummary(held)}\n\n${who} asked you to go ahead without waiting for an answer.` +
+      `${this.heldSummary(finalLive)}\n\n${who} asked you to go ahead without waiting for an answer.` +
       refContext.note +
       (liveThread.board ? this.boardNote(threadId) : '');
-    const images = [...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
+    const images = [...finalLive.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
   }
@@ -1305,9 +1347,13 @@ export class Runtime {
       const attachmentsHeld = [...saveAttachments(threadId, uploads), ...pinAtts];
       takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
-      this.emit(session, null, {
+      const heldEvent = this.emit(session, null, {
         type: 'message', role: 'user', text: heldText, from: 'owner', ...(by ? { by } : {}), ...(mentions.length ? { mentions } : {}), delivery: 'held',
         ...(attachmentsHeld.length ? { attachments: attachmentsHeld } : {}),
+      });
+      this.heldRefIds.set(heldEvent.id, {
+        ...(opts.products?.length ? { products: opts.products } : {}),
+        ...(opts.models?.length ? { models: opts.models } : {}),
       });
       if (by) this.notifyMentions(session, by, mentions, heldText);
       this.refreshThread(threadId);
@@ -1317,16 +1363,12 @@ export class Runtime {
     // Resolve tagged references BEFORE mutating state (saving attachments, resolving questions, or
     // releasing held messages), then re-check that the thread is still open synchronously below.
     const initialHeld = session.depth === 0 ? this.store.heldMessages(threadId, session.id) : [];
+    const targetHeldIds = new Set(initialHeld.map((h) => h.id));
     const directRefs =
       opts.products?.length || opts.models?.length
         ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? [])
         : { products: [], models: [] };
-    const heldRefs = initialHeld.length
-      ? await this.references.resolveFromText(
-          initialHeld.map((e) => (e.type === 'message' ? e.text : '')).join('\n'),
-          await this.mentionExclusions(threadId),
-        )
-      : { products: [], models: [] };
+    const heldRefs = initialHeld.length ? await this.resolveHeldBatch(threadId, initialHeld) : { products: [], models: [] };
 
     // Re-check thread & session synchronously after awaiting lookups: if the thread was archived
     // while Shopify responded, refuse the send cleanly with no side effects.
@@ -1363,12 +1405,13 @@ export class Runtime {
     // With several people in the thread the agent is told who wrote, and what it held off on.
     const multi = Boolean(by) && this.store.peopleOfThread(threadId).length > 1;
     const sender = multi && by ? this.nameOf(by) : 'The owner';
-    const held = session.depth === 0 ? this.store.heldMessages(threadId, session.id) : [];
+    // Only release held messages that belong to the resolved batch and are still held.
+    const held = session.depth === 0 ? this.store.heldMessages(threadId, session.id).filter((h) => targetHeldIds.has(h.id)) : [];
     // What it held off on comes first, for an answer to its question too.
     const heldNote = held.length ? `${this.heldSummary(held)}\n\nThen ` : '';
     const wrote = heldNote ? `${multi ? sender : 'the owner'} wrote:\n\n` : multi ? `${sender} wrote:\n\n` : '';
     const quietNote = multi && !question ? `\n\n(Several people work in this thread. If this is people talking to each other and nothing is asked of you, answer with exactly ${QUIET} and nothing else.)` : '';
-    const activeHeldRefs = held.length ? heldRefs : { products: [], models: [] };
+    const activeHeldRefs = held.length === initialHeld.length && held.length > 0 ? heldRefs : { products: [], models: [] };
     const resolvedRefs = mergeResolvedReferences(directRefs, activeHeldRefs);
     const refContext = saveReferenceContext(threadId, resolvedRefs);
 
@@ -1382,7 +1425,10 @@ export class Runtime {
       refNote +
       (liveThread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     const promptOf = (t: string) => buildPrompt(t, refContext.note);
-    for (const h of held) this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    for (const h of held) {
+      this.heldRefIds.delete(h.id);
+      this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
+    }
     const prompt = promptOf(text);
     // Images from the messages it held off on come along, plus any tagged reference images.
     const baseImages = [
@@ -1700,10 +1746,16 @@ export class Runtime {
       if (q) {
         this.queuedMessages.delete(q.eventId);
         if (q.removed) return this.skipTurn(sessionId, { ...opts, quiet: true });
+        if (this.shuttingDown) return this.skipTurn(sessionId, turnOpts, q.prompt(q.text));
         if (q.edited && q.resolveEdited) {
-          const resolved = await q.resolveEdited(q.text);
-          prompt = resolved.prompt;
-          turnOpts = { ...opts, images: resolved.images };
+          try {
+            const resolved = await q.resolveEdited(q.text);
+            prompt = resolved.prompt;
+            turnOpts = { ...opts, images: resolved.images };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            prompt = q.prompt(q.text) + `\n\n[Note: could not update tagged references for this edited message (${msg}).]`;
+          }
         } else {
           prompt = q.prompt(q.text);
         }
@@ -2710,7 +2762,8 @@ export class Runtime {
     for (const c of this.titleJobs.values()) c.abort();
     const pending = [...this.running.values()];
     for (const r of pending) r.controller.abort('shutdown' satisfies AbortReason);
-    await Promise.race([Promise.allSettled(pending.map((r) => r.done)), new Promise((r) => setTimeout(r, 8000))]);
+    const waiting = [...pending.map((r) => r.done), ...this.queues.values()];
+    await Promise.race([Promise.allSettled(waiting), new Promise((r) => setTimeout(r, 8000))]);
     // Anything still marked running is picked up by recover() on the next start.
   }
 }

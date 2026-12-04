@@ -26,7 +26,7 @@ const PRODUCT_ROLE_RULES =
 
 /** Verified product facts block included alongside product packshots. */
 export function productCardText(product: ProductPromptCard): string {
-  const parts = [product.name];
+  const parts = [product.handle ? `${product.name} (@${product.handle})` : product.name];
   if (product.size) parts.push(`Net contents: ${product.size}`);
   if (product.format) parts.push(`Format: ${product.format}`);
   if (product.packDimensions) {

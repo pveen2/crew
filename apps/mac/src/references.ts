@@ -68,9 +68,9 @@ export async function loadProducts(opts: { refresh?: boolean } = {}): Promise<vo
     const q = opts.refresh ? '?refresh=1' : '';
     const r = await apiCall<ProductsResponse>('GET', `/api/products${q}`);
     if (mine !== epoch) return;
-    // Only stamp productsFetchedAt when the lookup succeeded cleanly (no error with empty products),
-    // so failed initial loads automatically retry the next time a picker or view opens.
-    const ok = !r.error || r.products.length > 0;
+    // Only stamp productsFetchedAt when the lookup succeeded cleanly without error,
+    // so failed refreshes (even with stale fallback data) automatically retry on next open.
+    const ok = !r.error;
     set({
       products: r.products,
       productsStore: r.store,
@@ -204,10 +204,11 @@ export function productThumbUrl(url: string | undefined, width = 240): string {
 // ---------------------------------------------------------------------------
 // @mention parsing helpers shared across Chat and Create
 
-/** Matches `@token` tokens in text (at start or after whitespace/non-word, never inside emails). */
+/** Matches `@token` tokens in text (skipping leading quoted reply blocks and email addresses). */
 function extractAtTokens(text: string): string[] {
+  const body = text.replace(/^(?:[ \t]*>.*(?:\n|$)|[ \t]*\n)+/, '');
   const out: string[] = [];
-  for (const m of text.matchAll(/(?:^|[^\w@])@([\w-]+)(?=$|[^\w-])/g)) {
+  for (const m of body.matchAll(/(?:^|[^\w@])@([\w-]+)(?=$|[^\w-])/g)) {
     const tok = m[1]?.toLowerCase();
     if (tok && !out.includes(tok)) out.push(tok);
   }

@@ -55,6 +55,7 @@ describe('prompt', () => {
         productCards: [
           {
             name: 'Natural Deodorant',
+            handle: 'deodorant',
             size: '50 ml',
             format: 'matte bottle',
             labelText: 'WAKEY DEO',
@@ -64,7 +65,7 @@ describe('prompt', () => {
       }),
     );
     assert.match(out, /multi-view turnaround sheets/);
-    assert.match(out, /Natural Deodorant/);
+    assert.match(out, /Natural Deodorant \(@deodorant\)/);
     assert.match(out, /112 mm high × 38 mm diameter/);
     assert.match(out, /On-pack words: "WAKEY DEO"/);
     assert.match(out, /Product packshots specify manufactured geometry/);

@@ -1955,7 +1955,7 @@ export function mentionedPeople(text: string, people: Person[] = state.people, m
   }
   let rest = text;
   for (const name of [...byName.keys()].sort((a, b) => b.length - a.length)) {
-    const re = new RegExp(`(^|[^\\w@])@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'gi');
+    const re = new RegExp(`(^|[^\\w@])@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
     if (!re.test(rest)) continue;
     const who = byName.get(name)!;
     if (who.length === 1) out.push(who[0]!.email);
@@ -1971,7 +1971,7 @@ export function leadingPerson(text: string, people: Person[] = state.people, me:
   return people
     .filter((p) => !sameEmail(p.email, me))
     .sort((a, b) => b.name.length - a.name.length)
-    .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w]/.test(lower.charAt(p.name.length + 1)));
+    .find((p) => lower.startsWith('@' + p.name.toLowerCase()) && !/[\w-]/.test(lower.charAt(p.name.length + 1)));
 }
 
 /** Whether a waiting item is for whoever is signed in: tags are only for the person tagged. */

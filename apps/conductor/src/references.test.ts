@@ -159,6 +159,7 @@ describe('References Shopify products', () => {
       assert.equal(gen.productImages.length, 2);
       assert.match(gen.productImages[0]!.label ?? '', /Natural Deodorant.*packshot 1 of 2/);
       assert.match(gen.productImages[1]!.label ?? '', /Natural Deodorant.*packshot 2 of 2/);
+      assert.equal(gen.productCards[0]!.handle, 'natural-deodorant');
       assert.equal(gen.productCards[0]!.labelText, 'WAKEY DEO');
       assert.equal(fetchedUrls.length, 2);
       assert.match(fetchedUrls[0]!, /width=2048/);
@@ -187,6 +188,26 @@ describe('References Shopify products', () => {
       assert.equal(fromText.models[0]!.model.slug, 'emma');
       assert.equal(fromText.products.length, 1);
       assert.equal(fromText.products[0]!.product.handle, 'natural-deodorant');
+      // Leading quoted reply lines are ignored when resolving free-text @ tags.
+      const quoted = await refs.resolveFromText('> Earlier message mentioning @mia\n\nPlease use @emma here.');
+      assert.deepEqual(
+        quoted.models.map((m) => m.model.slug),
+        ['emma'],
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('surfaces Shopify lookup failure warnings even when a model tag also exists', async () => {
+    const failingGraphql = (async () => {
+      throw new Error('Shopify offline');
+    }) as NonNullable<ConstructorParameters<typeof References>[1]['graphql']>;
+    const { refs, cleanup } = setup({ graphql: failingGraphql });
+    try {
+      refs.createModel({ name: 'Emma', photo: { name: 'emma.png', mime: 'image/png', data: PNG_B64 } }, null);
+      const res = await refs.resolveFromText('Use @toner with @emma');
+      assert.ok(res.warnings?.some((w) => /Shopify offline/.test(w)));
     } finally {
       cleanup();
     }

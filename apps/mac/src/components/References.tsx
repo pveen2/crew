@@ -64,7 +64,18 @@ export function useReferenceMentions(): MentionOption[] {
   const models = useReferences((s) => s.models);
 
   useEffect(() => {
-    if (online) void ensureReferences();
+    if (!online) return;
+    void ensureReferences();
+    // Re-check product freshness (5m TTL inside loadProducts) when returning to the window.
+    const refreshIfStale = () => {
+      if (document.visibilityState === 'visible') void loadProducts();
+    };
+    window.addEventListener('focus', refreshIfStale);
+    document.addEventListener('visibilitychange', refreshIfStale);
+    return () => {
+      window.removeEventListener('focus', refreshIfStale);
+      document.removeEventListener('visibilitychange', refreshIfStale);
+    };
   }, [online]);
 
   return useMemo<MentionOption[]>(() => {

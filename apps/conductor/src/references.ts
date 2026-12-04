@@ -335,6 +335,7 @@ export class References {
         productNames.push(product.title);
         productCards.push({
           name: product.title,
+          handle: product.handle,
           ...(product.size ? { size: product.size } : {}),
           ...(product.format ? { format: product.format } : {}),
           ...(product.labelText ? { labelText: product.labelText } : {}),
@@ -455,8 +456,10 @@ export class References {
    * on a shared handle, and tokens in `excludeTokens` (agents/people) are skipped.
    */
   async resolveFromText(text: string, excludeTokens?: ReadonlySet<string>): Promise<ResolvedChatReferences> {
+    // Strip leading markdown blockquotes (quoted replies from earlier messages) so tags inside quotes are not activated.
+    const body = text.replace(/^(?:[ \t]*>.*(?:\n|$)|[ \t]*\n)+/, '');
     const tokens: string[] = [];
-    for (const m of text.matchAll(/(?:^|[^\w@])@([\w-]+)(?=$|[^\w-])/g)) {
+    for (const m of body.matchAll(/(?:^|[^\w@])@([\w-]+)(?=$|[^\w-])/g)) {
       const tok = m[1]?.toLowerCase();
       if (tok && !excludeTokens?.has(tok) && !tokens.includes(tok)) tokens.push(tok);
     }
@@ -471,6 +474,7 @@ export class References {
 
     const productIds: string[] = [];
     const modelIds: string[] = [];
+    const unresolved: string[] = [];
     for (const tok of tokens) {
       const pid = productByHandle.get(tok);
       if (pid) {
@@ -478,12 +482,26 @@ export class References {
         continue;
       }
       const mid = modelBySlug.get(tok);
-      if (mid && !modelIds.includes(mid)) modelIds.push(mid);
+      // If Shopify lookup failed with no cached products, do not attach a model that might be shadowing a product
+      // without surfacing the lookup error; still resolve clearly non-colliding models if Shopify has no error.
+      if (mid && !(error && !products.length)) {
+        if (!modelIds.includes(mid)) modelIds.push(mid);
+        continue;
+      }
+      unresolved.push(tok);
     }
+
+    const extraWarnings: string[] = [];
+    if (error && (unresolved.length || !products.length)) {
+      extraWarnings.push(`Shopify product lookup failed while resolving @ tags (${error}).`);
+    }
+
     if (!modelIds.length && !productIds.length) {
-      return error ? { products: [], models: [], warnings: [`Shopify product lookup failed while resolving @ tags (${error}).`] } : { products: [], models: [] };
+      return extraWarnings.length ? { products: [], models: [], warnings: extraWarnings } : { products: [], models: [] };
     }
-    return this.resolveForChat(modelIds, productIds, { strict: false });
+    const resolved = await this.resolveForChat(modelIds, productIds, { strict: false });
+    const warnings = [...(resolved.warnings ?? []), ...extraWarnings];
+    return warnings.length ? { ...resolved, warnings } : resolved;
   }
 
   async downloadProductImage(url: string): Promise<{ mime: string; data: Buffer }> {
