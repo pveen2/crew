@@ -226,6 +226,7 @@ export function PinButton({
   className,
   style,
   onBusy,
+  showTarget,
 }: {
   what: () => Promise<PinWhat>;
   /** A name for a new board: where the image is (the doc's or thread's title). */
@@ -233,6 +234,8 @@ export function PinButton({
   className?: string;
   style?: CSSProperties;
   onBusy?: (busy: boolean) => void;
+  /** Write out where it pins ("Pin to Launch") instead of just "Pin": where there is room for it. */
+  showTarget?: boolean;
 }) {
   const threads = useApp((s) => s.threads);
   const boards = boardList(threads);
@@ -282,7 +285,7 @@ export function PinButton({
           onClick={() => (last ? void pinTo({ board: last.id }) : setMenuOpen(true))}
         >
           <Icon name="pin" size={13} />
-          {busy ? 'Pinning…' : 'Pin'}
+          <span className="pin-button__label">{busy ? 'Pinning…' : showTarget ? mainLabel : 'Pin'}</span>
         </button>
       </Tip>
       <Menu open={menuOpen} onOpenChange={setMenuOpen} onAction={(v) => (v === NEW_BOARD ? setNaming(true) : void pinTo({ board: String(v) }))}>

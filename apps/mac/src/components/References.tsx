@@ -236,6 +236,7 @@ function ProductCard({ product, onUse }: { product: ProductReference; onUse: () 
             <Icon name="bag" size={16} />
           </span>
         )}
+        {product.packshots.length ? <UseInCreate name={product.title} onUse={onUse} /> : null}
         {product.packshots.length > 0 ? (
           <span className="ref-card__badge">
             {product.hasStudioPackshots
@@ -255,12 +256,19 @@ function ProductCard({ product, onUse }: { product: ProductReference; onUse: () 
           </Text>
         ) : null}
       </div>
-      <div className="ref-card__footer">
-        <Button size="slim" variant="secondary" icon="sparkle" disabled={!product.packshots.length} onClick={onUse}>
-          Use in Create
-        </Button>
-      </div>
     </article>
+  );
+}
+
+/** The whole picture is the button; "Use in Create" shows on it while hovered or focused. */
+function UseInCreate({ name, onUse }: { name: string; onUse: () => void }) {
+  return (
+    <button type="button" className="ref-card__use cr-focusable" aria-label={`Use ${name} in Create`} onClick={onUse}>
+      <span className="ref-card__use-pill">
+        <Icon name="sparkle" size={12} />
+        Use in Create
+      </span>
+    </button>
   );
 }
 
@@ -488,6 +496,8 @@ function ModelCard({ model, onUse }: { model: ModelReference; onUse: () => void 
     <article className="ref-card">
       <div className="ref-card__media">
         {thumb ? <img src={thumb} alt={model.name} draggable={false} /> : <span className="ref-card__empty"><Spinner size={14} label="Loading" /></span>}
+        <UseInCreate name={model.name} onUse={onUse} />
+        <IconButton icon="trash" iconSize={13} label={busy ? `Deleting ${model.name}…` : `Delete ${model.name}`} className="ref-card__delete" disabled={busy} onClick={() => void remove()} />
       </div>
       <div className="ref-card__body">
         <Text variant="bodyMd" weight="medium" truncate>
@@ -499,12 +509,6 @@ function ModelCard({ model, onUse }: { model: ModelReference; onUse: () => void 
             {model.notes}
           </Text>
         ) : null}
-      </div>
-      <div className="ref-card__footer">
-        <Button size="slim" variant="secondary" icon="sparkle" onClick={onUse}>
-          Use in Create
-        </Button>
-        <IconButton icon="trash" iconSize={13} label={`Delete ${model.name}`} disabled={busy} onClick={() => void remove()} />
       </div>
     </article>
   );
@@ -746,20 +750,23 @@ export function SelectedReferenceChips({
 }) {
   return (
     <>
+      {/* A pill with the whole name: a product or model is picked by name, not by how it looks. */}
       {models.map((m) => (
-        <span key={`m:${m.id}`} className="attach-thumb create-ref create-ref--model" title={`Model: ${m.name} (@${m.slug})`}>
-          <ModelThumbImg id={m.id} />
-          <span className="create-ref__label">{m.name}</span>
-          <IconButton icon="close" iconSize={12} label={`Remove model ${m.name}`} className="attach-remove" onClick={() => onRemoveModel(m)} />
+        <span key={`m:${m.id}`} className="ref-chip" title={`Model: ${m.name} (@${m.slug})`}>
+          <span className="ref-chip__thumb">
+            <ModelThumbImg id={m.id} />
+          </span>
+          <span className="ref-chip__name">{m.name}</span>
+          <IconButton icon="close" iconSize={12} label={`Remove model ${m.name}`} className="ref-chip__remove" onClick={() => onRemoveModel(m)} />
         </span>
       ))}
       {products.map((p) => {
-        const thumb = productThumbUrl(p.image?.url, 160);
+        const thumb = productThumbUrl(p.image?.url, 96);
         return (
-          <span key={`p:${p.id}`} className="attach-thumb create-ref create-ref--product" title={`Product: ${p.title} (@${p.handle})`}>
-            {thumb ? <img src={thumb} alt="" draggable={false} /> : <Icon name="bag" size={16} />}
-            <span className="create-ref__label">{p.title}</span>
-            <IconButton icon="close" iconSize={12} label={`Remove product ${p.title}`} className="attach-remove" onClick={() => onRemoveProduct(p)} />
+          <span key={`p:${p.id}`} className="ref-chip" title={`Product: ${p.title} (@${p.handle})`}>
+            <span className="ref-chip__thumb">{thumb ? <img src={thumb} alt="" draggable={false} /> : <Icon name="bag" size={12} />}</span>
+            <span className="ref-chip__name">{p.title}</span>
+            <IconButton icon="close" iconSize={12} label={`Remove product ${p.title}`} className="ref-chip__remove" onClick={() => onRemoveProduct(p)} />
           </span>
         );
       })}

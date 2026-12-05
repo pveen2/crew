@@ -5184,8 +5184,7 @@ body,
 .create-save:hover {
   background: var(--cr-color-bg-overlay-control-hover);
 }
-.create-save.is-saved .cr-icon path,
-.create-action.is-saved .cr-icon path {
+.create-save.is-saved .cr-icon path {
   fill: currentColor;
 }
 .create-off,
@@ -5225,6 +5224,18 @@ body,
   flex-direction: column;
   gap: var(--cr-space-200);
   min-width: 0;
+  container-type: inline-size;
+}
+/* Narrow (a board's chat): model, settings and Generate get their own row instead of wrapping
+   one by one under the reference buttons. */
+@container (max-width: 560px) {
+  .create-composer .cr-composer__bar {
+    flex-wrap: wrap;
+    row-gap: var(--cr-space-150);
+  }
+  .create-composer .create-settings {
+    flex: 1 0 100%;
+  }
 }
 .create-composer .cr-composer--tall textarea {
   min-height: calc(var(--cr-height-control-xl) * 1.5);
@@ -5243,8 +5254,37 @@ body,
 .create-settings .cr-button {
   margin-left: var(--cr-space-100);
 }
+/* Shape, how many and size: one popover from one chip. */
+.create-output-pop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-300);
+  padding: var(--cr-space-300);
+}
+.create-output-pop__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cr-space-100);
+}
+.create-output-pop__row .create-side-label {
+  padding: 0;
+}
+.create-output-pop .cr-segmented {
+  display: flex;
+}
+.create-output-pop .cr-segmented__item {
+  flex: 1 1 0;
+}
+/* One row that scrolls sideways: however many are picked, the composer keeps its height. */
 .create-refs {
-  padding: 0 var(--cr-space-100);
+  align-items: center;
+  flex-wrap: nowrap;
+  padding: 2px var(--cr-space-100);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.create-refs > * {
+  flex: 0 0 auto;
 }
 .create-ref {
   width: 52px;
@@ -5258,7 +5298,10 @@ body,
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 1px 0;
+  padding: 1px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: var(--cr-color-bg-overlay-control);
   color: var(--cr-color-text-on-overlay);
   font-size: 10px;
@@ -5322,6 +5365,54 @@ body,
   box-shadow: 0 8px 30px var(--cr-black-alpha-06);
   object-fit: contain;
 }
+/* The detail header: back chevron, "All / title", and one stepper with where you are. */
+.create-crumbs {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  min-width: 0;
+  margin-left: calc(-1 * var(--cr-space-100));
+}
+.create-crumbs__parent {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cr-color-text-tertiary);
+  font: inherit;
+  font-size: var(--cr-font-size-350);
+  font-weight: var(--cr-font-weight-medium);
+  cursor: default;
+}
+.create-crumbs__parent:hover {
+  color: var(--cr-color-text);
+}
+.create-crumbs__sep {
+  flex: 0 0 auto;
+  color: var(--cr-color-border);
+}
+.create-step {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: var(--cr-height-control-sm);
+  border: 1px solid var(--cr-color-border-subtle);
+  border-radius: var(--cr-radius-300);
+}
+.create-step .cr-icon-button {
+  height: 100%;
+  border-radius: 0;
+}
+.create-step__count {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  padding: 0 var(--cr-space-200);
+  border-inline: 1px solid var(--cr-color-border-subtle);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-313);
+  white-space: nowrap;
+}
 .create-detail__side {
   flex: 0 0 300px;
   display: flex;
@@ -5336,9 +5427,63 @@ body,
   flex-direction: column;
   gap: 2px;
 }
+/* Pin (naming its board) and Save, side by side at the top. */
+.create-detail__primary {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-200);
+}
 .create-pin {
-  align-self: flex-start;
-  margin-bottom: var(--cr-space-200);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.create-pin .pin-button__main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pin-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.create-detail__primary .create-save {
+  flex: 0 0 auto;
+  border: 1px solid var(--cr-color-border-subtle);
+  background: var(--cr-color-bg-surface);
+  backdrop-filter: none;
+  color: var(--cr-color-text-secondary);
+  box-shadow: none;
+}
+.create-detail__primary .create-save:focus-visible {
+  box-shadow: var(--cr-focus-ring);
+}
+.create-detail__primary .create-save:hover {
+  background: var(--cr-color-bg-fill-hover);
+  color: var(--cr-color-text);
+}
+.create-detail__primary .create-save.is-saved {
+  color: var(--cr-color-text);
+}
+.create-side-label {
+  padding: 0 var(--cr-space-200) var(--cr-space-100);
+  color: var(--cr-color-text-tertiary);
+  font-size: var(--cr-font-size-275);
+  font-weight: var(--cr-font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+/* Copy and Download at the foot of the panel, Delete apart on the right. */
+.create-detail__utils {
+  display: flex;
+  align-items: center;
+  gap: var(--cr-space-050);
+  margin-top: auto;
+  padding-top: var(--cr-space-300);
+  border-top: 1px solid var(--cr-color-border-subtle);
+}
+.create-delete.cr-icon-button:hover:not(:disabled) {
+  color: var(--cr-color-text-critical);
 }
 .create-action {
   display: flex;
@@ -5432,16 +5577,24 @@ body,
   flex-direction: column;
   gap: var(--cr-space-150);
 }
+.create-versions .create-side-label {
+  padding-left: 0;
+}
+/* One filmstrip that scrolls sideways, instead of rows that wrap. */
 .create-versions__row {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--cr-space-150);
+  padding: 3px;
+  margin: -3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 .create-version {
   position: relative;
+  flex: 0 0 auto;
   display: grid;
   place-items: center;
-  width: 44px;
+  width: 40px;
   padding: 0;
   border: 0;
   border-radius: var(--cr-radius-200);
@@ -5456,13 +5609,22 @@ body,
   height: 100%;
   object-fit: cover;
 }
-.create-version > .cr-icon {
-  position: relative;
-  color: #fff;
-  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.6));
+/* A video among the versions: a small corner badge, not a play button in the middle. */
+.create-version__badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--cr-radius-150);
+  background: var(--cr-color-bg-overlay-control);
+  color: var(--cr-color-text-on-overlay);
 }
 .create-version.is-current {
-  box-shadow: 0 0 0 2px var(--cr-color-text);
+  outline: 2px solid var(--cr-color-text);
+  outline-offset: 2px;
 }
 
 /* Generated batches inside a board's chat stream: review, iterate, or pin to the board. */
@@ -5699,17 +5861,48 @@ body,
 
 /* ------------------------------------------------------------------ references (Products & Models) */
 
-.create-ref__label {
-  padding: 1px 4px;
+/* A picked product or model in the composer: a pill with its whole name. */
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-150);
+  max-width: 220px;
+  height: 32px;
+  padding: 0 var(--cr-space-050) 0 var(--cr-space-075);
+  border: 1px solid var(--cr-color-border-subtle);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-surface);
+  font-size: var(--cr-font-size-313);
+  color: var(--cr-color-text);
+}
+.ref-chip__thumb {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--cr-radius-full);
+  overflow: hidden;
+  background: var(--cr-color-bg-surface-secondary);
+  color: var(--cr-color-text-tertiary);
+}
+.ref-chip__thumb img,
+.ref-chip__thumb .ref-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ref-chip__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: var(--cr-font-weight-medium);
 }
-.create-ref--model {
-  box-shadow: 0 0 0 1.5px var(--cr-color-border-emphasis);
-}
-.create-ref--product {
-  box-shadow: 0 0 0 1.5px var(--cr-color-border-emphasis);
+.ref-chip__remove.cr-icon-button {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--cr-radius-full);
 }
 
 .refs-search {
@@ -5767,6 +5960,8 @@ body,
   overflow: hidden;
 }
 .ref-card__media img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -5775,6 +5970,8 @@ body,
   color: var(--cr-color-text-tertiary);
 }
 .ref-card__badge {
+  pointer-events: none;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
   position: absolute;
   right: var(--cr-space-200);
   bottom: var(--cr-space-200);
@@ -5800,13 +5997,76 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ref-card__footer {
-  margin-top: auto;
+/* The picture is the "Use in Create" button: its pill shows while hovered or focused. */
+.ref-card__use {
+  position: absolute;
+  inset: 0;
   display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--cr-space-300);
+  border: 0;
+  background: linear-gradient(to top, var(--cr-black-alpha-06), transparent 45%);
+  opacity: 0;
+  cursor: default;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.ref-card:hover .ref-card__badge,
+.ref-card:focus-within .ref-card__badge {
+  opacity: 0;
+}
+.ref-card:hover .ref-card__use,
+.ref-card__use:focus-visible,
+.ref-card:has(.ref-card__delete:focus-visible) .ref-card__use {
+  opacity: 1;
+}
+.ref-card__use-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--cr-space-150);
-  padding: 0 var(--cr-space-300) var(--cr-space-300);
+  gap: var(--cr-space-100);
+  height: var(--cr-height-control-sm);
+  padding: 0 var(--cr-space-300);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-surface);
+  color: var(--cr-color-text);
+  box-shadow: var(--cr-shadow-overlay);
+  font-size: var(--cr-font-size-313);
+  font-weight: var(--cr-font-weight-medium);
+}
+.ref-card__use:hover .ref-card__use-pill {
+  background: var(--cr-color-bg-fill-brand);
+  color: var(--cr-color-text-on-fill);
+}
+.ref-card__delete.cr-icon-button {
+  position: absolute;
+  top: var(--cr-space-200);
+  right: var(--cr-space-200);
+  border-radius: var(--cr-radius-full);
+  background: var(--cr-color-bg-overlay-control);
+  backdrop-filter: blur(8px);
+  color: var(--cr-color-text-on-overlay);
+  opacity: 0;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.ref-card:hover .ref-card__delete,
+.ref-card__delete:focus-visible {
+  opacity: 1;
+}
+.ref-card__delete.cr-icon-button:disabled {
+  /* Busy deleting: still the target, so a second click cannot land on Use in Create beneath. */
+  pointer-events: auto;
+  opacity: 1;
+  cursor: progress;
+}
+.ref-card__delete.cr-icon-button:hover:not(:disabled) {
+  background: linear-gradient(var(--cr-color-bg-overlay-control-hover), var(--cr-color-bg-overlay-control-hover)), var(--cr-color-bg-overlay-control);
+  color: var(--cr-color-text-on-overlay);
+}
+@media (hover: none) {
+  .ref-card__use,
+  .ref-card__delete.cr-icon-button {
+    opacity: 1;
+  }
 }
 
 /* Model upload dropzone / form */

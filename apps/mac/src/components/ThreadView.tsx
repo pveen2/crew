@@ -1423,8 +1423,9 @@ const ThreadComposer = memo(function ThreadComposer({
   if (canGenerate && boardMode === 'generate') {
     return (
       <BlockStack gap="200">
-        {modeSwitch}
+        {/* The switch where Chat has it: under the picked pins, right above the composer. */}
         <PickedPins board={threadId} />
+        {modeSwitch}
         <GenerateComposer board={threadId} onGenerated={onSending} />
       </BlockStack>
     );
