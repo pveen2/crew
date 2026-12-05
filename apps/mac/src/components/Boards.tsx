@@ -33,6 +33,7 @@ import {
   type PagePinEvent,
 } from '../store';
 import { addToDraft, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
+import { ImageLightbox } from './ImageZoom';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
@@ -1377,8 +1378,9 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
     requestAnimationFrame(() => zoomBtn.current?.focus());
   };
 
+  // Images open in the zoomable ImageLightbox, which handles its own keys; videos play in a plain dialog.
   useEffect(() => {
-    if (!viewing) return;
+    if (!viewing || !video) return;
     closeBtn.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -1386,7 +1388,7 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
         e.stopPropagation();
         dismiss();
       } else if (e.key === 'Tab') {
-        if (!video || !videoEl.current) {
+        if (!videoEl.current) {
           e.preventDefault();
           closeBtn.current?.focus();
         } else {
@@ -1463,24 +1465,21 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
           </button>
         </Tip>
       </div>
-      {viewing && fullSrc
+      {viewing && fullSrc && !video ? <ImageLightbox src={fullSrc} alt={pin.name} onClose={dismiss} /> : null}
+      {viewing && fullSrc && video
         ? createPortal(
             <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={pin.name} onClick={dismiss}>
               <IconButton
                 ref={closeBtn}
                 icon="close"
-                label={video ? 'Close video' : 'Close image'}
+                label="Close video"
                 className="image-lightbox__close"
                 onClick={(e) => {
                   e.stopPropagation();
                   dismiss();
                 }}
               />
-              {video ? (
-                <video ref={videoEl} src={fullSrc} controls autoPlay loop playsInline onClick={(e) => e.stopPropagation()} />
-              ) : (
-                <img src={fullSrc} alt={pin.name} onClick={(e) => e.stopPropagation()} />
-              )}
+              <video ref={videoEl} src={fullSrc} controls autoPlay loop playsInline onClick={(e) => e.stopPropagation()} />
             </div>,
             document.body,
           )

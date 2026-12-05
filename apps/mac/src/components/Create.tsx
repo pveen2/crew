@@ -49,6 +49,7 @@ import {
   useReferenceMentions,
 } from './References';
 import { addToDraft, mediaSourceKey, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
+import { ImageLightbox, ZoomableImageStage } from './ImageZoom';
 import { age, useNow } from './common';
 
 const FILTER_TITLES: Record<MediaFilter, string> = { all: 'All', saved: 'Saved', videos: 'Videos' };
@@ -820,11 +821,22 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const video = item.kind === 'video';
   const full = useFull(item.status === 'ready' ? item.id : undefined);
   const [making, setMaking] = useState<'video' | 'change' | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const expandBtn = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState('');
   const back = () => navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }) });
   const go = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }), item: to.id });
   const ready = list.filter((i) => i.status === 'ready');
   const at = ready.findIndex((i) => i.id === item.id);
+  const closeFullscreen = () => {
+    setFullscreen(false);
+    requestAnimationFrame(() => expandBtn.current?.focus());
+  };
+
+  // Close fullscreen if stepping onto a video or non-ready item.
+  useEffect(() => {
+    if (fullscreen && (video || item.status !== 'ready')) setFullscreen(false);
+  }, [fullscreen, video, item.status]);
 
   // ← and → step through the grid, Esc goes back to it.
   useEffect(() => {
@@ -942,25 +954,46 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
         </div>
       </PanelHeader>
       <div className="create-detail">
-        <div className="create-detail__stage">
-          {item.status === 'pending' ? (
-            <span className="create-tile__making">
-              <Spinner size={14} label="Making" />
-              {video ? 'Making video, about a minute…' : 'Making…'}
-            </span>
-          ) : item.status === 'failed' ? (
-            <span className="create-tile__failed">
-              <Icon name="alert" size={14} />
-              {item.error}
-            </span>
-          ) : !full ? (
-            <Spinner size={14} label="Loading" />
-          ) : video ? (
-            <video key={full} src={full} controls autoPlay loop playsInline style={{ aspectRatio: ratioCss(item.aspectRatio) }} />
-          ) : (
-            <img src={full} alt={mediaTitle(item)} style={{ aspectRatio: ratioCss(item.aspectRatio) }} />
-          )}
-        </div>
+        {item.status === 'ready' && !video && full ? (
+          <ZoomableImageStage
+            src={full}
+            alt={mediaTitle(item)}
+            resetKey={item.id}
+            aspectRatio={ratioCss(item.aspectRatio)}
+            className="create-detail__stage"
+            keyboard={!fullscreen}
+            onExpand={() => setFullscreen(true)}
+            expandRef={expandBtn}
+          />
+        ) : (
+          <div className="create-detail__stage">
+            {item.status === 'pending' ? (
+              <span className="create-tile__making">
+                <Spinner size={14} label="Making" />
+                {video ? 'Making video, about a minute…' : 'Making…'}
+              </span>
+            ) : item.status === 'failed' ? (
+              <span className="create-tile__failed">
+                <Icon name="alert" size={14} />
+                {item.error}
+              </span>
+            ) : !full ? (
+              <Spinner size={14} label="Loading" />
+            ) : (
+              <video key={full} src={full} controls autoPlay loop playsInline style={{ aspectRatio: ratioCss(item.aspectRatio) }} />
+            )}
+          </div>
+        )}
+        {fullscreen && !video ? (
+          <ImageLightbox
+            src={full || undefined}
+            alt={mediaTitle(item)}
+            resetKey={item.id}
+            onClose={closeFullscreen}
+            onPrev={at > 0 ? () => go(ready[at - 1]) : undefined}
+            onNext={at >= 0 && at < ready.length - 1 ? () => go(ready[at + 1]) : undefined}
+          />
+        ) : null}
         <aside className="create-detail__side">
           {item.status === 'ready' ? (
             <div className="create-detail__primary">
@@ -1360,8 +1393,13 @@ function BoardGenTile({
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState(false);
   const full = useFull(ready && viewing ? item.id : undefined);
+  const previewBtn = useRef<HTMLButtonElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
   const pinned = Boolean(pin);
+  const dismissPreview = () => {
+    setViewing(false);
+    requestAnimationFrame(() => previewBtn.current?.focus());
+  };
 
   const togglePin = async () => {
     if (!canPin || busy || !ready) return;
@@ -1380,18 +1418,18 @@ function BoardGenTile({
   };
 
   useEffect(() => {
-    if (!viewing) return;
+    if (!viewing || !video) return;
     closeBtn.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setViewing(false);
+        dismissPreview();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [viewing]);
+  }, [viewing, video]);
 
   return (
     <div
@@ -1426,6 +1464,7 @@ function BoardGenTile({
       ) : (
         <>
           <button
+            ref={previewBtn}
             type="button"
             className="board-gen-tile__preview cr-focusable"
             aria-label={`Preview ${mediaTitle(item)}`}
@@ -1476,9 +1515,67 @@ function BoardGenTile({
             </div>
           ) : null}
 
-          {viewing
+          {viewing && !video ? (
+            <ImageLightbox
+              src={full || thumb || undefined}
+              alt={mediaTitle(item)}
+              resetKey={item.id}
+              className="board-gen-lightbox"
+              onClose={dismissPreview}
+              footer={
+                <div className="board-gen-lightbox__actions">
+                  {canPin ? (
+                    <Button
+                      size="slim"
+                      variant={pinned ? 'secondary' : 'primary'}
+                      icon={pinned ? 'check' : 'pin'}
+                      disabled={busy}
+                      onClick={() => void togglePin()}
+                    >
+                      {pinned ? 'Pinned to board' : 'Pin to board'}
+                    </Button>
+                  ) : null}
+                  {!board.archived ? (
+                    <Button
+                      size="slim"
+                      variant="secondary"
+                      icon="edit"
+                      onClick={() => {
+                        setViewing(false);
+                        onEdit(item);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="slim"
+                    variant="secondary"
+                    icon="chats"
+                    onClick={() => {
+                      setViewing(false);
+                      onChat(item);
+                    }}
+                  >
+                    Chat about this
+                  </Button>
+                  <Button
+                    size="slim"
+                    variant="tertiary"
+                    icon="arrowUpRight"
+                    onClick={() => {
+                      setViewing(false);
+                      navigate({ name: 'create', item: item.id });
+                    }}
+                  >
+                    Open in Create
+                  </Button>
+                </div>
+              }
+            />
+          ) : viewing
             ? createPortal(
-                <div className="image-lightbox board-gen-lightbox" role="dialog" aria-modal="true" aria-label={mediaTitle(item)} onClick={() => setViewing(false)}>
+                <div className="image-lightbox board-gen-lightbox" role="dialog" aria-modal="true" aria-label={mediaTitle(item)} onClick={dismissPreview}>
                   <IconButton
                     ref={closeBtn}
                     icon="close"
@@ -1486,17 +1583,11 @@ function BoardGenTile({
                     className="image-lightbox__close"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setViewing(false);
+                      dismissPreview();
                     }}
                   />
                   <div className="board-gen-lightbox__stage" onClick={(e) => e.stopPropagation()}>
-                    {video && full ? (
-                      <video src={full} controls autoPlay loop playsInline />
-                    ) : full || thumb ? (
-                      <img src={full || thumb} alt={mediaTitle(item)} />
-                    ) : (
-                      <Spinner size={14} label="Loading" />
-                    )}
+                    {video && full ? <video src={full} controls autoPlay loop playsInline /> : <Spinner size={14} label="Loading" />}
                     <div className="board-gen-lightbox__actions">
                       {canPin ? (
                         <Button
@@ -1507,32 +1598,6 @@ function BoardGenTile({
                           onClick={() => void togglePin()}
                         >
                           {pinned ? 'Pinned to board' : 'Pin to board'}
-                        </Button>
-                      ) : null}
-                      {!video && !board.archived ? (
-                        <Button
-                          size="slim"
-                          variant="secondary"
-                          icon="edit"
-                          onClick={() => {
-                            setViewing(false);
-                            onEdit(item);
-                          }}
-                        >
-                          Edit
-                        </Button>
-                      ) : null}
-                      {!video ? (
-                        <Button
-                          size="slim"
-                          variant="secondary"
-                          icon="chats"
-                          onClick={() => {
-                            setViewing(false);
-                            onChat(item);
-                          }}
-                        >
-                          Chat about this
                         </Button>
                       ) : null}
                       <Button
