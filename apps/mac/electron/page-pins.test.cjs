@@ -66,6 +66,7 @@ describe('sniffMediaMime', () => {
     assert.equal(sniffMediaMime(AVIF), 'image/avif');
     assert.equal(sniffMediaMime(MP4), 'video/mp4');
     assert.equal(sniffMediaMime(WEBM), 'video/webm');
+    assert.equal(sniffMediaMime(Buffer.from('\x00\x00\x00\x14ftypqt  ', 'latin1')), 'video/quicktime');
     assert.equal(sniffMediaMime(Buffer.from([0x49, 0x49, 0x2a, 0x00])), 'image/tiff');
     assert.equal(sniffMediaMime(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), 'image/svg+xml');
     assert.equal(sniffMediaMime(Buffer.from('<!DOCTYPE html><html></html>')), '');

@@ -31,6 +31,7 @@ import type {
   Pin,
   PinRequest,
   PinResponse,
+  PinSource,
   Turn,
   ServerLogin,
 } from '@crew/protocol';
@@ -1556,10 +1557,11 @@ export function ensureThreads(ids: string[]): void {
 async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
   return Promise.all(
     files.map(async (f) => {
+      const mime = normalizeMediaMime(f.type, f.name);
       const bytes = new Uint8Array(await f.arrayBuffer());
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { name: f.name || 'image', mime: f.type, data: btoa(bin) };
+      return { name: f.name || (mime.startsWith('video/') ? 'video' : 'image'), mime, data: btoa(bin) };
     }),
   );
 }
@@ -1577,7 +1579,7 @@ function attachmentBlob(threadId: string, file: string, retried = false): Promis
         headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
         redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
       });
-      if (res.type === 'opaqueredirect' || (res.status === 403 && !res.headers.get('content-type')?.startsWith('image/'))) {
+      if (res.type === 'opaqueredirect' || (res.status === 403 && !/^(image|video)\//.test(res.headers.get('content-type') ?? ''))) {
         const next = retried ? null : await reauth();
         if (next && next.url === target.url && conn?.url === target.url) return attachmentBlob(threadId, file, true);
         throw new Error(SIGNED_OUT);
@@ -1763,12 +1765,71 @@ export async function createBoard(title: string): Promise<Thread> {
   return t;
 }
 
-/** Pins an image to a board (or to a new one: `newBoard`), and remembers that board for next time. */
+/** Normalize media MIME types (including .mov/.m4v and extension fallback when File.type is empty). */
+export function normalizeMediaMime(mime: string, name?: string): string {
+  const clean = (mime || '').split(';')[0]!.trim().toLowerCase();
+  if (clean === 'video/x-m4v' || clean === 'video/m4v') return 'video/mp4';
+  if (clean === 'image/jpg') return 'image/jpeg';
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const dot = (name ?? '').lastIndexOf('.');
+  const ext = dot >= 0 ? (name ?? '').slice(dot + 1).toLowerCase() : '';
+  return (
+    ({
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      pdf: 'application/pdf',
+      mp4: 'video/mp4',
+      m4v: 'video/mp4',
+      webm: 'video/webm',
+      mov: 'video/quicktime',
+    } as Record<string, string>)[ext] ?? clean
+  );
+}
+
+/** Pins an image or video to a board (or to a new one: `newBoard`), and remembers that board for next time. */
 export async function pinImage(req: PinRequest): Promise<PinResponse> {
   const r = await api<PinResponse>('POST', '/api/pins', req);
   keepThread(r.board);
   rememberBoard(r.board.id);
   return r;
+}
+
+/** Pins raw image or video bytes directly (without base64 JSON inflation), so large videos up to 100 MB upload smoothly. */
+export async function pinBlob(
+  req: { board?: string; newBoard?: string; blob: Blob; name: string; mime: string; source?: PinSource },
+  retried = false,
+): Promise<PinResponse> {
+  if (!conn) throw new Error('Not connected to the conductor');
+  const target = conn;
+  const mime = normalizeMediaMime(req.mime, req.name);
+  const q = new URLSearchParams();
+  if (req.board) q.set('board', req.board);
+  if (req.newBoard) q.set('newBoard', req.newBoard);
+  if (req.name) q.set('name', req.name);
+  if (req.source) q.set('source', JSON.stringify(req.source));
+  const res = await fetch(`${target.url}/api/pins?${q}`, {
+    method: 'POST',
+    headers: {
+      ...(target.token && { authorization: `Bearer ${target.token}` }),
+      'content-type': mime || 'application/octet-stream',
+    },
+    body: req.blob,
+    redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
+  });
+  if (res.type === 'opaqueredirect' || (res.status === 403 && !isJson(res))) {
+    const next = retried ? null : await reauth();
+    if (next && next.url === target.url && conn?.url === target.url) return pinBlob(req, true);
+    throw new Error(SIGNED_OUT);
+  }
+  if (!isJson(res)) throw new Error(`The server did not answer (HTTP ${res.status}). Try again in a moment.`);
+  const json = (await res.json()) as PinResponse & { error?: string };
+  if (!res.ok || (json && typeof json === 'object' && 'error' in json && json.error)) throw new Error(json.error ?? `HTTP ${res.status}`);
+  keepThread(json.board);
+  rememberBoard(json.board.id);
+  return json;
 }
 
 export async function unpin(boardId: string, file: string): Promise<void> {
@@ -1805,17 +1866,44 @@ export async function pinFile(boardId: string, pin: Pin): Promise<File> {
   return new File([blob], pin.name || pin.file, { type: pin.mime });
 }
 
+/** Decode a base64 string into a Blob without blowing the call stack on large videos. */
+export function base64Blob(base64: string, mime: string): Blob {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
 /**
- * An image from the web as an upload: through the Mac app (sites rarely let a page read their
- * images), else a plain fetch, which works for sites that allow it.
+ * An image or video from the web as a Blob: through the Mac app (sites rarely let a page read
+ * their media), else a plain fetch, which works for sites that allow it.
  */
-export async function fetchWebMedia(url: string): Promise<AttachmentUpload> {
-  if (window.crewHost?.fetchMedia) return window.crewHost.fetchMedia(url);
+export async function fetchWebMediaBlob(url: string): Promise<{ blob: Blob; name: string; mime: string }> {
+  if (window.crewHost?.fetchMedia) {
+    const got = await window.crewHost.fetchMedia(url);
+    const mime = normalizeMediaMime(got.mime, got.name);
+    return { blob: base64Blob(got.data, mime), name: got.name, mime };
+  }
   const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const blob = await res.blob();
-  const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'image');
-  return { name, mime: blob.type.split(';')[0]!, data: await blobBase64(blob) };
+  const rawName = new URL(url).pathname.split('/').pop() || 'media';
+  let name = rawName;
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {}
+  const mime = normalizeMediaMime(blob.type, name);
+  return { blob, name, mime };
+}
+
+/**
+ * An image or video from the web as an upload: through the Mac app (sites rarely let a page read
+ * their media), else a plain fetch, which works for sites that allow it.
+ */
+export async function fetchWebMedia(url: string): Promise<AttachmentUpload> {
+  if (window.crewHost?.fetchMedia) return window.crewHost.fetchMedia(url);
+  const { blob, name, mime } = await fetchWebMediaBlob(url);
+  return { name, mime, data: await blobBase64(blob) };
 }
 
 /** A blob's bytes as base64 (no data: prefix). */

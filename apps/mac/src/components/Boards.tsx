@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { AttachmentUpload, Pin, PinRequest, Thread } from '@crew/protocol';
+import type { AttachmentUpload, Pin, PinRequest, PinResponse, PinSource, Thread } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input, InputGroup } from '@ui-sdk/react/input';
@@ -11,14 +11,17 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/r
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import {
   attachmentUrl,
+  base64Blob,
   blobBase64,
   boardList,
   clearPinPicks,
   createBoard,
-  fetchWebMedia,
+  fetchWebMediaBlob,
   lastBoardId,
   navigate,
+  normalizeMediaMime,
   openUrl,
+  pinBlob,
   pinFile,
   pinImage,
   pinsOf,
@@ -34,8 +37,17 @@ import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
 
-/** What gets pinned, without the board: a thread's file, or bytes from the web, and where it was. */
-export type PinWhat = Omit<PinRequest, 'board' | 'newBoard'>;
+/** What gets pinned, without the board: a thread's file, a Create item, or raw bytes, and where it was. */
+export type PinWhat =
+  | Omit<PinRequest, 'board' | 'newBoard'>
+  | { blob: { blob: Blob; name: string; mime: string }; source?: PinSource };
+
+function sendPin(target: { board: string } | { newBoard: string }, what: PinWhat): Promise<PinResponse> {
+  if ('blob' in what) {
+    return pinBlob({ ...target, ...what.blob, source: what.source });
+  }
+  return pinImage({ ...what, ...target });
+}
 
 // ---------------------------------------------------------------------------
 // Images
@@ -271,7 +283,7 @@ export function PinButton({
   const pinTo = async (target: { board: string } | { newBoard: string }) => {
     setBusy(true);
     try {
-      const r = await pinImage({ ...(await what()), ...target });
+      const r = await sendPin(target, await what());
       toast({
         title: `Pinned to ${r.board.title}`,
         action: {
@@ -355,16 +367,25 @@ function mediaOf(target: EventTarget | null): HTMLImageElement | HTMLVideoElemen
   return r.width >= MIN_PIN_SIZE && r.height >= MIN_PIN_SIZE ? (el as HTMLImageElement | HTMLVideoElement) : null;
 }
 
-/** What Pin sends for an image in a doc: the thread's file, its inline bytes, or its web address. */
+/** What Pin sends for an image or video in a doc: the thread's file, its inline bytes, or its web address. */
 async function whatOf(el: HTMLImageElement | HTMLVideoElement, source: { threadId?: string; threadTitle?: string; docTitle?: string }): Promise<PinWhat> {
-  const src = (el instanceof HTMLImageElement ? el.currentSrc || el.src : el.currentSrc || el.src || el.querySelector('source')?.src) ?? '';
-  // The thread's own file, unless srcset or <picture> shows another image than the src it belongs to.
-  const file = el.getAttribute(FILE_ATTR);
-  if (file && source.threadId && (!el.currentSrc || el.currentSrc === el.src)) return { from: { threadId: source.threadId, file }, source: { ...source, file } };
+  const isVideo = el instanceof HTMLVideoElement;
+  const sources = isVideo ? [...el.querySelectorAll('source')] : [];
+  const activeSource = isVideo ? (sources.find((s) => s.src && s.src === el.currentSrc) ?? sources.find((s) => s.src)) : undefined;
+  const src = (isVideo ? el.currentSrc || el.src || activeSource?.src : el.currentSrc || el.src) ?? '';
+  // The thread's own file (for <video><source>, prepareHtml puts FILE_ATTR on the <source> element).
+  const directFile = el.getAttribute(FILE_ATTR);
+  const sourceFile = activeSource?.getAttribute(FILE_ATTR) ?? sources.find((s) => s.hasAttribute(FILE_ATTR))?.getAttribute(FILE_ATTR);
+  const file = isVideo ? (directFile || sourceFile) : directFile && (!el.currentSrc || el.currentSrc === el.src) ? directFile : null;
+  if (file && source.threadId) return { from: { threadId: source.threadId, file }, source: { ...source, file } };
   const data = /^data:([\w/+.-]+);base64,(.*)$/s.exec(src);
-  if (data) return { upload: { name: el.getAttribute('alt') || 'image', mime: data[1]!, data: data[2]! }, source };
-  if (/^https?:/i.test(src)) return { upload: await fetchWebMedia(src), source: { ...source, url: src } };
-  throw new Error('This image cannot be pinned from here.');
+  if (data) {
+    const mime = normalizeMediaMime(data[1]!);
+    const name = el.getAttribute('alt') || (isVideo ? 'video' : 'image');
+    return { blob: { blob: base64Blob(data[2]!, mime), name, mime }, source };
+  }
+  if (/^https?:/i.test(src)) return { blob: await fetchWebMediaBlob(src), source: { ...source, url: src } };
+  throw new Error(`This ${isVideo ? 'video' : 'image'} cannot be pinned from here.`);
 }
 
 /**
@@ -507,13 +528,6 @@ interface WebPinTarget {
   fromContext: boolean;
 }
 
-function base64ToBlob(data: string, mime: string): Blob {
-  const bin = atob(data);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
 function replaceExt(name: string, ext: string): string {
   const stem = name.replace(/\.[^.]{1,8}$/, '') || 'image';
   return `${stem}.${ext}`;
@@ -543,7 +557,7 @@ async function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
 async function normalizePinUpload(upload: AttachmentUpload): Promise<AttachmentUpload> {
   if (PIN_ACCEPT.includes(upload.mime)) return upload;
   if (!upload.mime.startsWith('image/')) throw new Error(PIN_ONLY);
-  const blob = base64ToBlob(upload.data, upload.mime);
+  const blob = base64Blob(upload.data, upload.mime);
   let width = 0;
   let height = 0;
   let draw: (ctx: OffscreenCanvasRenderingContext2D, w: number, h: number) => void;
@@ -825,8 +839,10 @@ export function WebPinLayer({
       kind: snap.kind,
     })) as AttachmentUpload;
     const upload = await normalizePinUpload(raw);
+    const mime = normalizeMediaMime(upload.mime, upload.name);
     const url = /^https?:/i.test(snap.pageUrl) ? snap.pageUrl : /^https?:/i.test(snap.src) ? snap.src : undefined;
-    return { upload, ...(url ? { source: { url } } : {}) };
+    // Raw bytes, as for a doc's media: videos up to 100 MB upload without base64 JSON.
+    return { blob: { blob: base64Blob(upload.data, mime), name: upload.name, mime }, ...(url ? { source: { url } } : {}) };
   };
 
   return (
@@ -874,7 +890,7 @@ export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; 
     <section className="sidebar-group" aria-label="Boards" data-section="boards">
       {boards.length === 0 ? (
         <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-          No boards yet. Hover an image in a doc or browser tab and press Pin, or make one with +.
+          No boards yet. Hover an image or video in a doc or browser tab and press Pin, or make one with +.
         </Text>
       ) : (
         boards.map((b) => (
@@ -951,20 +967,29 @@ const NO_PICKS: string[] = [];
 // Adding to a board from the computer: the + in its head, or a drop on it
 
 /** What a board takes, as the conductor checks it. */
-const PIN_ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm'];
+const PIN_ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'];
+const PIN_FILE_ACCEPT = [...PIN_ACCEPT, '.mp4', '.m4v', '.webm', '.mov'].join(',');
 const MAX_PIN_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_PIN_BYTES = 100 * 1024 * 1024;
 /** Larger images are not even decoded to be made smaller. */
 const MAX_SHRINK_BYTES = 50 * 1024 * 1024;
-const PIN_ONLY = 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can go on a board.';
+const PIN_ONLY = 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) can go on a board.';
 
-/** A drag that carries files, or an image's web address (dragged from a browser). */
+/** Infer or normalize the MIME type of a local file (e.g. .mov/.m4v or empty File.type from Finder drag). */
+function typedBoardFile(f: File): File {
+  const mime = normalizeMediaMime(f.type, f.name);
+  if (!mime || mime === f.type) return f;
+  return new File([f], f.name, { type: mime, lastModified: f.lastModified });
+}
+
+/** A drag that carries files, or a media web address (dragged from a browser). */
 const carriesMedia = (dt: DataTransfer | null) => {
   const types = [...(dt?.types ?? [])];
   return types.includes('Files') || types.includes('text/uri-list');
 };
 
 /**
- * Files and dropped web images pinned to a board, one after another (large images made smaller
+ * Files and dropped web media pinned to a board, one after another (large images made smaller
  * first, as in a message). `adding` counts what is still on its way; a toast says how it went.
  */
 function useBoardUpload(board: Thread) {
@@ -975,7 +1000,7 @@ function useBoardUpload(board: Thread) {
     let added = 0;
     for (const item of items) {
       try {
-        await pinImage({ board: board.id, ...(await item.get()) });
+        await sendPin({ board: board.id }, await item.get());
         added++;
       } catch (err) {
         problems.push(`${item.name}: ${(err as Error).message}`);
@@ -988,31 +1013,42 @@ function useBoardUpload(board: Thread) {
   };
 
   const addFiles = (list: File[]) => {
-    const ok = list.filter((f) => PIN_ACCEPT.includes(f.type));
-    const problems = ok.length < list.length ? [PIN_ONLY] : [];
+    const normalized = list.map(typedBoardFile);
+    const ok = normalized.filter((f) => PIN_ACCEPT.includes(f.type));
+    const problems = ok.length < normalized.length ? [PIN_ONLY] : [];
     return pinAll(
       ok.map((f) => ({
         name: f.name,
         get: async () => {
           if (!f.size) throw new Error('The file is empty.');
-          // A board keeps the original (its full size, its transparency); only one too large is made smaller.
-          const file = f.size > MAX_PIN_BYTES && f.size <= MAX_SHRINK_BYTES && f.type.startsWith('image/') ? await shrinkImage(f) : f;
-          if (file.size > MAX_PIN_BYTES) throw new Error('Larger than 25 MB.');
-          return { upload: { name: file.name, mime: file.type, data: await blobBase64(file) } };
+          const isVideo = f.type.startsWith('video/');
+          // A board keeps the original (its full size, its transparency); only an oversized image is made smaller.
+          const file = !isVideo && f.size > MAX_PIN_BYTES && f.size <= MAX_SHRINK_BYTES ? await shrinkImage(f) : f;
+          const limit = isVideo ? MAX_VIDEO_PIN_BYTES : MAX_PIN_BYTES;
+          if (file.size > limit) throw new Error(`Larger than ${Math.round(limit / (1024 * 1024))} MB.`);
+          return { blob: { blob: file, name: file.name, mime: file.type } };
         },
       })),
       problems,
     );
   };
 
-  /** A drop: files from the computer, else an image dragged out of a web page. */
+  /** A drop: files from the computer, else an image or video dragged out of a web page. */
   const addDrop = (dt: DataTransfer) => {
     if (dt.files.length) return addFiles([...dt.files]);
-    // A linked image (a thumbnail that opens its page) carries the link as the address, the image in its HTML.
-    const img = new DOMParser().parseFromString(dt.getData('text/html') || '', 'text/html').querySelector('img')?.getAttribute('src');
-    const url = [img ?? '', ...dt.getData('text/uri-list').split(/\r?\n/)].map((l) => l.trim()).find((l) => /^https?:/i.test(l));
+    // A linked image or embedded video carries its media URL in its HTML (and/or text/uri-list).
+    const doc = new DOMParser().parseFromString(dt.getData('text/html') || '', 'text/html');
+    const htmlUrls = [
+      doc.querySelector('video[src]')?.getAttribute('src') ?? '',
+      doc.querySelector('video source[src]')?.getAttribute('src') ?? '',
+      doc.querySelector('img[src]')?.getAttribute('src') ?? '',
+    ];
+    const plain = (dt.getData('text/plain') || '').trim();
+    const url = [...htmlUrls, ...dt.getData('text/uri-list').split(/\r?\n/), /^https?:\/\/\S+$/i.test(plain) ? plain : '']
+      .map((l) => l.trim())
+      .find((l) => /^https?:/i.test(l));
     if (!url) return pinAll([], [PIN_ONLY]);
-    return pinAll([{ name: hostOf(url), get: async () => ({ upload: await fetchWebMedia(url), source: { url } }) }], []);
+    return pinAll([{ name: hostOf(url), get: async () => ({ blob: await fetchWebMediaBlob(url), source: { url } }) }], []);
   };
 
   return { adding, addFiles, addDrop };
@@ -1026,7 +1062,7 @@ function AddToBoard({ onPick, disabled }: { onPick: (files: File[]) => void; dis
       <input
         ref={input}
         type="file"
-        accept={PIN_ACCEPT.join(',')}
+        accept={PIN_FILE_ACCEPT}
         multiple
         hidden
         onChange={(e) => {
@@ -1038,7 +1074,7 @@ function AddToBoard({ onPick, disabled }: { onPick: (files: File[]) => void; dis
         icon="plus"
         tone="outline"
         size="md"
-        label="Add images"
+        label="Add images or videos"
         title={disabled ? 'This board is closed' : 'Add images or videos (or drop or paste them on the board)'}
         disabled={disabled}
         onClick={() => input.current?.click()}
@@ -1100,7 +1136,7 @@ function PasteToBoard({
       </div>
       {skipped ? (
         <Text as="p" variant="bodySm" tone="secondary" className="paste-to-board__note">
-          {skipped === 1 ? '1 file was left out' : `${skipped} files were left out`}: only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) go on a board.
+          {skipped === 1 ? '1 file was left out' : `${skipped} files were left out`}: only images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) go on a board.
         </Text>
       ) : null}
       <div className="paste-to-board__foot">
@@ -1145,7 +1181,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
     if (!canAdd) return;
     const onPaste = (e: ClipboardEvent) => {
       if (e.defaultPrevented || isEditable(e.target) || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      const all = [...(e.clipboardData?.files ?? [])];
+      const all = [...(e.clipboardData?.files ?? [])].map(typedBoardFile);
       if (!all.length) return;
       e.preventDefault();
       const files = all.filter((f) => PIN_ACCEPT.includes(f.type));
@@ -1257,8 +1293,8 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             </Text>
             <Text variant="bodySm" tone="secondary">
               {canAdd
-                ? 'Drop or paste images here, or press + to add them. You can also hover an image in a doc, browser tab, or message and press Pin.'
-                : 'This board is closed. Reopen it from ⋯ to add images.'}
+                ? 'Drop or paste images or videos here, or press + to add them. You can also hover an image or video in a doc, browser tab, or message and press Pin.'
+                : 'This board is closed. Reopen it from ⋯ to add images or videos.'}
             </Text>
           </div>
         ) : (
@@ -1275,7 +1311,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           <Button size="slim" variant="tertiary" onClick={() => clearPinPicks(board.id)}>
             Clear
           </Button>
-          {canGenerate && !board.archived ? (
+          {canGenerate && !board.archived && pins.some((p) => picks.includes(p.file) && !p.mime.startsWith('video/')) ? (
             <Button
               size="slim"
               icon="sparkle"
@@ -1321,12 +1357,12 @@ function BoardMenu({ board, onRename }: { board: Thread; onRename: () => void })
 }
 
 function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: boolean }) {
-  // A message carries images: a video is for the board (the lead sees it there), not for picking.
   const video = pin.mime.startsWith('video/');
   const { src: fullSrc } = useAttachmentSrc(board.id, pin.file);
   const [viewing, setViewing] = useState(false);
   const zoomBtn = useRef<HTMLButtonElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
+  const videoEl = useRef<HTMLVideoElement>(null);
   const src = pin.source;
   const generated = Boolean(src?.mediaId);
   const from = generated ? 'Generated' : (src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : ''));
@@ -1350,37 +1386,50 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
         e.stopPropagation();
         dismiss();
       } else if (e.key === 'Tab') {
-        e.preventDefault();
-        closeBtn.current?.focus();
+        if (!video || !videoEl.current) {
+          e.preventDefault();
+          closeBtn.current?.focus();
+        } else {
+          const active = document.activeElement;
+          const inside = active === closeBtn.current || active === videoEl.current;
+          if (!inside) {
+            e.preventDefault();
+            closeBtn.current?.focus();
+          } else if (active === closeBtn.current && e.shiftKey) {
+            e.preventDefault();
+            videoEl.current.focus();
+          } else if (active === videoEl.current && !e.shiftKey) {
+            e.preventDefault();
+            closeBtn.current?.focus();
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [viewing]);
+  }, [viewing, video]);
 
   return (
     <div className={cx('pin-card', picked && 'is-picked')}>
-      {video ? (
-        <Tip content="Videos stay on the board: the lead sees them there.">
-          <span className="pin-card__pick pin-card__pick--video">
-            <PinMedia threadId={board.id} pin={pin} />
+      <button
+        type="button"
+        className="pin-card__pick cr-focusable"
+        aria-pressed={picked}
+        aria-label={`${picked ? 'Unselect' : 'Select'} ${pin.name}`}
+        onClick={() => togglePinPick(board.id, pin.file)}
+        onDoubleClick={() => fullSrc && setViewing(true)}
+      >
+        <PinMedia threadId={board.id} pin={pin} />
+        <span className="pin-card__check" aria-hidden>
+          {picked ? <Icon name="check" size={12} /> : null}
+        </span>
+        {video ? (
+          <span className="pin-card__video-badge" aria-hidden>
+            <Icon name="play" size={11} />
+            Video
           </span>
-        </Tip>
-      ) : (
-        <button
-          type="button"
-          className="pin-card__pick cr-focusable"
-          aria-pressed={picked}
-          aria-label={`${picked ? 'Unselect' : 'Select'} ${pin.name}`}
-          onClick={() => togglePinPick(board.id, pin.file)}
-          onDoubleClick={() => fullSrc && setViewing(true)}
-        >
-          <PinMedia threadId={board.id} pin={pin} />
-          <span className="pin-card__check" aria-hidden>
-            {picked ? <Icon name="check" size={12} /> : null}
-          </span>
-        </button>
-      )}
+        ) : null}
+      </button>
       {from ? (
         <Tip content={generated ? (src?.prompt ? `Made in Create: ${src.prompt}` : 'Made in Create') : (src?.url ?? from)}>
           <button type="button" className="pin-card__source cr-focusable" onClick={openSource}>
@@ -1390,16 +1439,16 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
         </Tip>
       ) : null}
       <div className="pin-card__actions">
-        {!video && fullSrc ? (
-          <Tip content="View full size">
+        {fullSrc ? (
+          <Tip content={video ? 'Play video' : 'View full size'}>
             <button
               ref={zoomBtn}
               type="button"
               className="pin-card__action cr-focusable"
-              aria-label={`View ${pin.name} full size`}
+              aria-label={video ? `Play ${pin.name}` : `View ${pin.name} full size`}
               onClick={() => setViewing(true)}
             >
-              <Icon name="expand" size={12} />
+              <Icon name={video ? 'play' : 'expand'} size={12} />
             </button>
           </Tip>
         ) : null}
@@ -1420,14 +1469,18 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
               <IconButton
                 ref={closeBtn}
                 icon="close"
-                label="Close image"
+                label={video ? 'Close video' : 'Close image'}
                 className="image-lightbox__close"
                 onClick={(e) => {
                   e.stopPropagation();
                   dismiss();
                 }}
               />
-              <img src={fullSrc} alt={pin.name} onClick={(e) => e.stopPropagation()} />
+              {video ? (
+                <video ref={videoEl} src={fullSrc} controls autoPlay loop playsInline onClick={(e) => e.stopPropagation()} />
+              ) : (
+                <img src={fullSrc} alt={pin.name} onClick={(e) => e.stopPropagation()} />
+              )}
             </div>,
             document.body,
           )
@@ -1445,16 +1498,22 @@ function hostOf(url: string): string {
 }
 
 /** The pins picked on a board, above its composer: they go along with the next message. */
-export function PickedPins({ board }: { board: string }) {
+export function PickedPins({ board, imagesOnly = false }: { board: string; imagesOnly?: boolean }) {
   const events = useApp((s) => s.details[board]?.events);
   const picks = useLivePicks(board);
   if (!picks.length) return null;
-  const pins = pinsOf(events).filter((p) => picks.includes(p.file));
+  const pins = pinsOf(events).filter((p) => picks.includes(p.file) && (!imagesOnly || !p.mime.startsWith('video/')));
+  if (!pins.length) return null;
   return (
     <div className="attach-tray picked-pins" role="group" aria-label="Pins going along">
       {pins.map((p) => (
         <span key={p.file} className="attach-thumb" title={p.name}>
           <PinMedia threadId={board} pin={p} />
+          {p.mime.startsWith('video/') ? (
+            <span className="attach-video-badge" aria-hidden>
+              <Icon name="play" size={11} />
+            </span>
+          ) : null}
           <IconButton icon="close" iconSize={12} label={`Leave out ${p.name}`} className="attach-remove" onClick={() => togglePinPick(board, p.file)} />
         </span>
       ))}

@@ -36,9 +36,10 @@ function mcpResultText(item: Record<string, unknown>): { text: string; isError: 
 
 type UserInput = { type: 'text'; text: string; text_elements: [] } | { type: 'localImage'; path: string };
 
-/** Attached PDFs are not images: the prompt names them and the agent reads them from attachments/. */
-function inputOf(text: string, images: string[] = []): UserInput[] {
-  return [{ type: 'text', text, text_elements: [] }, ...images.filter((path) => !path.endsWith('.pdf')).map((path) => ({ type: 'localImage' as const, path }))];
+/** Only images go as native localImage inputs; PDFs and videos are named in the prompt and read from attachments/. */
+const IMAGE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
+export function inputOf(text: string, images: string[] = []): UserInput[] {
+  return [{ type: 'text', text, text_elements: [] }, ...images.filter((path) => IMAGE_PATH.test(path)).map((path) => ({ type: 'localImage' as const, path }))];
 }
 
 /**

@@ -18,7 +18,10 @@ const { brotliDecompressSync, gunzipSync, inflateSync } = require('node:zlib');
 
 const WORLD = 1078;
 const MAX_PIN_MEDIA = 25 * 1024 * 1024;
-const PIN_VIDEO_MIMES = new Set(['video/mp4', 'video/webm']);
+/** Videos fetched from the web may be larger, as for a doc's video (crew:fetch-media in main.cjs). */
+const MAX_PIN_VIDEO = 100 * 1024 * 1024;
+const PIN_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const ONLY_MEDIA = 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) can be pinned.';
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const PRIVATE = 'Images on this Mac or its network cannot be pinned from a public page.';
 
@@ -445,6 +448,7 @@ function sniffMediaMime(buf) {
   if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('ascii');
     if (brand === 'avif' || brand === 'avis' || brand === 'mif1' || brand === 'msf1') return 'image/avif';
+    if (brand === 'qt  ') return 'video/quicktime';
     return 'video/mp4';
   }
   if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'video/webm';
@@ -505,7 +509,7 @@ function decodeDataUrl(raw, fallbackName = 'image') {
   if (buf.length > MAX_PIN_MEDIA) throw new Error('That file is larger than 25 MB.');
   const sniffed = sniffMediaMime(buf);
   if (!sniffed || (!sniffed.startsWith('image/') && !PIN_VIDEO_MIMES.has(sniffed))) {
-    throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
+    throw new Error(ONLY_MEDIA);
   }
   return { mime: sniffed, name: cleanName(fallbackName), data: buf.toString('base64') };
 }
@@ -663,16 +667,19 @@ async function fetchViaBrowser({
     throw new Error(`The site answered ${res.statusCode}.`);
   }
 
-  const contentLength = Number(res.headers['content-length'] ?? 0);
-  if (contentLength > MAX_PIN_MEDIA) {
-    res.destroy?.();
-    throw new Error('That file is larger than 25 MB.');
-  }
-
   const headerMime = String(res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (headerMime && !headerMime.startsWith('image/') && !PIN_VIDEO_MIMES.has(headerMime) && headerMime !== 'application/octet-stream' && headerMime !== 'binary/octet-stream') {
     res.destroy?.();
-    throw new Error(`That is ${headerMime}; only PNG, JPEG, GIF, WebP, MP4 and WebM can be pinned.`);
+    throw new Error(`That is ${headerMime}; only PNG, JPEG, GIF, WebP, MP4, MOV and WebM can be pinned.`);
+  }
+
+  // Videos may be up to 100 MB; the sniffed bytes decide below whether it really is one.
+  const maxBytes = kind === 'video' || headerMime.startsWith('video/') ? MAX_PIN_VIDEO : MAX_PIN_MEDIA;
+  const tooLarge = () => new Error(`That file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  const contentLength = Number(res.headers['content-length'] ?? 0);
+  if (contentLength > maxBytes) {
+    res.destroy?.();
+    throw tooLarge();
   }
 
   const chunks = [];
@@ -680,9 +687,9 @@ async function fetchViaBrowser({
   for await (const chunk of res) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.length;
-    if (size > MAX_PIN_MEDIA) {
+    if (size > maxBytes) {
       res.destroy?.();
-      throw new Error('That file is larger than 25 MB.');
+      throw tooLarge();
     }
     chunks.push(buf);
   }
@@ -690,7 +697,7 @@ async function fetchViaBrowser({
   let data = Buffer.concat(chunks);
   const encoding = String(res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
   if (encoding && encoding !== 'identity') {
-    const opts = { maxOutputLength: MAX_PIN_MEDIA };
+    const opts = { maxOutputLength: maxBytes };
     if (encoding === 'gzip' || encoding === 'x-gzip') data = gunzipSync(data, opts);
     else if (encoding === 'deflate') data = inflateSync(data, opts);
     else if (encoding === 'br') data = brotliDecompressSync(data, opts);
@@ -702,6 +709,7 @@ async function fetchViaBrowser({
   if (!sniffed || (!sniffed.startsWith('image/') && !PIN_VIDEO_MIMES.has(sniffed))) {
     throw new Error(headerMime ? `That is not a supported image or video (${headerMime}).` : 'That is not an image.');
   }
+  if (!PIN_VIDEO_MIMES.has(sniffed) && data.length > MAX_PIN_MEDIA) throw new Error('That file is larger than 25 MB.');
   return { mime: sniffed, name: cleanName(alt, target.href), data: data.toString('base64') };
 }
 

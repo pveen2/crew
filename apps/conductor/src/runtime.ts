@@ -109,15 +109,58 @@ interface QueuedMessage {
   held?: number[];
 }
 
-/** What the owner may attach to a message: images and PDFs. */
-const UPLOAD_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+/** Normalize media MIME types (including .mov/.m4v and extension fallback when MIME is missing or octet-stream). */
+export function normalizeMediaMime(mime: string, name?: string): string {
+  const clean = String(mime ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (clean === 'video/x-m4v' || clean === 'video/m4v') return 'video/mp4';
+  if (clean === 'image/jpg') return 'image/jpeg';
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const dot = (name ?? '').lastIndexOf('.');
+  const ext = dot >= 0 ? (name ?? '').slice(dot + 1).toLowerCase() : '';
+  return (
+    ({
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      pdf: 'application/pdf',
+      mp4: 'video/mp4',
+      m4v: 'video/mp4',
+      webm: 'video/webm',
+      mov: 'video/quicktime',
+    } as Record<string, string>)[ext] ?? clean
+  );
+}
+
+/** What the owner may attach to a message: images, videos and PDFs. */
+const UPLOAD_TYPES: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+};
 /** What the app may fetch from a thread's folder: attachments, and videos kept from a page (agent_browser_keep_media). */
-const ATTACHMENT_TYPES: Record<string, string> = { ...UPLOAD_TYPES, 'video/mp4': 'mp4', 'video/webm': 'webm' };
+const ATTACHMENT_TYPES: Record<string, string> = { ...UPLOAD_TYPES };
 const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-/** What can be pinned to a board: images, and short videos. */
-const PIN_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm' };
-const MAX_PIN_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_UPLOAD_BYTES = 25 * 1024 * 1024;
+/** What can be pinned to a board: images and videos. */
+export const PIN_TYPES: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+};
+export const MAX_PIN_BYTES = 25 * 1024 * 1024;
+export const MAX_VIDEO_PIN_BYTES = 100 * 1024 * 1024;
 const MAX_MEDIA_PIN_BYTES = 100 * 1024 * 1024;
 /** How many pins a board's cover shows (the newest). */
 const COVER_PINS = 4;
@@ -183,41 +226,46 @@ export function docAttachments(html: string): Set<string> {
   return files;
 }
 
-/** Store uploaded images and PDFs in the thread's attachments folder. */
+/** Store uploaded images, videos and PDFs in the thread's attachments folder. */
 function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefined): Attachment[] {
   if (!uploads?.length) return [];
   if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
   const dir = join(paths.attachments, threadId);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return uploads.map((u) => {
-    const ext = UPLOAD_TYPES[u.mime];
-    if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP) and PDFs can be attached.`);
+    const mime = normalizeMediaMime(u.mime, u.name);
+    const ext = UPLOAD_TYPES[mime];
+    if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP), videos (MP4, MOV, WebM) and PDFs can be attached.`);
     const data = Buffer.from(u.data, 'base64');
     if (!data.length) throw new Error(`${u.name} is empty.`);
-    if (data.length > MAX_IMAGE_BYTES) throw new Error(`${u.name} is larger than 10 MB.`);
-    const file = attachmentName(u.name, ext, ext === 'pdf' ? 'document' : 'image');
+    const limit = mime.startsWith('video/') ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_BYTES;
+    if (data.length > limit) throw new Error(`${u.name} is larger than ${limit / (1024 * 1024)} MB.`);
+    const file = attachmentName(u.name, ext, ext === 'pdf' ? 'document' : mime.startsWith('video/') ? 'video' : 'image');
     writeFileSync(join(dir, file), data, { mode: 0o600 });
-    return { file, name: u.name || file, mime: u.mime, size: data.length };
+    return { file, name: u.name || file, mime, size: data.length };
   });
 }
 
 /** A message's text when the owner sent only attachments. */
-function attachedText(atts: Attachment[]): string {
+export function attachedText(atts: Attachment[]): string {
   if (!atts.length) return '';
   const pdf = atts.every((a) => a.mime === 'application/pdf');
-  const image = atts.every((a) => a.mime !== 'application/pdf');
-  const what = pdf ? 'PDF' : image ? 'image' : 'file';
+  const video = atts.every((a) => a.mime.startsWith('video/'));
+  const image = atts.every((a) => a.mime.startsWith('image/'));
+  const what = pdf ? 'PDF' : video ? 'video' : image ? 'image' : 'file';
   return atts.length === 1 ? `See the attached ${what}.` : `See the attached ${what}s.`;
 }
 
-/** What the agent reads about the images and PDFs that came with a message. */
-function attachmentNote(atts: Attachment[]): string {
+/** What the agent reads about the images, videos and PDFs that came with a message. */
+export function attachmentNote(atts: Attachment[]): string {
   if (!atts.length) return '';
   const pdfs = atts.filter((a) => a.mime === 'application/pdf').length;
-  const what = pdfs === 0 ? 'image' : pdfs === atts.length ? 'PDF' : 'file';
+  const videos = atts.filter((a) => a.mime.startsWith('video/')).length;
+  const images = atts.filter((a) => a.mime.startsWith('image/')).length;
+  const what = images === atts.length ? 'image' : videos === atts.length ? 'video' : pdfs === atts.length ? 'PDF' : 'file';
   return (
     `\n\n[The owner attached ${atts.length === 1 ? (what === 'image' ? 'an image' : `a ${what}`) : `${atts.length} ${what}s`}: ` +
-    atts.map((a) => `attachments/${a.file}`).join(', ') +
+    atts.map((a) => `attachments/${a.file}${a.mime.startsWith('video/') ? ' (video)' : ''}`).join(', ') +
     '. They are in your attachments/ folder; look at them before you answer. ' +
     'To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
   );
@@ -1317,9 +1365,8 @@ export class Runtime {
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
     // Pins picked on a board go along as the message's images: they are already in its folder. A pin a
-    // teammate took off meanwhile is left out rather than refusing the message; a message carries images only.
+    // teammate took off meanwhile is left out rather than refusing the message.
     const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins, { skipMissing: true }) : [];
-    if (pinned.some((p) => p.mime.startsWith('video/'))) throw new Error('Only images go along with a message; the lead sees the board’s videos there.');
     // Only pins, and all of them gone: nothing is left to send.
     if (opts.pins?.length && !pinned.length && !text.trim() && !uploads?.length) throw new Error('Those pins are no longer on the board.');
     if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
@@ -1523,38 +1570,48 @@ export class Runtime {
   }
 
   /**
-   * Pins an image to a board, or to a new board by name. The image is a file in a thread (the
-   * caller checked that the person can see it) or bytes the app fetched from a web page. It is
-   * checked before a new board is made, so a refused image leaves no empty board behind.
+   * Pins an image or video to a board, or to a new board by name. The media is a file in a thread
+   * (the caller checked that the person can see it), bytes the app uploaded or fetched from a web
+   * page, or an item from Create. It is checked before a new board is made, so a refused file
+   * leaves no empty board behind.
    */
-  async pin(req: PinRequest, by: string | null = null): Promise<PinResponse> {
+  async pin(req: PinRequest & { raw?: { data: Buffer; mime: string; name?: string } }, by: string | null = null): Promise<PinResponse> {
     let data: Buffer;
     let mime: string;
     let name: string;
     let fromMedia = false;
-    if (req.from) {
+    if (req.raw) {
+      data = req.raw.data;
+      name = String(req.raw.name || '');
+      mime = normalizeMediaMime(req.raw.mime, name);
+      if (!name) name = mime.startsWith('video/') ? 'video' : 'image';
+    } else if (req.from) {
       const found = this.attachmentFile(String(req.from.threadId), String(req.from.file));
-      if (!found) throw new Error('That image is no longer there.');
+      if (!found) throw new Error('That file is no longer there.');
       ({ data, mime } = found);
       name = String(req.from.file).replace(/^[0-9a-f]{6}-/, '');
+      mime = normalizeMediaMime(mime, name);
     } else if (req.upload && typeof req.upload.data === 'string') {
-      mime = String(req.upload.mime);
+      name = String(req.upload.name || '');
+      mime = normalizeMediaMime(req.upload.mime, name);
+      if (!name) name = mime.startsWith('video/') ? 'video' : 'image';
       data = Buffer.from(req.upload.data, 'base64');
-      name = String(req.upload.name || 'image');
     } else if (req.media) {
       const found = this.media.file(String(req.media));
-      if (!found) throw new Error('That image is no longer there.');
+      if (!found) throw new Error('That file is no longer there.');
       ({ data, mime } = found);
-      name = found.mime.startsWith('video/') ? 'created-video' : 'created-image';
+      mime = normalizeMediaMime(mime, found.name);
+      name = mime.startsWith('video/') ? 'created-video' : 'created-image';
       fromMedia = true;
     } else {
       throw new Error('Nothing to pin.');
     }
     const ext = PIN_TYPES[mime];
-    if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, WebM) can be pinned.');
-    if (!data.length) throw new Error('That image is empty.');
-    // Made in Create: a 4K image can be larger than an upload may be, and it should still land.
-    if (data.length > (fromMedia ? MAX_MEDIA_PIN_BYTES : MAX_PIN_BYTES)) throw new Error('That file is larger than 25 MB.');
+    if (!ext) throw new Error('Only images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) can be pinned.');
+    if (!data.length) throw new Error('That file is empty.');
+    // Videos and Create outputs can be larger than ordinary image uploads.
+    const maxBytes = fromMedia ? MAX_MEDIA_PIN_BYTES : mime.startsWith('video/') ? MAX_VIDEO_PIN_BYTES : MAX_PIN_BYTES;
+    if (data.length > maxBytes) throw new Error(`That file is larger than ${maxBytes / (1024 * 1024)} MB.`);
 
     let board = req.board ? this.store.thread(req.board) : undefined;
     if (req.board && !board?.board) throw new Error('No such board.');
@@ -1604,10 +1661,10 @@ export class Runtime {
   /** What the lead reads about the board with every message in it: the pins, and where each came from. */
   private boardNote(boardId: string): string {
     const pins = this.store.pinsOf(boardId);
-    if (!pins.length) return '\n\n[This thread is a board: a moodboard the owner pins images to. Nothing is pinned yet.]';
+    if (!pins.length) return '\n\n[This thread is a board: a moodboard the owner pins images and videos to. Nothing is pinned yet.]';
     const shown = pins.slice(-60);
     return (
-      `\n\n[This thread is a board: a moodboard the owner pins images to. Its ${pins.length} pin${pins.length === 1 ? ' is' : 's are'} in your attachments/ folder` +
+      `\n\n[This thread is a board: a moodboard the owner pins images and videos to. Its ${pins.length} pin${pins.length === 1 ? ' is' : 's are'} in your attachments/ folder` +
       `${shown.length < pins.length ? ` (the newest ${shown.length} here)` : ''}, oldest first:\n` +
       shown.map((p) => `- ${pinLine(p)}`).join('\n') +
       '\nLook at the pins when the owner asks about the board. Pins they picked for this message are attached to it.]'
@@ -2126,13 +2183,15 @@ export class Runtime {
     return outcome;
   }
 
-  /** An attached image for the app, or undefined. */
+  /** An attached image, video or PDF for the app, or undefined. */
   attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined {
     if (!/^[\w-]+$/.test(threadId) || !/^[\w.-]+$/.test(file) || file.startsWith('.')) return undefined;
     const p = join(paths.attachments, threadId, file);
     if (!existsSync(p)) return undefined;
-    const ext = file.split('.').pop() ?? '';
-    const mime = Object.entries(ATTACHMENT_TYPES).find(([, e]) => e === ext)?.[0] ?? 'application/octet-stream';
+    const ext = file.split('.').pop()?.toLowerCase() ?? '';
+    const mime =
+      Object.entries(ATTACHMENT_TYPES).find(([, e]) => e === ext)?.[0] ??
+      (ext === 'jpeg' ? 'image/jpeg' : ext === 'm4v' ? 'video/mp4' : 'application/octet-stream');
     return { mime, data: readFileSync(p) };
   }
 

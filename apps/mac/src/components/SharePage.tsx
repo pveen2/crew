@@ -162,6 +162,8 @@ function SharedRow({ token, item, previous }: { token: string; item: SharedItem;
                   <a key={a.file} className="share-file" href={`/s/${token}/files/${encodeURIComponent(a.file)}`} download={a.name}>
                     PDF · {a.name}
                   </a>
+                ) : a.mime.startsWith('video/') ? (
+                  <video key={a.file} src={`/s/${token}/files/${encodeURIComponent(a.file)}`} controls playsInline preload="metadata" aria-label={a.name} />
                 ) : (
                   <img key={a.file} src={`/s/${token}/files/${encodeURIComponent(a.file)}`} alt={a.name} loading="lazy" />
                 ),
