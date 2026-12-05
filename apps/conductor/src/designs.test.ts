@@ -358,6 +358,69 @@ describe('Design routes', () => {
   });
 });
 
+describe('The web image route', () => {
+  it('answers 422 for an image that cannot be had, 502 for a failure that may pass, 503 with Retry-After when busy', async () => {
+    const { designs, cleanup } = setupDesigns();
+    const d = designs.create('Mine', 't_mine');
+    const { WebImageError } = await import('./design-render.ts');
+    const { WebImageBusyError } = await import('./design-images.ts');
+    const answers: Record<string, () => Promise<unknown>> = {
+      'https://cdn.example/gone.png': async () => Promise.reject(new WebImageError('Not an image (404 text/html).', true)),
+      'https://cdn.example/slow.png': async () => Promise.reject(new WebImageError('socket hang up', false)),
+      'https://cdn.example/busy.png': async () => Promise.reject(new WebImageBusyError()),
+      'https://cdn.example/other.png': async () => undefined,
+      'https://cdn.example/ok.png': async () => ({ mime: 'image/png', data: PNG }),
+    };
+    const stub = {
+      designs,
+      canSee: () => true,
+      designKit: () => defaultKit(),
+      designOutsideImage: (_id: string, url: string) => answers[url]!(),
+      subscribe: () => () => undefined,
+      claimUnownedThreads: () => 0,
+    } as unknown as Runtime;
+    const token = 'test-token';
+    const server = await startServer(stub, { port: 0, token });
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const get = (url: string) => fetch(`${base}/api/designs/${d.id}/image?url=${encodeURIComponent(url)}`, { headers: { authorization: `Bearer ${token}` } });
+      assert.equal((await get('https://cdn.example/gone.png')).status, 422);
+      assert.equal((await get('https://cdn.example/slow.png')).status, 502);
+      const busy = await get('https://cdn.example/busy.png');
+      assert.deepEqual([busy.status, busy.headers.get('retry-after')], [503, '2']);
+      assert.equal((await get('https://cdn.example/other.png')).status, 404);
+      const ok = await get('https://cdn.example/ok.png');
+      assert.deepEqual([ok.status, ok.headers.get('content-type')], [200, 'image/png']);
+    } finally {
+      server.close();
+      cleanup();
+    }
+  });
+});
+
+describe('Stamps after a restart', () => {
+  it('stays above the newest stored stamp when the clock was set back', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'crew-designs-'));
+    const store = new Store(':memory:');
+    const deps = { broadcast: () => undefined, thread: (id: string) => ({ title: `Thread ${id}`, createdBy: null, people: [], left: [] }), kit: () => defaultKit().kit, dir: join(root, 'designs') };
+    try {
+      const first = new Designs(store.db, deps);
+      const d = first.create('D', 't_1');
+      first.putFrames(d.id, [frame('a')]);
+      const before = first.get(d.id)!;
+      // A restart with the clock an hour back.
+      t.mock.method(Date, 'now', () => before.updatedAt - 3_600_000);
+      const again = new Designs(store.db, deps);
+      again.putFrames(d.id, [frame('b')]);
+      const after = again.get(d.id)!;
+      assert.ok(after.updatedAt > before.updatedAt);
+      assert.ok(after.frames.find((f) => f.key === 'b')!.updatedAt > before.frames[0]!.updatedAt);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Second review', () => {
   it("refuses to take off a frame someone wrote since the owner's copy (409, with the frame)", () => {
     const { designs, cleanup } = setupDesigns();

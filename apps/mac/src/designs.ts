@@ -367,8 +367,8 @@ const fileCache = new DesignFileCache({
 export const fileUrls: ReadonlyMap<string, string> = fileCache.names;
 
 /** A frame's file, fetched signed in once, with its blob: URL. */
-function designFile(designId: string, ref: string, kitVersion: string): Promise<{ blob: Blob; url: string } | undefined> {
-  return fileCache.get(conductorUrl(), designId, ref, kitVersion);
+function designFile(designId: string, ref: string, kitVersion: string, opts: { fresh?: boolean } = {}): Promise<{ blob: Blob; url: string } | undefined> {
+  return fileCache.get(conductorUrl(), designId, ref, kitVersion, opts);
 }
 
 /** A view (the canvas, a cover) shows a design's files until the answer is called. */
@@ -431,9 +431,10 @@ function dataUrl(blob: Blob): Promise<string> {
 
 /**
  * A file as a data: URL, for a page that has to carry everything with it (an export): web images
- * too, the same bytes the artboard shows (the export window never reaches the network).
+ * too, the same bytes the artboard shows (the export window never reaches the network). `fresh`: a
+ * web image that could not be had before is asked for once more.
  */
-export async function designFileDataUrl(designId: string, ref: string, kitVersion: string): Promise<string | undefined> {
-  const blob = (await designFile(designId, ref, kitVersion))?.blob;
+export async function designFileDataUrl(designId: string, ref: string, kitVersion: string, opts: { fresh?: boolean } = {}): Promise<string | undefined> {
+  const blob = (await designFile(designId, ref, kitVersion, opts))?.blob;
   return blob ? dataUrl(blob) : undefined;
 }

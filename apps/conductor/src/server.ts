@@ -14,7 +14,8 @@ import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
 import { PUBLIC_WEB_FILES, serveWeb } from './web.ts';
 import { DesignConflictError, DesignInputError, DesignNotFoundError } from './designs.ts';
-import { RenderBusyError } from './design-render.ts';
+import { RenderBusyError, WebImageError } from './design-render.ts';
+import { WebImageBusyError } from './design-images.ts';
 
 /** A conductor on a (Linux) server rather than someone's Mac. */
 const onServer = process.platform !== 'darwin';
@@ -93,9 +94,9 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: { mime: stri
   res.end(file.data);
 }
 
-function send(res: ServerResponse, status: number, body: unknown): void {
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   if (res.writableEnded) return;
-  res.writeHead(status, { 'content-type': 'application/json' });
+  res.writeHead(status, { ...headers, 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
 }
 
@@ -755,8 +756,13 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
             try {
               image = await runtime.designOutsideImage(id, imageUrl, gone.signal);
             } catch (err) {
-              return send(res, 502, { error: `Could not get ${imageUrl}: ${(err as Error).message}` });
+              // The app remembers only 422 (this image cannot be had: no use asking again soon); 503 and
+              // 502 it asks for again in a moment.
+              if (err instanceof WebImageBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '2' });
+              const permanent = err instanceof WebImageError && err.permanent;
+              return send(res, permanent ? 422 : 502, { error: `Could not get ${imageUrl}: ${(err as Error).message}` });
             }
+            // Not (or no longer) drawn by the design: the next state of it may draw it again, so not permanent.
             if (!image) return send(res, 404, { error: 'The design draws no such image.' });
             res.writeHead(200, { 'content-type': image.mime, 'content-length': String(image.data.length), 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' });
             res.end(image.data);
@@ -765,7 +771,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           return send(res, 404, { error: 'Not found' });
         } catch (err) {
           if (err instanceof DesignConflictError) return send(res, 409, { error: err.message, frame: err.frame });
-          if (err instanceof RenderBusyError) return send(res, 503, { error: err.message });
+          if (err instanceof RenderBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '2' });
           if (err instanceof DesignNotFoundError) return send(res, 404, { error: err.message });
           if (err instanceof DesignInputError || err instanceof SyntaxError || err instanceof URIError) return send(res, 400, { error: err.message });
           throw err;

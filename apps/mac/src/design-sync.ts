@@ -328,6 +328,12 @@ export class DesignSync {
     return true;
   }
 
+  /** After a hold is let go: the newest state known from the server, with what is still on its way. */
+  private reshow(id: string): void {
+    const t = this.tracks.get(id);
+    if (t?.last) this.showWithPending(id, t.last);
+  }
+
   /** The server's state with the frames that have a change on its way as they are shown now. */
   private showWithPending(id: string, d: DesignResponse): void {
     const t = this.track(id);
@@ -512,7 +518,7 @@ export class DesignSync {
         if (bad.length && ctx.step) this.refuse(id, ctx.step, bad);
         if (!body.length) {
           release();
-          if (t.last) this.showWithPending(id, t.last);
+          this.reshow(id);
           return false;
         }
         const writes = body.filter(stamped).map((c) => c.key);
@@ -554,7 +560,9 @@ export class DesignSync {
           this.addOwn(t, f.key, f.updatedAt);
           if (ctx.step) history.link(ctx.step, ctx.to!, c.key, f.updatedAt);
         }
-        this.apply(id, r.json, { gone });
+        // An older answer than what is shown (a GET that crossed this save) is not applied, but the hold
+        // is gone now: the newest state is shown again, or the screen would keep this change over theirs.
+        if (!this.apply(id, r.json, { gone })) this.reshow(id);
         return !bad.length;
       } catch (err) {
         release();
@@ -588,6 +596,8 @@ export class DesignSync {
         const copy = r.json.frames.find((f) => f.key === r.json.key);
         if (!copy) throw new Error('The copy is missing from the answer.');
         this.addOwn(t, copy.key, copy.updatedAt);
+        // Nothing of the copy is shown before this answer: an older answer not applied leaves a newer state
+        // on screen, which holds the copy too (stamps only grow).
         this.apply(id, r.json);
         return copy;
       } catch (err) {

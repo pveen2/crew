@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { inflateSync } from 'node:zlib';
 import { defaultKit } from '@crew/sdk/design-kit';
+import { designOutsideImages, htmlUrls, tokenizeHtml, withoutNestedPages } from '@crew/protocol';
 import {
   RenderBusyError,
   RenderError,
@@ -255,6 +256,40 @@ describe('Pages as Chrome gets them', () => {
     // Inside a style or a comment it is not a link.
     assert.equal(renderableHtml('<style>a{content:"<iframe>"}</style><!-- <iframe> -->'), '<style>a{content:"<iframe>"}</style><!-- <iframe> -->');
   });
+
+  it('take out what a browser may read as text or as markup: <noscript>, and after an <svg> or <math> a <style>, <title>, … holding a "<"', () => {
+    const page = (c: string) => `<iframe srcdoc="<body style='background:${c}'></body>"></iframe>`;
+    // Where scripts may not run (the artboard), <noscript> content is markup: the iframe is real.
+    assert.equal(withoutNestedPages(`<p>a</p><noscript>${page('red')}</noscript><p>b</p>`), '<p>a</p><p>b</p>');
+    assert.equal(withoutNestedPages('<noscript><p>only text</p></noscript>x'), 'x');
+    // In foreign content a <style> is an element whose content is markup ("<p>" leaves the svg).
+    assert.equal(withoutNestedPages(`<svg><style><p>${page('blue')}</style></svg><p>b</p>`), '<svg></svg><p>b</p>');
+    for (const tag of ['title', 'textarea', 'xmp', 'script', 'noembed', 'noframes', 'plaintext']) {
+      const out = withoutNestedPages(`<math><${tag}><p>${page('blue')}</${tag}></math><p>b</p>`);
+      assert.doesNotMatch(out, /srcdoc/, tag);
+    }
+    // Read as text the style ends at the first "</style"; read as markup, not inside an attribute.
+    // Either way nothing of it is left.
+    const tricky = `<svg><style><p title="</style>${page('green')}">x</p></style></svg>`;
+    assert.doesNotMatch(withoutNestedPages(tricky), /srcdoc|<style/);
+    const early = `<svg><style>a{} <b title="x"></style>${page('green')}<p>after</p>`;
+    assert.equal(withoutNestedPages(early), '<svg><p>after</p>');
+    // An icon's own style (no "<" in it), a <style> before any svg, and <template> stay as they are.
+    const icon = '<svg viewBox="0 0 10 10"><style>.a{fill:red} g > path{stroke:blue}</style><title>Logo</title><path class="a" d="M0 0h10v10z"/></svg>';
+    assert.equal(withoutNestedPages(icon), icon);
+    assert.equal(withoutNestedPages('<style>a::after{content:"<b>"}</style><p>x</p>'), '<style>a::after{content:"<b>"}</style><p>x</p>');
+    assert.equal(withoutNestedPages(`<template><p>t</p>${page('x')}</template>`), '<template><p>t</p></template>');
+    // Every character still in one token; the ambiguous region's urls are not read (it is never drawn).
+    const all = `<svg><style><img src="https://cdn.example/in-style.png"></style></svg><img src="https://cdn.example/after.png"><noscript><img src="https://cdn.example/ns.png"></noscript>`;
+    const tokens = tokenizeHtml(all);
+    assert.equal(tokens.map((t) => all.slice(t.start, t.end)).join(''), all);
+    assert.deepEqual(designOutsideImages(all), ['https://cdn.example/after.png']);
+    assert.deepEqual(designOutsideImages(withoutNestedPages(all)), ['https://cdn.example/after.png']);
+    assert.ok(!htmlUrls(all).some((u) => /in-style|ns\.png/.test(u.url)));
+    // Deeply nested, the rest of the page is one region rather than a long wait.
+    const deep = `<svg>${'<style><p>'.repeat(200)}x`;
+    assert.equal(withoutNestedPages(deep), '<svg>');
+  });
 });
 
 describe('A render never takes the conductor down', () => {
@@ -296,7 +331,13 @@ describe('A render never takes the conductor down', () => {
   });
 
   it("main.ts's safety net logs a render's stray failure and still ends the process on any other", async () => {
-    const net = `import { RenderError, renderSafetyNet } from ${RENDER_MODULE}; process.on('unhandledRejection', renderSafetyNet);`;
+    // main.ts installs it at the top, before anything else runs (checked in its source: starting the
+    // whole conductor here would take a port and a home folder).
+    const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+    assert.match(main, /^import \{[^}]*\binstallRenderSafetyNet\b[^}]*\} from '\.\/design-render\.ts';$/m);
+    assert.match(main, /^installRenderSafetyNet\(\);$/m);
+    // The same install, in a process of its own.
+    const net = `import { RenderError, installRenderSafetyNet } from ${RENDER_MODULE}; installRenderSafetyNet();`;
     const render = await runScript(`${net} Promise.reject(new RenderError('a stray wait')); await new Promise((r) => setTimeout(r, 200)); console.log('alive');`);
     assert.equal(render.code, 0, render.err);
     assert.match(render.out, /alive/);
@@ -527,6 +568,9 @@ describe('Rendering with Chrome', () => {
       `<iframe src="data:text/html,${encodeURIComponent('<body style="background:#00f"></body>')}" style="${cover}"></iframe>`,
       `<object data="data:text/html,${encodeURIComponent('<body style="background:#00f"></body>')}" style="${cover}"></object>`,
       `<embed src="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#00f"/></svg>')}" style="${cover}">`,
+      // In an svg a <style>'s content is markup, so this iframe is real to Chrome.
+      `<svg width="1" height="1"><style><p><iframe srcdoc="${blue}" style="${cover}"></iframe></style></svg>`,
+      `<math><title><p><iframe srcdoc="${blue}" style="${cover}"></iframe></title></math>`,
     ];
     const { shots } = await renderFrames(
       kinds.map((k) => ({ frame: { width: 200, height: 100, html: `<style>body{background:#f00}</style>${k}` } })),

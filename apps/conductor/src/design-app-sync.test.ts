@@ -286,4 +286,59 @@ describe("The app's saves and answers in order", () => {
       s.cleanup();
     }
   });
+
+  it("shows a teammate's html that a GET crossing my text edit brought, though my edit's answer comes later and is older", async () => {
+    const s = setup();
+    try {
+      const d = s.designs.create('D', 't_1');
+      s.designs.putFrames(d.id, [frame('a', '<p>agent</p>')]);
+      await s.sync.load(d.id);
+      s.hold(true);
+      const edit = s.sync.commit(d.id, { label: 'Edit text', before: [{ key: 'a', html: '<p>agent</p>' }], after: [{ key: 'a', html: '<p>mine</p>' }] });
+      await new Promise((r) => setTimeout(r, 10));
+      // My edit reached the server; a teammate rewrites the frame after it.
+      const cur = s.designs.frame(d.id, 'a')!;
+      s.designs.ownerEdit(d.id, { frames: [{ key: 'a', html: '<p>teammate</p>', baseUpdatedAt: cur.updatedAt }] });
+      // A GET sent meanwhile reaches the server after their write and is answered before my edit.
+      const get = s.sync.load(d.id, { fresh: true });
+      await new Promise((r) => setTimeout(r, 10));
+      await s.release('GET');
+      await get;
+      // My edit is still on its way: it stays on screen.
+      assert.equal(s.shown.get(d.id)!.frames[0]!.html, '<p>mine</p>');
+      await s.release('PATCH');
+      await edit;
+      s.hold(false);
+      // My edit's answer is older and not applied, but the screen shows what the server holds.
+      assert.equal(s.shown.get(d.id)!.frames[0]!.html, '<p>teammate</p>');
+      s.deliver();
+      await s.idle();
+      assert.equal(s.shown.get(d.id)!.frames[0]!.html, s.designs.frame(d.id, 'a')!.html);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('shows a copy whose answer is older than a GET that crossed it', async () => {
+    const s = setup();
+    try {
+      const d = s.designs.create('D', 't_1');
+      s.designs.putFrames(d.id, [frame('a')]);
+      await s.sync.load(d.id);
+      s.hold(true);
+      const dup = s.sync.duplicate(d.id, 'a');
+      await new Promise((r) => setTimeout(r, 10));
+      const get = s.sync.load(d.id, { fresh: true });
+      await new Promise((r) => setTimeout(r, 10));
+      await s.release('GET');
+      await get;
+      await s.release('POST');
+      const copy = await dup;
+      s.hold(false);
+      assert.ok(copy);
+      assert.deepEqual(s.shown.get(d.id)!.frames.map((f) => f.key).sort(), ['a', copy.key].sort());
+    } finally {
+      s.cleanup();
+    }
+  });
 });

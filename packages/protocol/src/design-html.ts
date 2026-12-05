@@ -21,13 +21,21 @@ export type HtmlToken =
   | { type: 'comment'; start: number; end: number }
   /** <!doctype …>, <?…>, <!…>. */
   | { type: 'decl'; start: number; end: number }
-  | { type: 'start'; start: number; end: number; name: string; attrs: HtmlAttr[]; selfClosing: boolean }
+  /** `ambiguous`: see the raw token after it. */
+  | { type: 'start'; start: number; end: number; name: string; attrs: HtmlAttr[]; selfClosing: boolean; ambiguous?: true }
   | { type: 'end'; start: number; end: number; name: string }
-  /** The content of a raw text element (<style>, <script>, <textarea>, <title>, …), up to its end tag. */
-  | { type: 'raw'; start: number; end: number; name: string };
+  /**
+   * The content of a raw text element (<style>, <script>, <textarea>, <title>, …), up to its end tag.
+   * `ambiguous`: a browser may read it as text or as markup (below), so it is no use to read: it runs
+   * through its end tag as either reading finds it, and everything that draws a frame takes it out
+   * with its start tag (withoutNestedPages).
+   */
+  | { type: 'raw'; start: number; end: number; name: string; ambiguous?: true };
 
 /** Elements whose content is text up to their own end tag, as a browser reads them. */
 const RAW_TEXT = new Set(['style', 'script', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
+/** Ambiguous elements inside ambiguous ones this deep: the rest of the html is one region. */
+const AMBIGUOUS_DEPTH = 16;
 
 const NAMED: Record<string, string> = {
   amp: '&',
@@ -83,12 +91,33 @@ export function escapeHtmlAttr(text: string): string {
 
 const isSpace = (c: string | undefined) => c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f';
 
-/** The tokens of html, in order, covering every character once. */
+/**
+ * The tokens of html, in order, covering every character once.
+ *
+ * Where a browser's reading depends on more than the text, a raw text element is marked ambiguous
+ * (Chrome and Electron checked): a <noscript> is text where scripts may run (a render, an export) but
+ * markup where they may not (the artboard's sandboxed frames), so "<noscript><iframe srcdoc>" is a
+ * nested page there. And after an <svg> or a <math> the browser may be in foreign content, where
+ * <style>, <title>, <script>, <textarea> and the rest are plain elements whose content is markup
+ * ("<svg><style><p><iframe srcdoc>" is a nested page), except at the points where html comes back
+ * (foreignObject, desc, title, mtext, …). Telling those apart needs the browser's whole tree; so after
+ * an <svg> or a <math>, such an element whose content holds a "<" is ambiguous (one that holds none
+ * reads the same either way: an icon's <style> stays). <template> content is markup either way, as
+ * here.
+ */
 export function tokenizeHtml(html: string): HtmlToken[] {
+  return tokenize(html, 0, false, null, 0).tokens;
+}
+
+/**
+ * Tokens from `from`; with `until`, only up to and including the first end tag of that name (the end
+ * of an ambiguous element read as markup). `foreign`: an <svg> or <math> came before.
+ */
+function tokenize(html: string, from: number, foreign: boolean, until: string | null, depth: number): { tokens: HtmlToken[]; end: number } {
   const out: HtmlToken[] = [];
   const n = html.length;
-  let i = 0;
-  let textStart = 0;
+  let i = from;
+  let textStart = from;
   const flushText = (to: number) => {
     if (to > textStart) out.push({ type: 'text', start: textStart, end: to });
   };
@@ -184,10 +213,13 @@ export function tokenizeHtml(html: string): HtmlToken[] {
     if (closing) {
       out.push({ type: 'end', start: i, end: j, name });
       i = textStart = j;
+      if (until === name) return { tokens: out, end: j };
       continue;
     }
-    out.push({ type: 'start', start: i, end: j, name, attrs, selfClosing });
+    const start: Extract<HtmlToken, { type: 'start' }> = { type: 'start', start: i, end: j, name, attrs, selfClosing };
+    out.push(start);
     i = textStart = j;
+    if (name === 'svg' || name === 'math') foreign = true;
     if (RAW_TEXT.has(name)) {
       let stop = n;
       if (name !== 'plaintext') {
@@ -196,12 +228,29 @@ export function tokenizeHtml(html: string): HtmlToken[] {
         const m = end.exec(html);
         if (m) stop = m.index;
       }
-      if (stop > i) out.push({ type: 'raw', start: i, end: stop, name });
-      i = textStart = stop;
+      if (name !== 'noscript' && !(foreign && html.slice(i, stop).includes('<'))) {
+        if (stop > i) out.push({ type: 'raw', start: i, end: stop, name });
+        i = textStart = stop;
+        continue;
+      }
+      // Read as text, it ends at its end tag; read as markup, at the first end tag of its name that
+      // is a tag. Its region runs to the later of the two, so taking it out leaves the same page
+      // either way.
+      let regionEnd = n;
+      if (depth < AMBIGUOUS_DEPTH) {
+        const asText = stop < n ? tokenize(html, stop, foreign, name, depth + 1).end : n;
+        const asMarkup = tokenize(html, i, foreign, name, depth + 1).end;
+        regionEnd = Math.max(asText, asMarkup);
+      }
+      start.ambiguous = true;
+      if (regionEnd > i) out.push({ type: 'raw', start: i, end: regionEnd, name, ambiguous: true });
+      // Read as markup, it may have opened an <svg> or a <math> that the page goes on in.
+      if (/<(?:svg|math)[\s/>]/i.test(html.slice(i, regionEnd))) foreign = true;
+      i = textStart = regionEnd;
     }
   }
   flushText(n);
-  return out;
+  return { tokens: out, end: n };
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +434,8 @@ export function htmlUrls(html: string): Array<{ url: string } & HtmlUrlPlace> {
 export function mapHtmlUrls(html: string, fn: (url: string, place: HtmlUrlPlace) => string | undefined): string {
   const swaps: Array<{ start: number; end: number; text: string }> = [];
   for (const t of tokenizeHtml(html)) {
+    // What a browser may read either way is never drawn (withoutNestedPages takes it out).
+    if (t.type === 'raw' && t.ambiguous) continue;
     if (t.type === 'raw' && t.name === 'style') {
       const css = html.slice(t.start, t.end);
       const next = mapCssUrls(css, (url, kind) => fn(url, { tag: 'style', attr: 'style-element', css: kind }));
@@ -461,13 +512,15 @@ const NESTED_PAGES = new Set(['iframe', 'frame', 'frameset', 'object', 'embed', 
  * html without nested pages of any kind (<iframe src> or srcdoc, <frame>, <object>, <embed>, …),
  * as every place draws a frame: the artboard, an export and a render. A policy cannot keep them all
  * out (an <iframe srcdoc> loads nothing, so frame-src does not apply), so they are not there at all.
- * What an <object> holds for when it cannot load stays, as a browser would show it.
+ * What an <object> holds for when it cannot load stays, as a browser would show it. Elements a
+ * browser may read as text or as markup (a <noscript>; after an <svg>, a <style> holding a "<": see
+ * tokenizeHtml) go too, whole, so every place draws the same page and none hides a nested one.
  */
 export function withoutNestedPages(html: string): string {
   let out = '';
   let at = 0;
   for (const t of tokenizeHtml(html)) {
-    if ((t.type === 'start' || t.type === 'end' || t.type === 'raw') && NESTED_PAGES.has(t.name)) {
+    if (((t.type === 'start' || t.type === 'raw') && t.ambiguous) || ((t.type === 'start' || t.type === 'end' || t.type === 'raw') && NESTED_PAGES.has(t.name))) {
       out += html.slice(at, t.start);
       at = t.end;
     }

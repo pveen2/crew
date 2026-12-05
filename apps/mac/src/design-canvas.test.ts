@@ -15,6 +15,8 @@ import {
   colorChoice,
   designFilePath,
   designsBeforeThreads,
+  leftOutNote,
+  toolbarBelow,
   designZipName,
   fitView,
   frameAt,
@@ -30,6 +32,8 @@ import {
   zoomAt,
   designFileRefs,
   OUTSIDE_MISS_MS,
+  OUTSIDE_QUIET_MS,
+  OUTSIDE_RETRY_MS,
 } from './design-canvas.ts';
 
 const frame = (key: string, row: string, x: number, y: number, width = 100, height = 200): DesignFrame => ({
@@ -288,12 +292,28 @@ test("a teammate's edit of a frame drops my html undo for it, keeps my moves, an
 
 test('⌘K: a design and its own thread under one title list the design first', () => {
   const designs = [{ threadId: 't_1', title: 'Spring ads' }, { threadId: 't_9', title: 'Other' }];
-  const has = (q: string) => (title: string) => title.toLowerCase().includes(q);
+  const has = (q: string) => (title: string) => (title.toLowerCase().includes(q) ? 1 : 0);
   assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring Ads' }], has('spring')), true);
   // A thread of another name, or the design's thread not among the matches: the usual order.
   assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring ads: chat' }], has('spring')), false);
   assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Spring ads' }], has('spring')), false);
-  assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring ads' }], has('other')), false);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring ads' }], has('other')), true);
+});
+
+test("⌘K: a design whose title matches better than any thread's comes first", () => {
+  // As ⌘K scores a title: every word in it and starting with the first (4), every word (3), starting (2).
+  const score = (q: string) => (title: string) => {
+    const t = title.toLowerCase();
+    return t.includes(q) ? (t.startsWith(q) ? 4 : 3) : 0;
+  };
+  const designs = [{ threadId: 't_1', title: 'Spring ads' }];
+  // The design's name typed; a thread that only has the word inside its title comes after.
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Notes on spring' }], score('spring')), true);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Weekly sync' }], score('spring')), true);
+  // A thread that matches as well or better keeps the usual order; a design that does not match too.
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Spring planning' }], score('spring')), false);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Ads review' }], score('ads')), false);
+  assert.equal(designsBeforeThreads(designs, [], score('weekly')), false);
 });
 
 test('a design reopens where it was left, after a restart too, saved over what another window stored', () => {
@@ -443,7 +463,7 @@ test('a web image that cannot be had is not fetched again on every redraw, but i
   const cache = new DesignFileCache({
     fetch: async (path) => {
       fetched.push(path);
-      if (path.includes('dead')) throw new Error('HTTP 502: Could not get it');
+      if (path.includes('dead')) throw new Error('HTTP 422: Could not get it: Not an image (404 text/html).');
       return new Blob([path]);
     },
     createUrl: (b) => `blob:${fetched.length}`,
@@ -488,4 +508,91 @@ test('a frame made from a page with a body class and style draws them on <body>,
   for (const html of [`${stored}<p>after</p>`, '<div data-crew-body onclick="x()" class="a">x</div>']) {
     assert.match(canvasFrameDocument({ width: 10, height: 10, html }, { css: '' }, () => undefined), /<body>(<style>[^]*?<\/style>\n)?<div data-crew-body/);
   }
+});
+
+test('Export anyway after a partial zip exports the whole selection again, as one zip', () => {
+  const note = leftOutNote([{ key: 'b', title: 'Story B', missing: ['https://example.com/gone.png'] }], ['a', 'b', 'c']);
+  assert.equal(note.title, 'Exported 2 of 3 frames');
+  assert.match(note.description, /Left out Story B: the image https:\/\/example\.com\/gone\.png could not be had/);
+  assert.deepEqual(note.again, ['a', 'b', 'c']);
+});
+
+test('the text toolbar goes under text at the very top of a frame, so the label stays readable', () => {
+  // 46 screen pixels above the text are the toolbar and its gap.
+  assert.equal(toolbarBelow(0, 1), true);
+  assert.equal(toolbarBelow(40, 1), true);
+  assert.equal(toolbarBelow(60, 1), false);
+  // Zoomed out, the same text is closer to the label on screen.
+  assert.equal(toolbarBelow(60, 0.5), true);
+  assert.equal(toolbarBelow(200, 0.5), false);
+});
+
+test('a web image that failed for a moment (busy, 502, a blip, signed out) is tried again soon, and once more by an export', async () => {
+  let now = 1000;
+  const waits: number[] = [];
+  let answers: Array<string | null> = [];
+  const fetched: string[] = [];
+  const cache = new DesignFileCache({
+    fetch: async (path) => {
+      fetched.push(path);
+      const a = answers.shift();
+      if (a) throw new Error(a);
+      return new Blob([path]);
+    },
+    createUrl: () => `blob:${fetched.length}`,
+    revokeUrl: () => undefined,
+    later: (fn, ms) => {
+      waits.push(ms);
+      fn();
+    },
+    now: () => now,
+  });
+  // Busy, then a 502, then it comes: one get, after two short waits.
+  answers = ['HTTP 503: Busy fetching other images', 'HTTP 502: Could not get it: socket hang up', null];
+  assert.ok(await cache.get('s', 'g_1', 'https://cdn.example.com/a.jpg', 'k1'));
+  assert.deepEqual(waits, OUTSIDE_RETRY_MS);
+  // Failing every time: given up after the waits, and left alone only a short while.
+  answers = ['Failed to fetch', 'HTTP 401', 'HTTP 502'];
+  assert.equal(await cache.get('s', 'g_1', 'https://cdn.example.com/b.jpg', 'k1'), undefined);
+  assert.equal(fetched.filter((p) => p.includes('b.jpg')).length, 3);
+  assert.equal(await cache.get('s', 'g_1', 'https://cdn.example.com/b.jpg', 'k1'), undefined);
+  assert.equal(fetched.filter((p) => p.includes('b.jpg')).length, 3);
+  now += OUTSIDE_QUIET_MS + 1;
+  answers = [];
+  assert.ok(await cache.get('s', 'g_1', 'https://cdn.example.com/b.jpg', 'k1'));
+  // A dead link (422) is not tried again on a redraw, but an export asks once more.
+  answers = ['HTTP 422: Could not get it'];
+  assert.equal(await cache.get('s', 'g_1', 'https://cdn.example.com/c.jpg', 'k1'), undefined);
+  assert.equal(await cache.get('s', 'g_1', 'https://cdn.example.com/c.jpg', 'k1'), undefined);
+  assert.equal(fetched.filter((p) => p.includes('c.jpg')).length, 1);
+  assert.ok(await cache.get('s', 'g_1', 'https://cdn.example.com/c.jpg', 'k1', { fresh: true }));
+  assert.equal(fetched.filter((p) => p.includes('c.jpg')).length, 2);
+});
+
+test('web images are fetched a few at a time, stored files are not held up by them', async () => {
+  let running = 0;
+  let most = 0;
+  const waiting: Array<() => void> = [];
+  const cache = new DesignFileCache({
+    fetch: async (path) => {
+      if (path.includes('/image?')) {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise<void>((r) => waiting.push(r));
+        running -= 1;
+      }
+      return new Blob([path]);
+    },
+    createUrl: (b) => `blob:${Math.random()}`,
+    revokeUrl: () => undefined,
+    later: () => undefined,
+  });
+  const web = Array.from({ length: 12 }, (_, i) => cache.get('s', 'g_1', `https://cdn.example.com/${i}.jpg`, 'k1'));
+  assert.ok(await cache.get('s', 'g_1', 'assets/abc.png', 'k1'));
+  for (let i = 0; i < 40 && (waiting.length || running); i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    waiting.shift()?.();
+  }
+  assert.equal((await Promise.all(web)).filter(Boolean).length, 12);
+  assert.equal(most, 4);
 });

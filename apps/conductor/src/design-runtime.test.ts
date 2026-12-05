@@ -19,7 +19,8 @@ process.env.CREW_TEAM_DIR = team;
 
 const { Store } = await import('./db.ts');
 const { Runtime } = await import('./runtime.ts');
-const { chromePath } = await import('./design-render.ts');
+const { chromePath, WebImageError } = await import('./design-render.ts');
+type WebImageError = InstanceType<typeof WebImageError>;
 
 const hasChrome = () => {
   try {
@@ -119,6 +120,11 @@ describe('Design tools in the runtime', () => {
     runtime.designs.putFrames(d.id, [{ key: 'a', row: 'r', title: 'A', width: 100, height: 100, html: '<img src="https://127.0.0.1/inside.png"><a href="https://link.example/x.png">a link</a>' }]);
     assert.equal(await runtime.designOutsideImage(d.id, 'https://elsewhere.example/x.png'), undefined);
     assert.equal(await runtime.designOutsideImage(d.id, 'https://link.example/x.png'), undefined);
-    await assert.rejects(runtime.designOutsideImage(d.id, 'https://127.0.0.1/inside.png'), /not a public host/);
+    await assert.rejects(runtime.designOutsideImage(d.id, 'https://127.0.0.1/inside.png'), (err: WebImageError) => err instanceof WebImageError && err.permanent && /not a public host/.test(err.message));
+    // A frame naming another image: known at once (what a design draws is read again after each change).
+    runtime.designs.putFrames(d.id, [{ key: 'b', row: 'r', title: 'B', width: 100, height: 100, html: '<img src="https://127.0.0.2/second.png">' }]);
+    await assert.rejects(runtime.designOutsideImage(d.id, 'https://127.0.0.2/second.png'), /not a public host/);
+    runtime.designs.deleteFrames(d.id, ['b']);
+    assert.equal(await runtime.designOutsideImage(d.id, 'https://127.0.0.2/second.png'), undefined);
   });
 });

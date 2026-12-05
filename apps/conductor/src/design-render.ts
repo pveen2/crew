@@ -35,9 +35,26 @@ import { sniffDesignImage } from './designs.ts';
 export class RenderError extends Error {}
 /** Too many renders waiting already: the asker should try again in a moment (HTTP 503). */
 export class RenderBusyError extends RenderError {}
+/**
+ * An image from the web that could not be had. `permanent`: asking again soon gets the same answer
+ * (not https, not a public host, not an image, too large, gone at its address: a 4xx other than 408
+ * and 429); otherwise it may come next time (a timeout, a dropped connection, a 5xx, a full budget).
+ */
+export class WebImageError extends RenderError {
+  readonly permanent: boolean;
+  constructor(message: string, permanent: boolean) {
+    super(message);
+    this.permanent = permanent;
+  }
+}
+
+/** What main.ts calls once at start: the safety net below, on every rejection nobody handled. */
+export function installRenderSafetyNet(): void {
+  process.on('unhandledRejection', renderSafetyNet);
+}
 
 /**
- * For process.on('unhandledRejection') in main.ts. Node ends the process on a rejection nobody
+ * For process.on('unhandledRejection') in main.ts (installRenderSafetyNet). Node ends the process on a rejection nobody
  * handled, and that stays so for everything else (a bug elsewhere must not leave the conductor
  * running in a state no one checked): this rethrows it. A RenderError that slipped through is only
  * logged, as a render's failure belongs to its own request. With other listeners (a test runner),
@@ -420,12 +437,12 @@ export async function fetchImage(url: string, opts: ImageFetchOptions = {}): Pro
   for (let hop = 0; hop <= (opts.maxRedirects ?? 3); hop++) {
     signal.throwIfAborted();
     const u = new URL(current);
-    if (u.protocol !== (opts.plainHttp ? 'http:' : 'https:')) throw new RenderError(`Only https images: ${u.protocol}`);
-    if (u.username || u.password) throw new RenderError('No credentials in image links.');
+    if (u.protocol !== (opts.plainHttp ? 'http:' : 'https:')) throw new WebImageError(`Only https images: ${u.protocol}`, true);
+    if (u.username || u.password) throw new WebImageError('No credentials in image links.', true);
     const host = u.hostname.replace(/^\[|\]$/g, '');
-    if (!isIP(host) && privateHost(host)) throw new RenderError(`${host} is not a public host.`);
+    if (!isIP(host) && privateHost(host)) throw new WebImageError(`${host} is not a public host.`, true);
     const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await lookup(host);
-    if (!addresses.length || addresses.some((a) => !allow(a.address))) throw new RenderError(`${host} is not a public host.`);
+    if (!addresses.length || addresses.some((a) => !allow(a.address))) throw new WebImageError(`${host} is not a public host.`, true);
     const pinned = addresses[0]!;
     const res = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = (opts.plainHttp ? httpRequest : httpsRequest)(
@@ -456,12 +473,14 @@ export async function fetchImage(url: string, opts: ImageFetchOptions = {}): Pro
     const claimed = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (status !== 200 || !claimed.startsWith('image/')) {
       res.destroy();
-      throw new RenderError(`Not an image (${status} ${claimed || 'no type'}).`);
+      // Gone or refused at its address, or a page: permanent. A busy or broken server may answer next time.
+      const permanent = status === 200 || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+      throw new WebImageError(`Not an image (${status} ${claimed || 'no type'}).`, permanent);
     }
     const declared = Number(res.headers['content-length'] ?? 0);
     if (declared > maxBytes || (opts.budget && declared > opts.budget.left)) {
       res.destroy();
-      throw new RenderError('The image is too large.');
+      throw declared > maxBytes ? new WebImageError('The image is too large.', true) : new WebImageError('The images being fetched are too large together.', false);
     }
     const chunks: Buffer[] = [];
     let size = 0;
@@ -470,17 +489,17 @@ export async function fetchImage(url: string, opts: ImageFetchOptions = {}): Pro
       if (opts.budget) opts.budget.left -= chunk.length;
       if (size > maxBytes || (opts.budget && opts.budget.left < 0)) {
         res.destroy();
-        throw new RenderError(size > maxBytes ? 'The image is too large.' : 'The images of this render are too large together.');
+        throw size > maxBytes ? new WebImageError('The image is too large.', true) : new WebImageError('The images being fetched are too large together.', false);
       }
       chunks.push(chunk);
     }
     const data = Buffer.concat(chunks);
     // What it is comes from its bytes: a page or a script sent as image/png is no image.
     const mime = sniffWebImage(data);
-    if (!mime) throw new RenderError(`Not an image (its bytes are not PNG, JPEG, WebP, GIF or AVIF, though it says ${claimed}).`);
+    if (!mime) throw new WebImageError(`Not an image (its bytes are not PNG, JPEG, WebP, GIF or AVIF, though it says ${claimed}).`, true);
     return { mime, data };
   }
-  throw new RenderError('Too many redirects.');
+  throw new WebImageError('Too many redirects.', true);
 }
 
 // ---------------------------------------------------------------------------

@@ -6896,6 +6896,10 @@ body,
   transform: scale(var(--inv, 1)) translateY(calc(-100% - 10px));
   transform-origin: 0 0;
 }
+/* Text at the very top of a frame: the toolbar goes under it rather than over the frame's label. */
+.design-toolbar-at[data-below] {
+  transform: scale(var(--inv, 1)) translateY(10px);
+}
 .design-toolbar {
   display: flex;
   align-items: center;

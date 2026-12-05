@@ -58,6 +58,7 @@ import {
   type Guide,
   type HistoryStep,
   type View,
+  toolbarBelow,
 } from '../design-canvas';
 import { MissingFilesError, exportFrames, leftOutNote } from '../design-export';
 import { BoardNamePopover } from './Boards';
@@ -391,7 +392,10 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
       const anywayAction = (again: string[]) => ({ label: 'Export anyway', onAction: () => void doExportRef.current(again, true) });
       try {
         const left = await exportFrames(id, design.title, list, kit, { anyway });
-        if (left.length) toast({ ...leftOutNote(left, list.length - left.length), action: anywayAction(left.map((l) => l.key)) });
+        if (left.length) {
+          const { again, ...note } = leftOutNote(left, list.map((f) => f.key));
+          toast({ ...note, action: anywayAction(again) });
+        }
       } catch (err) {
         const missing = err instanceof MissingFilesError;
         toast.error({ title: 'Could not export', description: (err as Error).message, ...(missing ? { action: anywayAction(keys) } : {}) });
@@ -799,7 +803,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   const innerRect = innerEl?.getBoundingClientRect();
   const innerBox =
     innerFrame && innerRect
-      ? { left: innerFrame.x + innerRect.left, top: innerFrame.y + innerRect.top, width: innerRect.width, height: innerRect.height }
+      ? { left: innerFrame.x + innerRect.left, top: innerFrame.y + innerRect.top, width: innerRect.width, height: innerRect.height, below: toolbarBelow(innerRect.top, zoom) }
       : null;
 
   const menu: ActionMenuItem[] = [
@@ -947,14 +951,14 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
             />
           ))}
           {marquee ? <span className="design-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} /> : null}
-          {innerBox ? <span className="design-inner" data-editing={inner?.editing || undefined} style={innerBox} /> : null}
+          {innerBox ? <span className="design-inner" data-editing={inner?.editing || undefined} style={{ left: innerBox.left, top: innerBox.top, width: innerBox.width, height: innerBox.height }} /> : null}
           {innerBox && innerEl && !isPhoto(innerEl) ? (
-            <div className="design-toolbar-at" style={{ left: innerBox.left, top: innerBox.top }} data-design-ui="">
+            <div className="design-toolbar-at" data-below={innerBox.below || undefined} style={{ left: innerBox.left, top: innerBox.below ? innerBox.top + innerBox.height : innerBox.top }} data-design-ui="">
               <TextToolbar element={innerEl} kit={kit} editing={Boolean(inner?.editing)} onChange={changeText} />
             </div>
           ) : null}
           {innerBox && innerEl && isPhoto(innerEl) ? (
-            <div className="design-toolbar-at" style={{ left: innerBox.left, top: innerBox.top }} data-design-ui="">
+            <div className="design-toolbar-at" data-below={innerBox.below || undefined} style={{ left: innerBox.left, top: innerBox.below ? innerBox.top + innerBox.height : innerBox.top }} data-design-ui="">
               <PhotoToolbar onReplace={(get, name) => void replacePhoto(get, name)} />
             </div>
           ) : null}

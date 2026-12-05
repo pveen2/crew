@@ -262,8 +262,12 @@ export interface PutResult {
 
 export class Designs {
   readonly dir: string;
-  /** Times handed out, one after another: two writes in the same millisecond still differ. */
-  private lastNow = 0;
+  /**
+   * Times handed out, one after another: two writes in the same millisecond still differ. Starts from
+   * the newest stamp stored, so a clock set back before a restart still gives newer stamps (the app
+   * takes the larger updatedAt as the newer state, and undo checks a frame's stamp).
+   */
+  private lastNow: number;
 
   private readonly db: DatabaseSync;
   private readonly deps: DesignsDeps;
@@ -272,6 +276,8 @@ export class Designs {
     this.db = db;
     this.deps = deps;
     this.dir = deps.dir ?? paths.designs;
+    const newest = db.prepare('SELECT MAX(at) AS at FROM (SELECT MAX(updated_at) AS at FROM designs UNION ALL SELECT MAX(updated_at) FROM design_frames)').get() as { at: number | null } | undefined;
+    this.lastNow = Number(newest?.at ?? 0);
   }
 
   private now(): number {

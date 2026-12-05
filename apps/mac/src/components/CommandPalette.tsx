@@ -455,13 +455,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
     const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
-    // A design and its own thread under one title: Enter opens the design, not the thread.
+    // A design named better than any thread (or a design and its own thread under one title): Enter opens the design.
     const designsFirst =
       typed &&
       designsBeforeThreads(
         designList(designs),
         openAll.filter((t) => !t.board),
-        (title) => wordsFilter({ value: title, label: title }, query) > 0,
+        (title) => wordsFilter({ value: title, label: title }, query),
       );
     return (built.current = [
       ...(settingNamed ? [settings] : []),

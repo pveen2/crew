@@ -399,10 +399,24 @@ const NAMES_MAX = 2000;
 /** Files the server does not have, remembered up to this many. */
 const MISSES_MAX = 500;
 /**
- * A web image that could not be had (gone, refused, too slow) is not asked for again for this long:
- * a frame showing a dead link is drawn again on every edit, and each would otherwise fetch it anew.
+ * A web image the conductor says cannot be had (422: gone at its address, not an image, too large,
+ * not a public host) is not asked for again for this long: a frame showing a dead link is drawn
+ * again on every edit, and each would otherwise fetch it anew.
  */
 export const OUTSIDE_MISS_MS = 5 * 60_000;
+/**
+ * Any other failure (the conductor busy, a 502 from a slow host, a connection blip, signed out a
+ * moment) may not happen next time: tried again after these waits, then left alone only this long.
+ */
+export const OUTSIDE_RETRY_MS = [1000, 3000];
+export const OUTSIDE_QUIET_MS = 15_000;
+/** Web images fetched at once: the conductor fetches each from the web, a few at a time itself. */
+export const OUTSIDE_AT_ONCE = 4;
+
+/** The status a failed fetch had ("HTTP 422: …"), or 0 when it never got an answer. */
+function failedStatus(err: unknown): number {
+  return Number(/\bHTTP (\d{3})\b/.exec((err as Error)?.message ?? '')?.[1] ?? 0);
+}
 
 /**
  * Frames' files by design: fetched once each and given a blob: URL, which is let go (revoked) when
@@ -411,9 +425,11 @@ export const OUTSIDE_MISS_MS = 5 * 60_000;
  * names the file any more. A file the server does not have (404) is not asked for again: a kit file
  * per kit version, an image (named by its bytes) at all. A URL is handed out only while its file is
  * kept: one let go while it was on its way is fetched again for a view that still holds the design,
- * never handed out revoked. An image from the web (named by its https address) that cannot be had
- * is not asked for again for OUTSIDE_MISS_MS, whatever went wrong. URLs read back as their names (so a frame's html read from the page
- * never keeps one) for a long while after, but not for ever.
+ * never handed out revoked. Images from the web (named by their https address) are fetched a few at
+ * a time; one the conductor says cannot be had (422) is not asked for again for OUTSIDE_MISS_MS, any
+ * other failure is tried again after a short wait (OUTSIDE_RETRY_MS) and then left alone only for
+ * OUTSIDE_QUIET_MS. An export (`fresh`) tries every web image once more. URLs read back as their
+ * names (so a frame's html read from the page never keeps one) for a long while after, but not for ever.
  */
 export class DesignFileCache {
   /** blob: URL → the `assets/…` or `kit/…` name it stood for. */
@@ -451,14 +467,19 @@ export class DesignFileCache {
     }
   }
 
-  /** A file with its blob: URL, fetched the first time; undefined when it cannot be had. */
-  async get(scope: string, designId: string, ref: string, kitVersion: string, tries = 2): Promise<{ blob: Blob; url: string } | undefined> {
+  /**
+   * A file with its blob: URL, fetched the first time; undefined when it cannot be had. `fresh`: a web
+   * image that could not be had before is asked for once more (an export).
+   */
+  async get(scope: string, designId: string, ref: string, kitVersion: string, opts: { fresh?: boolean; tries?: number } = {}): Promise<{ blob: Blob; url: string } | undefined> {
+    const tries = opts.tries ?? 2;
     const path = designFilePath(designId, ref);
     const key = this.key(scope, designId, ref, kitVersion);
     if (!path) return undefined;
+    const outside = isOutsideImage(ref);
     const missed = this.misses.get(key);
     if (missed !== undefined) {
-      if (missed > this.now()) return undefined;
+      if (missed > this.now() && !(opts.fresh && outside)) return undefined;
       this.misses.delete(key);
     }
     let entry = this.entries.get(key);
@@ -467,7 +488,7 @@ export class DesignFileCache {
         designId,
         ref,
         kitVersion: ref.startsWith('kit/') ? kitVersion : null,
-        file: this.deps.fetch(path).then((blob) => {
+        file: (outside ? this.fetchOutside(path) : this.deps.fetch(path)).then((blob) => {
           const url = this.deps.createUrl(blob);
           this.remember(url, ref);
           // Let go before it arrived: not kept.
@@ -478,9 +499,9 @@ export class DesignFileCache {
       };
       e.file.catch((err: Error) => {
         if (this.entries.get(key) === e) this.entries.delete(key);
-        const outside = isOutsideImage(ref);
-        if (outside || /\bHTTP 404\b/.test(err.message)) {
-          this.misses.set(key, outside ? this.now() + OUTSIDE_MISS_MS : Infinity);
+        const status = failedStatus(err);
+        if (outside || status === 404) {
+          this.misses.set(key, !outside ? Infinity : this.now() + (status === 422 ? OUTSIDE_MISS_MS : OUTSIDE_QUIET_MS));
           if (this.misses.size > MISSES_MAX) this.misses.delete(this.misses.keys().next().value!);
         }
       });
@@ -496,8 +517,31 @@ export class DesignFileCache {
     }
     if (this.entries.get(key) === entry) return got;
     // Let go while it was on its way (its URL is revoked): again, for a view that still shows the design.
-    if (tries > 0 && (this.holds.get(designId)?.count ?? 0) > 0) return this.get(scope, designId, ref, kitVersion, tries - 1);
+    if (tries > 0 && (this.holds.get(designId)?.count ?? 0) > 0) return this.get(scope, designId, ref, kitVersion, { ...opts, tries: tries - 1 });
     return undefined;
+  }
+
+  private outsideRunning = 0;
+  private readonly outsideWaiting: Array<() => void> = [];
+
+  /** A web image through the conductor, a few at a time; a failure that may pass is tried again after a short wait. */
+  private async fetchOutside(path: string): Promise<Blob> {
+    for (let attempt = 0; ; attempt++) {
+      // A turn: a free one, or the one a finished fetch hands on.
+      if (this.outsideRunning < OUTSIDE_AT_ONCE) this.outsideRunning += 1;
+      else await new Promise<void>((go) => this.outsideWaiting.push(go));
+      try {
+        return await this.deps.fetch(path);
+      } catch (err) {
+        if (failedStatus(err) === 422 || attempt >= OUTSIDE_RETRY_MS.length) throw err;
+      } finally {
+        const next = this.outsideWaiting.shift();
+        if (next) next();
+        else this.outsideRunning -= 1;
+      }
+      // Its turn given back while it waits.
+      await new Promise<void>((go) => this.deps.later(go, OUTSIDE_RETRY_MS[attempt]!));
+    }
   }
 
   private now(): number {
@@ -553,18 +597,24 @@ export class DesignFileCache {
 // ⌘K
 
 /**
- * Whether ⌘K lists Designs before Threads: a design made from Designs gets a thread of its own under
- * the same title, so typing that title finds both, and the design is what was meant (its chat opens
- * beside it). True when a design and its own thread of the same title are both among the matches.
+ * Whether ⌘K lists Designs before Threads: when a design's title matches what is typed better than
+ * any thread's (`score`: how well a title matches, 0 for not at all), or, as well, when a design and
+ * its own thread share the title (a design made from Designs gets a thread of its own under the same
+ * title; the design is what was meant, its chat opens beside it).
  */
 export function designsBeforeThreads(
   designs: readonly { threadId: string; title: string }[],
   threads: readonly { id: string; title: string }[],
-  matches: (title: string) => boolean,
+  score: (title: string) => number,
 ): boolean {
+  const best = (titles: readonly string[]) => titles.reduce((most, t) => Math.max(most, score(t)), 0);
+  const designBest = best(designs.map((d) => d.title));
+  if (designBest <= 0) return false;
+  const threadBest = best(threads.map((t) => t.title));
+  if (designBest > threadBest) return true;
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  const shown = new Map(threads.filter((t) => matches(t.title)).map((t) => [t.id, t.title]));
-  return designs.some((d) => matches(d.title) && shown.has(d.threadId) && same(shown.get(d.threadId)!, d.title));
+  const shown = new Map(threads.filter((t) => score(t.title) > 0).map((t) => [t.id, t.title]));
+  return designs.some((d) => score(d.title) > 0 && shown.has(d.threadId) && same(shown.get(d.threadId)!, d.title));
 }
 
 // ---------------------------------------------------------------------------
@@ -633,4 +683,39 @@ export function frameHtml(doc: Document, urls: ReadonlyMap<string, string>): str
     html = wrapCrewBody(lead.styles, attrs, lead.rest);
   }
   return unresolveRefs(html, urls);
+}
+
+/** A frame an export left out, and the files it could not have. */
+export interface LeftOut {
+  key: string;
+  title: string;
+  missing: string[];
+}
+
+/**
+ * What the owner is told about frames an export of `selection` left out, and what "Export anyway"
+ * exports: the whole selection again, the missing images left empty, as one zip of the same name
+ * (the left-out frames alone would make a second zip that replaces or sits beside the first).
+ */
+export function leftOutNote(left: readonly LeftOut[], selection: readonly string[]): { title: string; description: string; again: string[] } {
+  const names = left.map((l) => l.title || l.key);
+  const images = [...new Set(left.flatMap((l) => l.missing))];
+  const exported = selection.length - left.length;
+  return {
+    title: `Exported ${exported} of ${selection.length} frames`,
+    description: `Left out ${names.length === 1 ? names[0] : `${names.length} frames (${names.join(', ')})`}: ${images.length === 1 ? `the image ${images[0]} could not be had` : `${images.length} images could not be had (${images.join(', ')})`}.`,
+    again: [...selection],
+  };
+}
+
+/** Screen pixels the text or photo toolbar takes above what it edits: its height (36) and its gap (10). */
+export const TOOLBAR_ROOM = 46;
+
+/**
+ * Whether the toolbar goes under the selected text or photo: above it, it would cover the frame's
+ * label (which sits right on the frame's top edge) when the element starts closer than that to the
+ * top of its frame. `top`: the element's top inside the frame, in the frame's pixels.
+ */
+export function toolbarBelow(top: number, zoom: number): boolean {
+  return top * zoom < TOOLBAR_ROOM;
 }

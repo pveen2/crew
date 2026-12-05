@@ -606,18 +606,12 @@ ipcMain.handle('crew:close-window', (event) => {
 
 // A design frame drawn for an export, offscreen at its own pixel size (design-export.cjs: the page
 // can show nothing but itself and the data: files inside it).
-let designExports = Promise.resolve();
 ipcMain.handle('crew:render-design-frame', (event, html, width, height) => {
   if (!fromAppFrame(event)) throw new Error('Not allowed');
   const ok = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
   if (typeof html !== 'string' || html.length > 80 * 1024 * 1024 || !ok(width, 4096) || !ok(height, 10000)) throw new Error('That frame cannot be exported.');
-  // One at a time: each is a full-size page.
-  const run = designExports.then(() => renderDesignFrame({ BrowserWindow, session }, html, width, height));
-  designExports = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  // One at a time (renderDesignFrame queues them): each is a full-size page.
+  return renderDesignFrame({ BrowserWindow, session }, html, width, height);
 });
 
 /** The browser tab's session: pages get no permissions (camera, notifications, location, …). */

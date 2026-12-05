@@ -56,7 +56,8 @@ import { Media } from './media.ts';
 import { CREATE_TOOLS, createToolClashes, runCreateTool, type ToolResult } from './create-tools.ts';
 import { Designs, DesignNotFoundError, parseDesignTitle } from './designs.ts';
 import { DESIGN_TOOLS, designGuide, designToolClashes, runDesignTool } from './design-tools.ts';
-import { fetchImage, renderQueued } from './design-render.ts';
+import { renderQueued } from './design-render.ts';
+import { OutsideImageNames, WebImages } from './design-images.ts';
 import { loadDesignKit, type LoadedDesignKit } from '@crew/sdk/design-kit';
 import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
@@ -609,6 +610,10 @@ export class Runtime {
   readonly references: References;
   /** Designs: boards of HTML frames agents put up and the owner edits. */
   readonly designs: Designs;
+  /** Images from the web designs draw, fetched a few at a time conductor-wide and kept a short while. */
+  readonly webImages = new WebImages();
+  /** Which images from the web each design draws, per state of the design. */
+  private readonly outsideNames = new OutsideImageNames();
 
   constructor(store: Store) {
     this.store = store;
@@ -2941,7 +2946,7 @@ export class Runtime {
         },
         // An agent without web access gets no images from the web in its renders either: a link in a
         // frame would otherwise have the conductor fetch it for the agent (and say what was asked).
-        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal, web: agent.webAccess }),
+        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal, web: agent.webAccess, fetchImage: (url, signal, budget) => this.webImages.get(url, { signal, budget, wait: true }) }),
         webAccess: agent.webAccess,
         announce: (design, frames) => {
           this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'design', designId: design.id, title: design.title, frames });
@@ -2986,6 +2991,7 @@ export class Runtime {
       kit: loaded.kit,
       signal,
       web: true,
+      fetchImage: (url, signal, budget) => this.webImages.get(url, { signal, budget, wait: true }),
       file: (ref) => {
         const [top, ...rest] = ref.split('/');
         return top === 'assets' ? this.designs.assetFile(designId, rest.join('/')) : loaded.file(rest.join('/'));
@@ -3001,11 +3007,16 @@ export class Runtime {
    * Undefined for a url the design does not name.
    */
   async designOutsideImage(designId: string, url: string, signal?: AbortSignal): Promise<{ mime: string; data: Buffer } | undefined> {
-    const design = this.designs.get(designId);
-    if (!design) return undefined;
-    const named = new Set([...design.frames.flatMap((f) => designOutsideImages(f.html)), ...designOutsideImages(design.kit.css, 'css')]);
-    if (!named.has(url)) return undefined;
-    return fetchImage(url, { signal });
+    const summary = this.designs.summary(designId);
+    if (!summary) return undefined;
+    const kit = this.designKit().kit;
+    // The design's frames are read and searched once per change of the design, not once per image asked for.
+    const named = this.outsideNames.has(designId, `${summary.updatedAt}|${kit.version}`, url, () => {
+      const design = this.designs.get(designId);
+      return design ? [...design.frames.flatMap((f) => designOutsideImages(f.html)), ...designOutsideImages(kit.css, 'css')] : [];
+    });
+    if (!named) return undefined;
+    return this.webImages.get(url, { signal });
   }
 
   // -------------------------------------------------------------------------

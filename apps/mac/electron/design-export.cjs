@@ -31,12 +31,27 @@ function sameAddress(a, b) {
   }
 }
 
-/** The page drawn right now (exports run one at a time), the only file: address allowed. */
+/** The page drawn right now (one at a time, see renderDesignFrame), the only file: address allowed. */
 let currentPage = null;
 let guarded = false;
+/** Draws queued one after another, whoever asks: the request filter above knows one page at a time. */
+let drawing = Promise.resolve();
 
-/** Draws one frame's page; resolves PNG bytes. `electron`: { BrowserWindow, session }. */
-async function renderDesignFrame(electron, html, width, height) {
+/**
+ * Draws one frame's page; resolves PNG bytes. `electron`: { BrowserWindow, session }. Draws run one
+ * at a time: two at once would let one draw's page through for the other, or shut the other's page
+ * out once the first had loaded (and each is a full-size page in memory).
+ */
+function renderDesignFrame(electron, html, width, height) {
+  const run = drawing.then(() => drawOne(electron, html, width, height));
+  drawing = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function drawOne(electron, html, width, height) {
   const { BrowserWindow, session } = electron;
   const ses = session.fromPartition(DESIGN_EXPORT_PARTITION);
   if (!guarded) {

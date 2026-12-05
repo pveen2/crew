@@ -8,7 +8,9 @@
 
 import type { DesignFrame, DesignKit } from '@crew/protocol';
 import { designFileDataUrl } from './designs';
-import { canvasFrameDocument, designFileRefs, designZipName, frameFileName } from './design-canvas';
+import { canvasFrameDocument, designFileRefs, designZipName, frameFileName, type LeftOut } from './design-canvas';
+
+export { leftOutNote, type LeftOut } from './design-canvas';
 
 /** Files a frame names that could not be had for its export: web images that are gone, mostly. */
 export class MissingFilesError extends Error {
@@ -25,9 +27,16 @@ export class MissingFilesError extends Error {
  * be had fails the frame, naming it, rather than leaving a hole; with `anyway` it is left out, as the
  * artboard shows it.
  */
-async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway: boolean): Promise<string> {
+async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway: boolean, tried: Set<string>): Promise<string> {
   const refs = [...new Set([...designFileRefs(frame.html), ...designFileRefs(kit.css, 'css')])];
-  const urls = await Promise.all(refs.map((r) => designFileDataUrl(designId, r, kit.version)));
+  // A web image the artboard could not have is asked for once more, once per export (not per frame).
+  const urls = await Promise.all(
+    refs.map((r) => {
+      const fresh = !tried.has(r);
+      tried.add(r);
+      return designFileDataUrl(designId, r, kit.version, { fresh });
+    }),
+  );
   const missing = refs.filter((_, i) => !urls[i]);
   if (missing.length && !anyway) throw new MissingFilesError(missing);
   const files = new Map(refs.flatMap((r, i) => (urls[i] ? [[r, urls[i]!] as const] : [])));
@@ -36,8 +45,8 @@ async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' 
 }
 
 /** One frame as a PNG of exactly width × height pixels. */
-export async function framePng(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway = false): Promise<Blob> {
-  const html = await selfContained(designId, frame, kit, anyway);
+export async function framePng(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway = false, tried = new Set<string>()): Promise<Blob> {
+  const html = await selfContained(designId, frame, kit, anyway, tried);
   const host = window.crewHost?.renderDesignFrame;
   if (host) {
     const bytes = await host(html, frame.width, frame.height);
@@ -64,18 +73,12 @@ async function foreignObjectPng(html: string, width: number, height: number): Pr
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not export the PNG.'))), 'image/png'));
 }
 
-/** A frame an export left out, and the files it could not have. */
-export interface LeftOut {
-  key: string;
-  title: string;
-  missing: string[];
-}
-
 /**
  * Exports frames: one is a PNG, several a zip of PNGs named by their keys. A single frame with an
  * image that cannot be had fails (MissingFilesError: the owner may export it anyway). In a zip such
  * a frame is left out and the rest still go: one dead link does not hold up thirty frames. Resolves
- * the frames left out; with `anyway` none are, their missing images left out instead.
+ * the frames left out; with `anyway` none are, their missing images left out instead (leftOutNote's
+ * `again`: the whole selection once more, as one zip).
  */
 export async function exportFrames(
   designId: string,
@@ -85,9 +88,10 @@ export async function exportFrames(
   opts: { anyway?: boolean } = {},
 ): Promise<LeftOut[]> {
   const anyway = opts.anyway ?? false;
+  const tried = new Set<string>();
   if (frames.length === 1) {
     const f = frames[0]!;
-    saveBlob(await framePng(designId, f, kit, anyway), frameFileName(f));
+    saveBlob(await framePng(designId, f, kit, anyway, tried), frameFileName(f));
     return [];
   }
   const files: { name: string; bytes: Uint8Array }[] = [];
@@ -95,7 +99,7 @@ export async function exportFrames(
   // One at a time: a design can hold long page mockups, and each is drawn at full size.
   for (const f of frames) {
     try {
-      files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit, anyway)).arrayBuffer()) });
+      files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit, anyway, tried)).arrayBuffer()) });
     } catch (err) {
       if (!(err instanceof MissingFilesError)) throw err;
       left.push({ key: f.key, title: f.title, missing: err.missing });
@@ -104,16 +108,6 @@ export async function exportFrames(
   if (!files.length) throw new MissingFilesError([...new Set(left.flatMap((l) => l.missing))]);
   saveBlob(zipFiles(files), designZipName(title));
   return left;
-}
-
-/** What the owner is told about frames an export left out. */
-export function leftOutNote(left: readonly LeftOut[], exported: number): { title: string; description: string } {
-  const names = left.map((l) => l.title || l.key);
-  const images = [...new Set(left.flatMap((l) => l.missing))];
-  return {
-    title: `Exported ${exported} of ${exported + left.length} frames`,
-    description: `Left out ${names.length === 1 ? names[0] : `${names.length} frames (${names.join(', ')})`}: ${images.length === 1 ? `the image ${images[0]} could not be had` : `${images.length} images could not be had (${images.join(', ')})`}.`,
-  };
 }
 
 function saveBlob(blob: Blob, name: string): void {
