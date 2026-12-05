@@ -23,6 +23,7 @@ function overlayOpen(): boolean {
 function ownsSwipe(target: EventTarget | null): boolean {
   for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement) {
     if (el.closest('.sidebar')) return false; // the menu itself: ours
+    if (el.classList.contains('is-zoomed')) return true;
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable) return true;
     if (el.scrollWidth > el.clientWidth + 1) {
       const x = getComputedStyle(el).overflowX;

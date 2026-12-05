@@ -2,12 +2,12 @@
 // picked files under construction, and the attachments shown in a thread.
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
 import { IconButton, toast } from '@crew/ui';
 import { attachmentUrl, pinFile } from '../store';
 import { mediaFile } from '../media';
 import { PinnableImage } from './Boards';
+import { ImageLightbox } from './ImageZoom';
 import { AttachMediaPicker } from './MediaPicker';
 
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
@@ -411,7 +411,6 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
-  const closeBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let live = true;
     setFailed(false);
@@ -428,23 +427,6 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     setOpen(false);
     requestAnimationFrame(() => trigger.current?.focus());
   };
-
-  useEffect(() => {
-    if (!open) return;
-    closeBtn.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        dismiss();
-      } else if (e.key === 'Tab') {
-        e.preventDefault();
-        closeBtn.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open]);
 
   let body: ReactNode;
   if (failed) body = <span className="message-image-missing">{attachment.name} · Retry</span>;
@@ -475,24 +457,7 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
       ) : (
         image
       )}
-      {open && url
-        ? createPortal(
-            <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={attachment.name} onClick={dismiss}>
-              <IconButton
-                ref={closeBtn}
-                icon="close"
-                label="Close image"
-                className="image-lightbox__close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  dismiss();
-                }}
-              />
-              <img src={url} alt={attachment.name} onClick={(e) => e.stopPropagation()} />
-            </div>,
-            document.body,
-          )
-        : null}
+      {open && url ? <ImageLightbox src={url} alt={attachment.name} onClose={dismiss} /> : null}
     </>
   );
 }
