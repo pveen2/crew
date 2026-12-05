@@ -6,7 +6,7 @@ import type { MediaItem, Pin, Thread } from '@crew/protocol';
 import { Button, Icon, SegmentedControl, Spinner, Text, cx, toast } from '@crew/ui';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
 import { attachmentUrl, boardList, loadThread, navigate, pinsOf, useApp } from '../store';
-import { loadMedia, mediaOf, mediaThumb, useMedia } from '../media';
+import { loadMedia, mediaOf, mediaThumb, posterOf, useMedia } from '../media';
 import { BoardCover, pinCount } from './Boards';
 
 type PickerTab = 'create' | 'boards';
@@ -32,6 +32,8 @@ export interface AttachMediaPickerProps {
   onTogglePin: (boardId: string, pin: Pin, currentlySelected: boolean) => Promise<void> | void;
   /** Preferred side of the popover relative to the trigger. */
   side?: 'top' | 'bottom';
+  /** Allow picking videos from Create and Boards (chat composers); image generation stays images-only. */
+  allowVideos?: boolean;
   disabled?: boolean;
 }
 
@@ -46,6 +48,7 @@ export function AttachMediaPicker({
   onToggleMedia,
   onTogglePin,
   side = 'top',
+  allowVideos = false,
   disabled = false,
 }: AttachMediaPickerProps) {
   const [open, setOpen] = useState(false);
@@ -77,10 +80,10 @@ export function AttachMediaPicker({
     if (open && online && tab === 'create') void loadMedia(createFilter);
   }, [open, online, tab, createFilter]);
 
-  // Ready images only: chat messages and image references do not accept videos or pending items.
+  // Ready items only; image-generation composers exclude videos, while chat composers allow them.
   const images = useMemo(
-    () => mediaOf(items, createFilter).filter((i) => i.status === 'ready' && i.kind === 'image'),
-    [items, createFilter],
+    () => mediaOf(items, createFilter).filter((i) => i.status === 'ready' && (allowVideos || i.kind === 'image')),
+    [items, createFilter, allowVideos],
   );
 
   const boards = useMemo(() => boardList(threads), [threads]);
@@ -232,6 +235,7 @@ export function AttachMediaPicker({
           <BoardPinsPanel
             board={activeBoard}
             online={online}
+            allowVideos={allowVideos}
             selectedKeys={selectedKeys}
             lockedKeys={lockedKeys}
             busyKeys={busyKeys}
@@ -306,21 +310,24 @@ function MediaPickerTile({
   disabled: boolean;
   onClick: () => void;
 }) {
+  const isVideo = item.kind === 'video';
+  const thumbId = useMedia((s) => (isVideo ? posterOf(item, s.items) : item.id));
   const [thumb, setThumb] = useState<{ id: string; url: string; failed?: boolean }>({ id: '', url: '' });
   useEffect(() => {
+    if (!thumbId) return;
     let live = true;
-    mediaThumb(item.id).then(
-      (url) => live && setThumb({ id: item.id, url }),
-      () => live && setThumb({ id: item.id, url: '', failed: true }),
+    mediaThumb(thumbId).then(
+      (url) => live && setThumb({ id: thumbId, url }),
+      () => live && setThumb({ id: thumbId, url: '', failed: true }),
     );
     return () => {
       live = false;
     };
-  }, [item.id]);
-  const src = thumb.id === item.id ? thumb.url : '';
-  const failed = thumb.id === item.id && Boolean(thumb.failed);
+  }, [thumbId]);
+  const src = thumbId && thumb.id === thumbId ? thumb.url : '';
+  const failed = Boolean(thumbId && thumb.id === thumbId && thumb.failed);
 
-  const title = item.prompt.trim().replace(/\s+/g, ' ') || 'Generated image';
+  const title = item.prompt.trim().replace(/\s+/g, ' ') || (isVideo ? 'Generated video' : 'Generated image');
   return (
     <button
       type="button"
@@ -334,11 +341,18 @@ function MediaPickerTile({
       <span className="ref-picker-tile__img">
         {src ? (
           <img src={src} alt="" draggable={false} />
+        ) : isVideo && !thumbId ? (
+          <Icon name="play" size={16} />
         ) : failed ? (
           <Icon name="alert" size={14} />
         ) : (
           <span className="ref-thumb-placeholder" />
         )}
+        {isVideo && src ? (
+          <span className="attach-video-badge" aria-hidden>
+            <Icon name="play" size={11} />
+          </span>
+        ) : null}
         {busy ? (
           <span className="media-picker-tile__busy">
             <Spinner size={12} label="Attaching" />
@@ -356,6 +370,7 @@ function MediaPickerTile({
 function BoardPinsPanel({
   board,
   online,
+  allowVideos,
   selectedKeys,
   lockedKeys,
   busyKeys,
@@ -365,6 +380,7 @@ function BoardPinsPanel({
 }: {
   board: Thread;
   online: boolean;
+  allowVideos: boolean;
   selectedKeys: ReadonlySet<string>;
   lockedKeys?: ReadonlySet<string>;
   busyKeys: ReadonlySet<string>;
@@ -389,8 +405,8 @@ function BoardPinsPanel({
   }, [board.id, detail, online]);
 
   const pins = useMemo(
-    () => pinsOf(detail?.events).filter((p) => !p.mime.startsWith('video/')),
-    [detail?.events],
+    () => pinsOf(detail?.events).filter((p) => allowVideos || !p.mime.startsWith('video/')),
+    [detail?.events, allowVideos],
   );
 
   return (
@@ -425,7 +441,7 @@ function BoardPinsPanel({
       ) : !detail && !online ? (
         <div className="ref-picker-pop__empty">Offline — connect to load board pins.</div>
       ) : !pins.length ? (
-        <div className="ref-picker-pop__empty">No images on this board yet.</div>
+        <div className="ref-picker-pop__empty">{allowVideos ? 'No pins on this board yet.' : 'No images on this board yet.'}</div>
       ) : (
         <div className="ref-picker-pop__grid media-picker-grid">
           {pins.map((pin) => {
@@ -495,12 +511,21 @@ function PinPickerTile({
     >
       <span className="ref-picker-tile__img">
         {src ? (
-          <img src={src} alt="" draggable={false} />
+          pin.mime.startsWith('video/') ? (
+            <video src={src} muted playsInline preload="metadata" />
+          ) : (
+            <img src={src} alt="" draggable={false} />
+          )
         ) : failed ? (
           <Icon name="alert" size={14} />
         ) : (
           <span className="ref-thumb-placeholder" />
         )}
+        {pin.mime.startsWith('video/') ? (
+          <span className="attach-video-badge" aria-hidden>
+            <Icon name="play" size={11} />
+          </span>
+        ) : null}
         {busy ? (
           <span className="media-picker-tile__busy">
             <Spinner size={12} label="Attaching" />

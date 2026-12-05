@@ -9,7 +9,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/r
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { attachmentUrl, blobBase64, navigate, personName, pinImage, unpin, useApp, type CreateTab } from '../store';
+import { attachmentUrl, blobBase64, navigate, personName, pinImage, pinsOf, unpin, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
@@ -399,9 +399,14 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
-  // On a board, the picked pins go along as references.
+  // On a board, the picked image pins go along as references (image models cannot take videos).
   const picks = useLivePicks(board ?? '');
-  const boardRefs = board ? picks : [];
+  const boardEvents = useApp((s) => (board ? s.details[board]?.events : undefined));
+  const boardRefs = useMemo(() => {
+    if (!board || !picks.length) return [];
+    const byFile = new Map(pinsOf(boardEvents).map((p) => [p.file, p]));
+    return picks.filter((f) => !byFile.get(f)?.mime.startsWith('video/'));
+  }, [board, picks, boardEvents]);
 
   // Combine manually picked products/models with any @handle / @slug tagged directly in the prompt.
   const tagged = useMemo(() => mentionedReferences(text, allProducts, allModels), [text, allProducts, allModels]);
@@ -914,7 +919,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
     run('Start thread', async () => {
       const file = tagFileSource(await mediaFile(item), mediaSourceKey(item.id));
       const left = await addToDraft('new:', [file]);
-      if (left) toast({ title: 'Could not attach image', description: left });
+      if (left) toast({ title: `Could not attach ${video ? 'video' : 'image'}`, description: left });
       navigate({ name: 'new' });
     });
 
@@ -1003,6 +1008,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
               </span>
               {video ? (
                 <>
+                  <Action icon="compose" label="Start thread" busy={busy === 'Start thread'} onClick={() => void startThread()} />
                   <Action icon="edit" label="Change…" pressed={making === 'change'} onClick={() => setMaking(making === 'change' ? null : 'change')} />
                   {making === 'change' ? <ChangeVideo item={item} onDone={() => setMaking(null)} /> : null}
                   {item.resolution !== '4k' ? (
