@@ -421,9 +421,32 @@ ipcMain.handle('crew:open-external', (event, url) => {
   if (typeof url === 'string' && isWebUrl(url)) return shell.openExternal(url);
 });
 
-/** What Pin may fetch from the web for a board: images, and short videos. */
-const PIN_MEDIA = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm']);
+/** What Pin may fetch from the web for a board: images and videos. */
+const PIN_MEDIA = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime']);
 const MAX_PIN_MEDIA = 25 * 1024 * 1024;
+const MAX_PIN_VIDEO = 100 * 1024 * 1024;
+function normalizePinMime(rawMime, pathname) {
+  const clean = String(rawMime ?? '').split(';')[0].trim().toLowerCase();
+  if (clean === 'video/x-m4v' || clean === 'video/m4v') return 'video/mp4';
+  if (clean === 'image/jpg') return 'image/jpeg';
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const base = String(pathname ?? '').split('/').pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+  return (
+    {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      mp4: 'video/mp4',
+      m4v: 'video/mp4',
+      webm: 'video/webm',
+      mov: 'video/quicktime',
+    }[ext] ?? clean
+  );
+}
 /** A host name for this Mac or its network: Pin never fetches those (a doc must not reach into the LAN). */
 function isLocalName(host) {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase();
@@ -445,7 +468,7 @@ function isPrivateIp(ip) {
   // unique-local, link-local and multicast.
   return isIP(a) !== 6 || a.startsWith('::') || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('ff');
 }
-const PRIVATE = 'Images on this Mac or its network cannot be pinned.';
+const PRIVATE = 'Media on this Mac or its network cannot be pinned.';
 /**
  * DNS for Pin's requests: refuses a name that resolves to a private address. It runs when the
  * request connects, so the address checked is the address used (no second, different answer).
@@ -466,22 +489,22 @@ const pinAgents = { 'http:': new http.Agent(), 'https:': new https.Agent() };
 function getOnce(url, signal) {
   return new Promise((resolve, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
-    const headers = { accept: 'image/*,video/mp4,video/webm;q=0.8', 'accept-encoding': 'identity', 'user-agent': 'Crew' };
+    const headers = { accept: 'image/*,video/*;q=0.9', 'accept-encoding': 'identity', 'user-agent': 'Crew' };
     const req = mod.get(url, { agent: pinAgents[url.protocol], lookup: publicLookup, signal, headers }, resolve);
     req.on('error', reject);
   });
 }
 /**
- * An image or video on the web, for Pin: a doc's images come from other sites, which seldom let a
- * page read them. Fetched with Node (not the browser session: no cookies), up to 25 MB, in 30
- * seconds in all. Redirects are followed by hand and every hop is checked, so a public link cannot
- * lead into this Mac or its network.
+ * An image or video on the web, for Pin: a doc's media comes from other sites, which seldom let a
+ * page read them. Fetched with Node (not the browser session: no cookies), up to 25 MB for images
+ * and 100 MB for videos, in 60 seconds in all. Redirects are followed by hand and every hop is
+ * checked, so a public link cannot lead into this Mac or its network.
  */
 ipcMain.handle('crew:fetch-media', async (event, url) => {
   const frame = event.senderFrame;
   if (!frame || frame.parent || !isAppUrl(frame.url)) throw new Error('Not allowed');
-  if (typeof url !== 'string' || !isWebUrl(url)) throw new Error('Only web images can be pinned.');
-  const signal = AbortSignal.timeout(30_000);
+  if (typeof url !== 'string' || !isWebUrl(url)) throw new Error('Only web images and videos can be pinned.');
+  const signal = AbortSignal.timeout(60_000);
   let target = new URL(url);
   let res;
   for (let hop = 0; ; hop++) {
@@ -494,25 +517,27 @@ ipcMain.handle('crew:fetch-media', async (event, url) => {
     res.destroy();
     if (hop >= 5) throw new Error('The site redirected too many times.');
     target = new URL(next, target);
-    if (!isWebUrl(target.href)) throw new Error('Only web images can be pinned.');
+    if (!isWebUrl(target.href)) throw new Error('Only web images and videos can be pinned.');
   }
   if (res.statusCode < 200 || res.statusCode >= 300) {
     res.destroy();
     throw new Error(`The site answered ${res.statusCode}.`);
   }
-  const mime = String(res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-  if (!PIN_MEDIA.has(mime) || Number(res.headers['content-length'] ?? 0) > MAX_PIN_MEDIA) {
+  const mime = normalizePinMime(res.headers['content-type'], target.pathname);
+  const maxBytes = mime.startsWith('video/') ? MAX_PIN_VIDEO : MAX_PIN_MEDIA;
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
+  if (!PIN_MEDIA.has(mime) || Number(res.headers['content-length'] ?? 0) > maxBytes) {
     res.destroy();
-    if (!PIN_MEDIA.has(mime)) throw new Error(mime ? `That is ${mime}; only PNG, JPEG, GIF, WebP, MP4 and WebM can be pinned.` : 'That is not an image.');
-    throw new Error('That file is larger than 25 MB.');
+    if (!PIN_MEDIA.has(mime)) throw new Error(mime ? `That is ${mime}; only PNG, JPEG, GIF, WebP, MP4, MOV and WebM can be pinned.` : 'That is not an image or video.');
+    throw new Error(`That file is larger than ${maxMb} MB.`);
   }
   const chunks = [];
   let size = 0;
   for await (const chunk of res) {
     size += chunk.length;
-    if (size > MAX_PIN_MEDIA) {
+    if (size > maxBytes) {
       res.destroy();
-      throw new Error('That file is larger than 25 MB.');
+      throw new Error(`That file is larger than ${maxMb} MB.`);
     }
     chunks.push(chunk);
   }
@@ -520,14 +545,19 @@ ipcMain.handle('crew:fetch-media', async (event, url) => {
   let data = Buffer.concat(chunks);
   const encoding = String(res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
   if (encoding !== 'identity') {
-    const opts = { maxOutputLength: MAX_PIN_MEDIA };
+    const opts = { maxOutputLength: maxBytes };
     if (encoding === 'gzip' || encoding === 'x-gzip') data = gunzipSync(data, opts);
     else if (encoding === 'deflate') data = inflateSync(data, opts);
     else if (encoding === 'br') data = brotliDecompressSync(data, opts);
     else throw new Error(`The site sent it encoded as ${encoding}.`);
   }
-  const name = decodeURIComponent(target.pathname.split('/').pop() || 'image').slice(0, 120);
-  return { mime, name, data: data.toString('base64') };
+  const fallbackName = mime.startsWith('video/') ? 'video' : 'image';
+  const rawName = target.pathname.split('/').pop() || fallbackName;
+  let name = rawName;
+  try {
+    name = decodeURIComponent(rawName);
+  } catch {}
+  return { mime, name: name.slice(0, 120), data: data.toString('base64') };
 });
 
 /**

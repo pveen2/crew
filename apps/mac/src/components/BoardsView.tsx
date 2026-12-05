@@ -29,7 +29,7 @@ export function BoardsView() {
       ? 'You haven’t made a board yet.'
       : me && scope === 'shared'
         ? 'No boards from others yet.'
-        : 'No boards yet. Hover an image in a doc and press Pin, or make one with the + beside Boards.';
+        : 'No boards yet. Hover an image or video in a doc and press Pin, or make one with the + beside Boards.';
   return (
     <Panel as="main" className="pane-main library">
       <div className="pane-scroll">

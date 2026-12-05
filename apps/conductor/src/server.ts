@@ -5,9 +5,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import { MediaError } from '@crew/kit/media';
-import type { Runtime } from './runtime.ts';
+import { MAX_PIN_BYTES, MAX_VIDEO_PIN_BYTES, PIN_TYPES, normalizeMediaMime, type Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
@@ -33,6 +33,54 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
     if (data.length > 60_000_000) throw new Error('Request too large');
   }
   return (data ? JSON.parse(data) : {}) as T;
+}
+
+async function readBinary(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) throw new MediaError(`That file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+/** Sends a media file, honouring single byte Range requests so videos can stream and seek. */
+function sendMedia(req: IncomingMessage, res: ServerResponse, file: { mime: string; data: Buffer }, headers: Record<string, string>): void {
+  const total = file.data.length;
+  const range = req.headers.range;
+  if (typeof range === 'string' && /^bytes=(?:\d+-\d*|-\d+)$/.test(range.trim())) {
+    const [rawStart, rawEnd] = range.trim().slice(6).split('-');
+    let start: number;
+    let end: number;
+    if (!rawStart && rawEnd) {
+      const suffix = Number(rawEnd);
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(rawStart);
+      end = rawEnd ? Math.min(total - 1, Number(rawEnd)) : total - 1;
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= total) {
+      res.writeHead(416, { 'content-range': `bytes */${total}`, 'accept-ranges': 'bytes', ...headers });
+      res.end();
+      return;
+    }
+    const slice = file.data.subarray(start, end + 1);
+    res.writeHead(206, {
+      'content-type': file.mime,
+      'content-length': String(slice.length),
+      'content-range': `bytes ${start}-${end}/${total}`,
+      'accept-ranges': 'bytes',
+      ...headers,
+    });
+    res.end(slice);
+    return;
+  }
+  res.writeHead(200, { 'content-type': file.mime, 'content-length': String(total), 'accept-ranges': 'bytes', ...headers });
+  res.end(file.data);
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
@@ -195,8 +243,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (parts.length === 4 && parts[2] === 'files') {
           const file = runtime.sharedFile(token, parts[3]!);
           if (!file) return send(res, 404, { error: 'Not found' });
-          res.writeHead(200, { 'content-type': file.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-          res.end(file.data);
+          sendMedia(req, res, file, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
           return;
         }
         return send(res, 404, { error: 'Not found' });
@@ -339,8 +386,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (id && req.method === 'GET' && action === 'file') {
             const file = media.file(id);
             if (!file) return send(res, 404, { error: 'Not found' });
-            res.writeHead(200, { 'content-type': file.mime, 'content-length': String(file.data.length), 'cache-control': 'private, max-age=31536000, immutable' });
-            res.end(file.data);
+            sendMedia(req, res, file, { 'cache-control': 'private, max-age=31536000, immutable' });
             return;
           }
           return send(res, 404, { error: 'Not found' });
@@ -391,12 +437,37 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         return send(res, 200, await runtime.createBoard(String(body.title ?? ''), email));
       }
       if (a === 'pins' && req.method === 'POST' && !id) {
+        const ct = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+        if (ct && ct !== 'application/json') {
+          const board = url.searchParams.get('board') ?? undefined;
+          const newBoard = url.searchParams.get('newBoard') ?? undefined;
+          const name = url.searchParams.get('name') ?? undefined;
+          const rawSource = url.searchParams.get('source');
+          let source: PinSource | undefined;
+          if (rawSource) {
+            try {
+              source = JSON.parse(rawSource) as PinSource;
+            } catch {
+              return send(res, 400, { error: 'Invalid pin source.' });
+            }
+          }
+          if (board && !runtime.canSee(board, email)) return send(res, 404, { error: 'No such board' });
+          const mime = normalizeMediaMime(ct, name);
+          if (!PIN_TYPES[mime]) return send(res, 400, { error: 'Only images (PNG, JPEG, GIF, WebP) and videos (MP4, MOV, WebM) can be pinned.' });
+          const maxBytes = mime.startsWith('video/') ? MAX_VIDEO_PIN_BYTES : MAX_PIN_BYTES;
+          const declaredLen = Number(req.headers['content-length'] ?? 0);
+          if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+            return send(res, 400, { error: `That file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB.` });
+          }
+          const data = await readBinary(req, maxBytes);
+          return send(res, 200, await runtime.pin({ board, newBoard, source, raw: { data, mime, name } }, email));
+        }
         const body = await readJson<PinRequest>(req);
         // The board and the image's thread must both be ones this person can see.
         if (body.board && !runtime.canSee(String(body.board), email)) return send(res, 404, { error: 'No such board' });
         if (body.from && !runtime.canSee(String(body.from.threadId), email)) return send(res, 404, { error: 'Not found' });
         // A DM's images are for its people only: a board is the whole team's.
-        if (body.from && runtime.isDm(String(body.from.threadId))) return send(res, 400, { error: 'Images from direct messages cannot be pinned.' });
+        if (body.from && runtime.isDm(String(body.from.threadId))) return send(res, 400, { error: 'Media from direct messages cannot be pinned.' });
         return send(res, 200, await runtime.pin(body, email));
       }
 
@@ -504,13 +575,12 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         }
       }
 
-      // An attached image, for the app: /api/attachments/<threadId>/<file>
+      // An attached image, video or PDF, for the app: /api/attachments/<threadId>/<file>
       if (a === 'attachments' && id && action && req.method === 'GET') {
         const file = runtime.attachmentFile(id, action);
         if (!file) return send(res, 404, { error: 'Not found' });
-        // A DM's images are never cached: whoever uses this browser next may not be in the DM.
-        res.writeHead(200, { 'content-type': file.mime, 'cache-control': runtime.isDm(id) ? 'private, no-store' : 'private, max-age=31536000, immutable' });
-        res.end(file.data);
+        // A DM's files are never cached: whoever uses this browser next may not be in the DM.
+        sendMedia(req, res, file, { 'cache-control': runtime.isDm(id) ? 'private, no-store' : 'private, max-age=31536000, immutable' });
         return;
       }
 
