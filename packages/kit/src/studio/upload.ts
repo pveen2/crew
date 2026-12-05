@@ -168,7 +168,7 @@ export const studioUploadTool = (opts: { url: string; name?: string }) => {
           const result = await callStudio(endpoint, f.kind === 'image' ? 'upload_image' : 'upload_file', args);
           uploaded.push({ file: f.rel, kind: f.kind, ...pick(result, f.kind === 'image' ? 'output' : 'file'), ...(f.converted ? { converted: f.converted } : {}) });
         } catch (err) {
-          const done = uploaded.length ? ` Already uploaded: ${uploaded.map((u) => `${u.file} → ${u.url}`).join(', ')}.` : '';
+          const done = uploaded.length ? ` Already uploaded: ${uploaded.map((u) => `${u.file} → ${u.url}${u.converted ? ` (${u.converted})` : ''}`).join(', ')}.` : '';
           throw new Error(`${f.rel}: ${(err as Error).message}${done}`);
         }
       }

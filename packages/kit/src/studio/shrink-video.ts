@@ -25,6 +25,9 @@ const TIMEOUT_MS = 5 * 60_000;
 const DEMUXERS: Record<string, string> = { '.mov': 'mov', '.mp4': 'mov', '.m4v': 'mov', '.webm': 'matroska' };
 const safeInput = (path: string, demuxer: string) => ['-protocol_whitelist', 'file', '-format_whitelist', demuxer, '-f', demuxer, '-i', path];
 
+/** The container does not say how long it is: a WebM recorded straight from a browser, often. */
+class NoDuration extends Error {}
+
 interface Probe {
   seconds: number;
   /** HLG or PQ: an iPhone's HDR video, which looks washed out unless it is tone-mapped. */
@@ -41,7 +44,8 @@ async function probe(input: string[]): Promise<Probe> {
   const info = JSON.parse(stdout) as { format?: { duration?: string }; streams?: { codec_type?: string; color_transfer?: string }[] };
   const seconds = Number.parseFloat(info.format?.duration ?? '');
   const video = info.streams?.find((s) => s.codec_type === 'video');
-  if (!video || !Number.isFinite(seconds) || seconds <= 0) throw new Error('ffprobe found no video in it');
+  if (!video) throw new Error('ffprobe found no video in it');
+  if (!Number.isFinite(seconds) || seconds <= 0) throw new NoDuration();
   const transfer = video.color_transfer ?? '';
   return { seconds, hdr: transfer === 'arib-std-b67' || transfer === 'smpte2084', audio: Boolean(info.streams?.some((s) => s.codec_type === 'audio')) };
 }
@@ -79,10 +83,19 @@ export async function shrinkVideo(rel: string, data: Buffer, ext: string, maxByt
     const src = join(dir, `in${ext}`);
     const out = join(dir, 'out.mp4');
     writeFileSync(src, data, { mode: 0o600 });
-    const input = safeInput(src, demuxer);
+    let input = safeInput(src, demuxer);
     let info: Probe;
     try {
-      info = await probe(input);
+      try {
+        info = await probe(input);
+      } catch (err) {
+        if (!(err instanceof NoDuration)) throw err;
+        // A copy into a new file has the duration the bitrate is worked out from.
+        const copy = join(dir, 'copy.mkv');
+        await run('ffmpeg', ['-v', 'error', '-y', ...input, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', copy], { timeout: TIMEOUT_MS });
+        input = safeInput(copy, 'matroska');
+        info = await probe(input);
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new Error(`${rel} is over ${maxBytes / (1024 * 1024)} MB and ffmpeg is not installed to make it smaller.`);

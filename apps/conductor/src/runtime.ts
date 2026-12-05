@@ -232,8 +232,8 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
   if (!uploads?.length) return [];
   if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
   const dir = join(paths.attachments, threadId);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return uploads.map((u) => {
+  // Every upload is checked before the first is written: a refused message leaves no files.
+  const checked = uploads.map((u) => {
     const mime = normalizeMediaMime(u.mime, u.name);
     const ext = UPLOAD_TYPES[mime];
     if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP), videos (MP4, MOV, WebM) and PDFs can be attached.`);
@@ -241,6 +241,10 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
     if (!data.length) throw new Error(`${u.name} is empty.`);
     const limit = mime.startsWith('video/') ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_BYTES;
     if (data.length > limit) throw new Error(`${u.name} is larger than ${limit / (1024 * 1024)} MB.`);
+    return { u, mime, ext, data };
+  });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return checked.map(({ u, mime, ext, data }) => {
     const file = attachmentName(u.name, ext, ext === 'pdf' ? 'document' : mime.startsWith('video/') ? 'video' : 'image');
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     return { file, name: u.name || file, mime, size: data.length };
@@ -263,9 +267,9 @@ export type Stills = Record<string, string[]>;
 /** The stills of the videos among `atts`, made now where they are missing. */
 async function videoStills(threadId: string, atts: Attachment[]): Promise<Stills> {
   const dir = join(paths.attachments, threadId);
-  const out: Stills = {};
-  for (const a of atts) if (a.mime.startsWith('video/') && !out[a.file]) out[a.file] = await makeStills(dir, a.file);
-  return out;
+  // In parallel: each video has its own time limit, so a message waits at most about that long.
+  const videos = [...new Set(atts.filter((a) => a.mime.startsWith('video/')).map((a) => a.file))];
+  return Object.fromEntries(await Promise.all(videos.map(async (f) => [f, await makeStills(dir, f)] as const)));
 }
 
 /** The stills already made for the videos among `atts`. */
@@ -1474,6 +1478,14 @@ export class Runtime {
         ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? [])
         : { products: [], models: [] };
     const heldRefs = initialHeld.length ? await this.resolveHeldBatch(threadId, initialHeld) : { products: [], models: [] };
+    // A reply to a question that is not (or no longer) open is refused before anything is saved:
+    // saved files reach agents' folders as soon as any message syncs them. Checked again below.
+    if (replyTo) {
+      const item = this.store.inboxItem(replyTo);
+      if (!item || item.sessionId !== session.id || item.kind !== 'needs_you') throw new Error('That question does not belong to this agent.');
+      if (item.status !== 'open') throw new Error('This question was already answered or dismissed.');
+    }
+    if (this.store.thread(threadId)?.archived) throw new Error('This thread is closed.');
     // Saved before the question is resolved: a refused upload must leave it open for a retry.
     // Stills of a video take a moment, so they are made before the re-check below too.
     const uploaded = saveAttachments(threadId, uploads);

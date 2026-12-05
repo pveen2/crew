@@ -4,7 +4,8 @@
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -14,7 +15,8 @@ const run = promisify(execFile);
 export const STILLS = 6;
 /** Longest side of a still: plenty to read a label or a face. */
 const STILL_SIDE = 1024;
-const TIMEOUT_MS = 30_000;
+/** All stills of one video: a message waits for them, behind a proxy that gives up after ~2 min. */
+const VIDEO_BUDGET_MS = 20_000;
 
 /**
  * The one demuxer a video's extension allows, so ffmpeg never probes for another format: some
@@ -44,10 +46,10 @@ let ffmpegMissing = false;
 /** One run per video at a time: a held message and its release may ask for the same stills. */
 const making = new Map<string, Promise<string[]>>();
 
-/** Seconds of video in `path`, or undefined when ffprobe cannot tell. */
-async function duration(path: string, demuxer: string): Promise<number | undefined> {
+/** Seconds of video in `path`, or undefined when the container does not say. */
+async function duration(path: string, demuxer: string, timeout: number): Promise<number | undefined> {
   const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', ...safeInput(path, demuxer)], {
-    timeout: TIMEOUT_MS,
+    timeout,
   });
   const s = Number.parseFloat(stdout.trim());
   return Number.isFinite(s) && s > 0 ? s : undefined;
@@ -72,45 +74,64 @@ export function makeStills(dir: string, file: string): Promise<string[]> {
 async function make(dir: string, file: string): Promise<string[]> {
   const have = existingStills(dir, file);
   if (have.length) return have;
-  const demuxer = demuxerFor(file);
+  let demuxer = demuxerFor(file);
   if (ffmpegMissing || !demuxer) return [];
-  const src = join(dir, file);
+  const deadline = Date.now() + VIDEO_BUDGET_MS;
+  // At least 1 ms: execFile treats a timeout of 0 as none at all.
+  const left = () => Math.max(1, deadline - Date.now());
+  const over = () => Date.now() >= deadline;
+  let src = join(dir, file);
   const names = stillNames(file);
-  let secs: number;
+  let scratch: string | undefined;
   try {
-    secs = (await duration(src, demuxer)) ?? 0;
+    let secs = await duration(src, demuxer, left());
+    if (!secs) {
+      // A WebM recorded straight from a browser often has no duration; a copy into a new file does.
+      scratch = mkdtempSync(join(tmpdir(), 'crew-stills-'));
+      const copy = join(scratch, 'copy.mkv');
+      await run('ffmpeg', ['-v', 'error', '-y', ...safeInput(src, demuxer), '-map', '0:v:0', '-c', 'copy', copy], { timeout: left() });
+      [src, demuxer] = [copy, 'matroska'];
+      secs = await duration(src, demuxer, left());
+    }
+    // Evenly inside the clip, never the very first or last frame (often black); the start when the
+    // length is unknown, or when nothing else could be grabbed (a clip of one frame).
+    const moments = secs ? names.map((_, i) => ((i + 0.5) / names.length) * secs) : [0];
+    for (const [i, at] of moments.entries()) {
+      if (over()) break;
+      await grab(src, demuxer, at, dir, names[i]!, left(), file);
+      if (ffmpegMissing) break;
+    }
+    if (!existingStills(dir, file).length && secs && !over()) await grab(src, demuxer, 0, dir, names[0]!, left(), file);
   } catch (err) {
     note(file, err);
-    return [];
-  }
-  for (const [i, name] of names.entries()) {
-    // Evenly inside the clip, never the very first or last frame (often black).
-    const at = secs ? ((i + 0.5) / names.length) * secs : 0;
-    const tmp = join(dir, `.${randomBytes(4).toString('hex')}-${name}`);
-    try {
-      await run(
-        'ffmpeg',
-        [
-          '-v', 'error', '-y',
-          '-ss', at.toFixed(3), ...safeInput(src, demuxer),
-          '-frames:v', '1',
-          '-vf', `scale='min(${STILL_SIDE},iw)':'min(${STILL_SIDE},ih)':force_original_aspect_ratio=decrease`,
-          '-q:v', '3',
-          tmp,
-        ],
-        { timeout: TIMEOUT_MS },
-      );
-      if (existsSync(tmp)) renameSync(tmp, join(dir, name));
-    } catch (err) {
-      note(file, err);
-      if (ffmpegMissing) break;
-    } finally {
-      rmSync(tmp, { force: true });
-    }
-    // Without a duration there is only the one still at the start.
-    if (!secs) break;
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
   return existingStills(dir, file);
+}
+
+/** One still at `at` seconds, written as `name` in `dir`; a moment ffmpeg cannot grab is left out. */
+async function grab(src: string, demuxer: string, at: number, dir: string, name: string, timeout: number, file: string): Promise<void> {
+  const tmp = join(dir, `.${randomBytes(4).toString('hex')}-${name}`);
+  try {
+    await run(
+      'ffmpeg',
+      [
+        '-v', 'error', '-y',
+        '-ss', at.toFixed(3), ...safeInput(src, demuxer),
+        '-frames:v', '1',
+        '-vf', `scale='min(${STILL_SIDE},iw)':'min(${STILL_SIDE},ih)':force_original_aspect_ratio=decrease`,
+        '-q:v', '3',
+        tmp,
+      ],
+      { timeout },
+    );
+    if (existsSync(tmp)) renameSync(tmp, join(dir, name));
+  } catch (err) {
+    note(file, err);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 function note(file: string, err: unknown): void {
