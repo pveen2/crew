@@ -140,8 +140,9 @@ export const studioUploadTool = (opts: { url: string; name?: string }) => {
           continue;
         }
         let small: Buffer;
+        let warning: string | undefined;
         try {
-          small = await shrinkVideo(rel, bytes, ext, MAX_BYTES);
+          ({ bytes: small, warning } = await shrinkVideo(rel, bytes, ext, MAX_BYTES));
         } catch (err) {
           throw new Error(`${(err as Error).message} Upload it in ${studio} itself.`);
         }
@@ -152,7 +153,7 @@ export const studioUploadTool = (opts: { url: string; name?: string }) => {
           kind: 'video',
           contentType: 'video/mp4',
           filename: `${basename(path, extname(path))}.mp4`,
-          converted: `made smaller to fit: ${mb(bytes.length)} ${ext.slice(1).toUpperCase()} became a ${mb(small.length)} MP4`,
+          converted: `made smaller to fit: ${mb(bytes.length)} ${ext.slice(1).toUpperCase()} became a ${mb(small.length)} MP4${warning ? `; ${warning}` : ''}`,
         });
       }
       if (replace && (checked.length !== 1 || checked[0]!.kind === 'image')) {

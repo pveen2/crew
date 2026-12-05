@@ -274,6 +274,12 @@ function stillsOnDisk(threadId: string, atts: Attachment[]): Stills {
   return Object.fromEntries(atts.filter((a) => a.mime.startsWith('video/')).map((a) => [a.file, existingStills(dir, a.file)]));
 }
 
+/** Removes the files a refused message saved (its uploads, not pins) and their stills. */
+function discardAttachments(threadId: string, saved: Attachment[], stills: Stills): void {
+  const dir = join(paths.attachments, threadId);
+  for (const a of saved) for (const f of [a.file, ...(stills[a.file] ?? [])]) rmSync(join(dir, f), { force: true });
+}
+
 /** The still files of `atts`, to send along as images. */
 const stillFiles = (atts: Attachment[], stills: Stills): string[] => atts.flatMap((a) => stills[a.file] ?? []);
 
@@ -1470,15 +1476,21 @@ export class Runtime {
     const heldRefs = initialHeld.length ? await this.resolveHeldBatch(threadId, initialHeld) : { products: [], models: [] };
     // Saved before the question is resolved: a refused upload must leave it open for a retry.
     // Stills of a video take a moment, so they are made before the re-check below too.
-    const attachments = [...saveAttachments(threadId, uploads), ...pinAtts];
+    const uploaded = saveAttachments(threadId, uploads);
+    const attachments = [...uploaded, ...pinAtts];
     const heldAtts = (batch: CrewEvent[]) => batch.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []) : []));
     const madeStills = await videoStills(threadId, [...attachments, ...heldAtts(initialHeld)]);
+    // A refused send leaves nothing of its own behind: agents get the whole folder on their next sync.
+    const refuse = (message: string): never => {
+      discardAttachments(threadId, uploaded, madeStills);
+      throw new Error(message);
+    };
 
     // Re-check thread & session synchronously after awaiting lookups: if the thread was archived
     // while Shopify responded, refuse the send cleanly with no side effects.
     const liveThread = this.store.thread(threadId);
-    if (!liveThread) throw new Error(`No thread ${threadId}`);
-    if (liveThread.archived) throw new Error('This thread is closed.');
+    if (!liveThread) return refuse(`No thread ${threadId}`);
+    if (liveThread.archived) return refuse('This thread is closed.');
 
     let question: InboxItem | undefined;
     if (replyTo) {
@@ -1486,9 +1498,9 @@ export class Runtime {
       // (a stale card, another device, a retry) would start another turn.
       const item = this.store.inboxItem(replyTo);
       if (!item || item.sessionId !== session.id || item.kind !== 'needs_you') {
-        throw new Error('That question does not belong to this agent.');
+        return refuse('That question does not belong to this agent.');
       }
-      if (item.status !== 'open') throw new Error('This question was already answered or dismissed.');
+      if (item.status !== 'open') return refuse('This question was already answered or dismissed.');
       question = item;
     } else if (!opts.notAnAnswer) {
       // A plain reply while exactly one question is open answers that question.
