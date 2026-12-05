@@ -1254,20 +1254,27 @@ function ChangeVideo({ item, onDone }: { item: MediaItem; onDone: () => void }) 
 // ---------------------------------------------------------------------------
 // On a board
 
-/** One generation request rendered inside a board's chat stream so the user can review, iterate, or pin. */
-export function BoardGenerationBatch({
-  board,
+/**
+ * One generation request in a thread's chat stream, to review, iterate on, or pin: on a board (its
+ * Generate composer, or its agent) with Pin to this board; in a chat (made by its agent) with Pin
+ * to any board.
+ */
+export function GenerationBatch({
+  thread,
   batch,
   pins,
   onEdit,
   onChat,
 }: {
-  board: Thread;
+  thread: Thread;
   batch: MediaBatch;
+  /** On a board: its pins (which of these are pinned already). */
   pins: Pin[];
-  onEdit: (item: MediaItem) => void;
+  /** Change it in the board's Generate composer (boards only). */
+  onEdit?: (item: MediaItem) => void;
   onChat: (item: MediaItem) => void;
 }) {
+  const board = thread.board ? thread : undefined;
   const models = useMedia((s) => s.models);
   const [pinningAll, setPinningAll] = useState(false);
   const first = batch.items[0]!;
@@ -1283,10 +1290,11 @@ export function BoardGenerationBatch({
   const unpinnedReady = ready.filter((i) => !pinnedByMedia.has(i.id));
   const pinnedCount = ready.length - unpinnedReady.length;
   const modelLabel = models?.image.find((m) => m.id === first.model)?.label ?? (first.kind === 'video' ? 'Gemini Omni' : first.model);
-  const canPin = !board.archived;
+  const canPin = Boolean(board && !board.archived);
+  const made = first.kind === 'video' ? 'video' : 'image';
 
   const pinAll = async () => {
-    if (!canPin || pinningAll || !unpinnedReady.length) return;
+    if (!board || !canPin || pinningAll || !unpinnedReady.length) return;
     setPinningAll(true);
     try {
       for (const item of unpinnedReady) {
@@ -1302,13 +1310,17 @@ export function BoardGenerationBatch({
   const summary =
     pendingCount > 0
       ? ready.length > 0
-        ? `Making ${pendingCount} more… · ${pinnedCount} pinned`
-        : `Making ${pendingCount === 1 ? '1 image' : `${pendingCount} images`}…`
+        ? `Making ${pendingCount} more…${board ? ` · ${pinnedCount} pinned` : ''}`
+        : `Making ${pendingCount === 1 ? `1 ${made}` : `${pendingCount} ${made}s`}…`
       : ready.length === 0
-        ? 'Generation failed'
-        : pinnedCount === 0
-          ? 'Not pinned to board yet'
-          : `${pinnedCount} of ${ready.length} pinned to board`;
+        ? batch.items.some((i) => i.status === 'failed')
+          ? 'Generation failed'
+          : 'Cancelled'
+        : !board
+          ? `Made in Create · ${ready.length === 1 ? `1 ${made}` : `${ready.length} ${made}s`}`
+          : pinnedCount === 0
+            ? 'Not pinned to board yet'
+            : `${pinnedCount} of ${ready.length} pinned to board`;
 
   return (
     <div className="board-gen" role="group" aria-label={mediaTitle(first)}>
@@ -1343,9 +1355,9 @@ export function BoardGenerationBatch({
 
       <div className={cx('board-gen__grid', batch.items.length === 1 && 'board-gen__grid--one')}>
         {batch.items.map((item) => (
-          <BoardGenTile
+          <GenTile
             key={item.id}
-            board={board}
+            thread={thread}
             item={item}
             pin={pinnedByMedia.get(item.id)}
             canPin={canPin}
@@ -1371,21 +1383,22 @@ export function BoardGenerationBatch({
   );
 }
 
-function BoardGenTile({
-  board,
+function GenTile({
+  thread,
   item,
   pin,
   canPin,
   onEdit,
   onChat,
 }: {
-  board: Thread;
+  thread: Thread;
   item: MediaItem;
   pin: Pin | undefined;
   canPin: boolean;
-  onEdit: (item: MediaItem) => void;
+  onEdit?: (item: MediaItem) => void;
   onChat: (item: MediaItem) => void;
 }) {
+  const board = thread.board ? thread : undefined;
   const ready = item.status === 'ready';
   const video = item.kind === 'video';
   const poster = useMedia((s) => posterOf(item, s.items));
@@ -1402,7 +1415,7 @@ function BoardGenTile({
   };
 
   const togglePin = async () => {
-    if (!canPin || busy || !ready) return;
+    if (!board || !canPin || busy || !ready) return;
     setBusy(true);
     try {
       if (pin) await unpin(board.id, pin.file);
@@ -1479,7 +1492,9 @@ function BoardGenTile({
             ) : null}
           </button>
 
-          {canPin || pinned ? (
+          {!board ? (
+            <PinButton className="gen-tile__pinto" suggest={thread.title.slice(0, 40)} what={async () => pinWhat(item)} />
+          ) : canPin || pinned ? (
             <Tip content={!canPin ? 'Pinned to board' : pinned ? 'Pinned to board — click to remove' : 'Pin to board'}>
               <button
                 type="button"
@@ -1496,7 +1511,7 @@ function BoardGenTile({
 
           {!video ? (
             <div className="board-gen-tile__bar">
-              {!board.archived ? (
+              {onEdit && !thread.archived ? (
                 <button
                   type="button"
                   className="board-gen-tile__act cr-focusable"
@@ -1524,7 +1539,9 @@ function BoardGenTile({
               onClose={dismissPreview}
               footer={
                 <div className="board-gen-lightbox__actions">
-                  {canPin ? (
+                  {!board ? (
+                    <PinButton suggest={thread.title.slice(0, 40)} what={async () => pinWhat(item)} showTarget />
+                  ) : canPin ? (
                     <Button
                       size="slim"
                       variant={pinned ? 'secondary' : 'primary'}
@@ -1535,7 +1552,7 @@ function BoardGenTile({
                       {pinned ? 'Pinned to board' : 'Pin to board'}
                     </Button>
                   ) : null}
-                  {!board.archived ? (
+                  {onEdit && !thread.archived ? (
                     <Button
                       size="slim"
                       variant="secondary"
@@ -1589,7 +1606,9 @@ function BoardGenTile({
                   <div className="board-gen-lightbox__stage" onClick={(e) => e.stopPropagation()}>
                     {video && full ? <video src={full} controls autoPlay loop playsInline /> : <Spinner size={14} label="Loading" />}
                     <div className="board-gen-lightbox__actions">
-                      {canPin ? (
+                      {!board ? (
+                        <PinButton suggest={thread.title.slice(0, 40)} what={async () => pinWhat(item)} showTarget />
+                      ) : canPin ? (
                         <Button
                           size="slim"
                           variant={pinned ? 'secondary' : 'primary'}

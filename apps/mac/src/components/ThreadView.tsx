@@ -94,8 +94,8 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
-import { BoardGenerationBatch, BoardModeSwitch, GenerateComposer } from './Create';
-import { boardMediaBatches, editInBoardComposer, loadBoardMedia, mediaFile, setBoardMode, useMedia, type MediaBatch } from '../media';
+import { BoardModeSwitch, GenerateComposer, GenerationBatch } from './Create';
+import { editInBoardComposer, loadThreadMedia, mediaFile, setBoardMode, threadMediaBatches, useMedia, type MediaBatch } from '../media';
 import { mentionedReferences, startsWithReference, useReferences } from '../references';
 import { useReferenceMentions } from './References';
 import { ThreadTitle } from './ThreadTitle';
@@ -1868,12 +1868,22 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     [events, session, labels, sessions],
   );
   const mediaItems = useMedia((s) => s.items);
-  const onBoardLead = Boolean(thread?.board) && session?.depth === 0;
+  // The lead's chat shows what was made in Create for this thread: on a board from its Generate
+  // composer or its agent, in a chat by its agents (asked to make images, they make them here).
+  // A specialist's chat shows what that specialist made.
+  const onLead = session?.depth === 0;
+  const isBoard = Boolean(thread?.board);
+  const onBoardLead = isBoard && onLead;
+  const mediaSession = session && !onLead ? session.id : undefined;
+  const hasSession = Boolean(session);
   useEffect(() => {
-    if (onBoardLead) void loadBoardMedia(threadId);
-  }, [onBoardLead, threadId]);
-  const boardPins = useMemo(() => (onBoardLead ? pinsOf(events) : []), [onBoardLead, events]);
-  const boardBatches = useMemo(() => (onBoardLead ? boardMediaBatches(mediaItems, threadId) : []), [onBoardLead, mediaItems, threadId]);
+    if (hasSession) void loadThreadMedia(threadId, { board: isBoard });
+  }, [hasSession, isBoard, threadId]);
+  const boardPins = useMemo(() => (isBoard ? pinsOf(events) : []), [isBoard, events]);
+  const boardBatches = useMemo(
+    () => (onLead || mediaSession ? threadMediaBatches(mediaItems, threadId, mediaSession) : []),
+    [onLead, mediaSession, mediaItems, threadId],
+  );
   const timeline = useMemo(() => {
     const entries: Array<
       | { kind: 'item'; item: Item; itemIndex: number; ts: number }
@@ -2147,12 +2157,12 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
               ...timeline.map((entry) => {
                 if (entry.kind === 'batch') {
                   return (
-                    <BoardGenerationBatch
+                    <GenerationBatch
                       key={`gen:${entry.batch.jobId}`}
-                      board={thread}
+                      thread={thread}
                       batch={entry.batch}
                       pins={boardPins}
-                      onEdit={handleEditBoardMedia}
+                      onEdit={onBoardLead ? handleEditBoardMedia : undefined}
                       onChat={handleChatBoardMedia}
                     />
                   );

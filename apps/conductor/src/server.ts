@@ -176,8 +176,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (!res.writableEnded) gone.abort();
         });
         try {
-          const text = await runtime.handleTool(body.sessionId, body.tool, body.args ?? {}, gone.signal);
-          return send(res, 200, { text });
+          const result = await runtime.handleTool(body.sessionId, body.tool, body.args ?? {}, gone.signal);
+          return send(res, 200, typeof result === 'string' ? { text: result } : result);
         } catch (err) {
           return send(res, 200, { error: (err as Error).message });
         }
@@ -351,28 +351,34 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       if (a === 'media') {
         try {
           const media = runtime.media;
-          // Pins to work from, and the board results go to, must be ones this person can see.
-          const boardOk = (board: unknown) => board === undefined || board === null || board === '' || (runtime.canSee(String(board), email) && !runtime.isDm(String(board)));
-          const refsOk = (refs: Array<MediaRef | undefined>) => refs.every((r) => !r || !('board' in r) || boardOk(r.board));
+          // Pins and attachments to work from, and the board or thread results go to, must be ones this person can see.
+          const scopeOk = (id: unknown) => id === undefined || id === null || id === '' || (runtime.canSee(String(id), email) && !runtime.isDm(String(id)));
+          const refsOk = (refs: Array<MediaRef | undefined>) =>
+            refs.every((r) => !r || ((!('board' in r) || scopeOk(r.board)) && (!('thread' in r) || scopeOk(r.thread))));
           if (req.method === 'GET' && !id) {
             const filter = url.searchParams.get('filter');
             const board = url.searchParams.get('board') ?? undefined;
-            if (board && !boardOk(board)) return send(res, 404, { error: 'No such board' });
+            const thread = url.searchParams.get('thread') ?? undefined;
+            if (board && !scopeOk(board)) return send(res, 404, { error: 'No such board' });
+            if (thread && !scopeOk(thread)) return send(res, 404, { error: 'No such thread' });
             const page = media.list({
               filter: filter === 'saved' || filter === 'videos' ? filter : 'all',
               before: url.searchParams.get('before') ?? undefined,
               board,
+              thread,
             });
             return send(res, 200, { ...page, models: media.models(), counts: media.counts() } satisfies MediaListResponse);
           }
           if (req.method === 'POST' && !id) {
             const body = await readJson<GenerateImagesRequest>(req);
-            if (!boardOk(body.board) || !refsOk([body.source, ...(Array.isArray(body.references) ? body.references : [])])) return send(res, 404, { error: 'No such board' });
+            if (!scopeOk(body.board) || !scopeOk(body.thread) || !refsOk([body.source, ...(Array.isArray(body.references) ? body.references : [])])) {
+              return send(res, 404, { error: 'No such board or thread' });
+            }
             return send(res, 200, { items: await media.generate(body, email) });
           }
           if (id && req.method === 'POST' && action === 'derive') {
             const body = await readJson<DeriveMediaRequest>(req);
-            if (!boardOk(body.board)) return send(res, 404, { error: 'No such board' });
+            if (!scopeOk(body.board) || !scopeOk(body.thread)) return send(res, 404, { error: 'No such board or thread' });
             return send(res, 200, { items: media.derive(id, body, email) });
           }
           if (id && req.method === 'POST' && action === 'save') {
