@@ -9,8 +9,10 @@
 
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
 const { setupPageNotes } = require('./page-notes.cjs');
-// Comments on a page in the browser tab (page-notes.cjs).
+const { setupPagePins } = require('./page-pins.cjs');
+// Comments on a page in the browser tab (page-notes.cjs), and image pinning for boards (page-pins.cjs).
 const pageNotes = setupPageNotes({ ipcMain, webContents });
+const pagePins = setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp });
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
@@ -631,8 +633,13 @@ ipcMain.handle('crew:link-target-set', (event, target) => {
  * Right-click: a web link opens in the system browser or the browser tab, or is copied; the browser
  * tab (`inBrowserTab`) can also hand its page to the system browser. Text gets copy and paste.
  */
-function showContextMenu(win, contents, params, openInCrew, inBrowserTab = false) {
+async function showContextMenu(win, contents, params, openInCrew, inBrowserTab = false) {
   const items = [];
+  if (inBrowserTab) {
+    const pinItem = await pagePins.contextMenuItem(win, contents, params);
+    if (win.isDestroyed() || contents.isDestroyed()) return;
+    if (pinItem) items.push(pinItem, { type: 'separator' });
+  }
   const link = params.linkURL;
   if (link && isWebUrl(link)) {
     items.push(
@@ -758,6 +765,7 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
+    pagePins.watchTab(guest);
     guest.on('context-menu', (_ev, params) => showContextMenu(win, guest, params, openUrl, true));
     // ⌘T and ⌘W in a browser tab: a page could take the keys before the menu sees them, so they are caught here.
     guest.on('before-input-event', (e, input) => {

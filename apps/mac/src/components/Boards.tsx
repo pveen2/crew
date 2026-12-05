@@ -1,9 +1,9 @@
-// Boards: moodboards of pinned images. Pin on any image (a doc's, a message's), a Boards tab in
-// the rail, and a board itself: its pins in a grid, with its chat beside it.
+// Boards: moodboards of pinned images. Pin on any image (a doc's, a browser tab's, a message's),
+// a Boards tab in the rail, and a board itself: its pins in a grid, with its chat beside it.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { Pin, PinRequest, PinResponse, PinSource, Thread } from '@crew/protocol';
+import type { AttachmentUpload, Pin, PinRequest, PinResponse, PinSource, Thread } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input, InputGroup } from '@ui-sdk/react/input';
@@ -12,6 +12,7 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk
 import {
   attachmentUrl,
   base64Blob,
+  blobBase64,
   boardList,
   clearPinPicks,
   createBoard,
@@ -26,8 +27,10 @@ import {
   pinsOf,
   renameThread,
   togglePinPick,
+  togglePreview,
   unpin,
   useApp,
+  type PagePinEvent,
 } from '../store';
 import { addToDraft, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
@@ -238,6 +241,8 @@ export function PinButton({
   style,
   onBusy,
   showTarget,
+  defaultBoard,
+  initialMenuOpen,
 }: {
   what: () => Promise<PinWhat>;
   /** A name for a new board: where the image is (the doc's or thread's title). */
@@ -247,11 +252,20 @@ export function PinButton({
   onBusy?: (busy: boolean) => void;
   /** Write out where it pins ("Pin to Launch") instead of just "Pin": where there is room for it. */
   showTarget?: boolean;
+  /** Prefer this board for one-click Pin (e.g. when browsing from inside an open board). */
+  defaultBoard?: string;
+  /** Open the board picker menu right away (e.g. triggered from the browser right-click menu). */
+  initialMenuOpen?: boolean;
 }) {
   const threads = useApp((s) => s.threads);
-  const boards = boardList(threads);
-  const last = boards.find((b) => b.id === lastBoardId());
-  const [menuOpen, setMenuOpen] = useState(false);
+  const lastId = lastBoardId();
+  const boards = useMemo(() => {
+    const list = boardList(threads);
+    if (!defaultBoard) return list;
+    return [...list].sort((a, b) => Number(b.id === defaultBoard) - Number(a.id === defaultBoard));
+  }, [threads, defaultBoard]);
+  const primary = (defaultBoard ? boards.find((b) => b.id === defaultBoard) : undefined) ?? boards.find((b) => b.id === lastId);
+  const [menuOpen, setMenuOpen] = useState(Boolean(initialMenuOpen));
   const [naming, setNaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const self = useRef<HTMLSpanElement>(null);
@@ -272,7 +286,13 @@ export function PinButton({
       const r = await sendPin(target, await what());
       toast({
         title: `Pinned to ${r.board.title}`,
-        action: { label: 'Open', onAction: () => navigate({ name: 'thread', threadId: r.board.id }) },
+        action: {
+          label: 'Open',
+          onAction: () => {
+            navigate({ name: 'thread', threadId: r.board.id });
+            togglePreview(false);
+          },
+        },
       });
     } catch (err) {
       toast.error({ title: 'Could not pin this', description: (err as Error).message });
@@ -283,7 +303,7 @@ export function PinButton({
     }
   };
 
-  const mainLabel = last ? `Pin to ${last.title}` : 'Pin to a board';
+  const mainLabel = primary ? `Pin to ${primary.title}` : 'Pin to a board';
 
   return (
     <span ref={self} className={cx('pin-button', engaged && 'is-busy', className)} style={style} onClick={(e) => e.stopPropagation()}>
@@ -293,7 +313,7 @@ export function PinButton({
           className="pin-button__main cr-focusable"
           aria-label={mainLabel}
           disabled={busy}
-          onClick={() => (last ? void pinTo({ board: last.id }) : setMenuOpen(true))}
+          onClick={() => (primary ? void pinTo({ board: primary.id }) : setMenuOpen(true))}
         >
           <Icon name="pin" size={13} />
           <span className="pin-button__label">{busy ? 'Pinning…' : showTarget ? mainLabel : 'Pin'}</span>
@@ -313,7 +333,11 @@ export function PinButton({
             <MenuItem key={b.id} value={b.id} label={b.title} className="cr-menu__item pin-menu__item">
               <BoardCover board={b} size="sm" surface="surface" />
               <span className="cr-menu__label">{b.title}</span>
-              {b.id === last?.id ? <span className="pin-menu__hint">Last used</span> : null}
+              {b.id === defaultBoard ? (
+                <span className="pin-menu__hint">This board</span>
+              ) : b.id === lastId ? (
+                <span className="pin-menu__hint">Last used</span>
+              ) : null}
             </MenuItem>
           ))}
           {boards.length ? <MenuSeparator className="cr-menu__separator" /> : null}
@@ -483,6 +507,382 @@ export function PinLayer({
 }
 
 // ---------------------------------------------------------------------------
+// Pin on hover (and right-click) over images in a browser tab (<webview>)
+
+/** The Electron <webview> surface WebPinLayer needs. */
+export interface PinWebView extends HTMLElement {
+  getWebContentsId(): number;
+  getURL(): string;
+  getTitle(): string;
+}
+
+interface WebPinTarget {
+  /** Stable for hover updates on the same image; unique per context-menu open so PinButton opens its menu. */
+  key: string;
+  id: string;
+  kind: 'img' | 'video' | 'bg';
+  src: string;
+  alt: string;
+  pageUrl: string;
+  pageTitle: string;
+  fromContext: boolean;
+}
+
+function replaceExt(name: string, ext: string): string {
+  const stem = name.replace(/\.[^.]{1,8}$/, '') || 'image';
+  return `${stem}.${ext}`;
+}
+
+async function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not decode this image.'));
+      img.src = url;
+    });
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Ensures fetched browser media is in a format boards store natively (PNG, JPEG, GIF, WebP, MP4,
+ * WebM). Modern CDNs often serve AVIF (or BMP/ICO/SVG); those are rasterized to PNG (or JPEG if
+ * PNG exceeds the 25 MB pin limit) while native formats pass through untouched.
+ */
+async function normalizePinUpload(upload: AttachmentUpload): Promise<AttachmentUpload> {
+  if (PIN_ACCEPT.includes(upload.mime)) return upload;
+  if (!upload.mime.startsWith('image/')) throw new Error(PIN_ONLY);
+  const blob = base64Blob(upload.data, upload.mime);
+  let width = 0;
+  let height = 0;
+  let draw: (ctx: OffscreenCanvasRenderingContext2D, w: number, h: number) => void;
+  let cleanup: () => void = () => undefined;
+
+  try {
+    if (upload.mime === 'image/svg+xml') {
+      const img = await loadImageElement(blob);
+      width = img.naturalWidth || 1024;
+      height = img.naturalHeight || 1024;
+      draw = (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h);
+    } else {
+      const bitmap = await createImageBitmap(blob);
+      width = bitmap.width;
+      height = bitmap.height;
+      draw = (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h);
+      cleanup = () => bitmap.close();
+    }
+  } catch {
+    const img = await loadImageElement(blob);
+    width = img.naturalWidth || 1024;
+    height = img.naturalHeight || 1024;
+    draw = (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h);
+  }
+
+  try {
+    if (!width || !height) throw new Error('That image could not be decoded.');
+    const maxSide = 4096;
+    const scale = Math.min(1, maxSide / Math.max(width, height));
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not convert this image.');
+    draw(ctx, w, h);
+    let out = await canvas.convertToBlob({ type: 'image/png' });
+    if (out.size > MAX_PIN_BYTES) {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+      draw(ctx, w, h);
+      out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+    }
+    if (out.size > MAX_PIN_BYTES) {
+      const shrunk = await shrinkImage(new File([out], replaceExt(upload.name, 'jpg'), { type: out.type }));
+      if (shrunk.size > MAX_PIN_BYTES) throw new Error('That file is larger than 25 MB.');
+      out = shrunk;
+    }
+    const ext = out.type === 'image/jpeg' ? 'jpg' : 'png';
+    return { name: replaceExt(upload.name, ext), mime: out.type, data: await blobBase64(out) };
+  } finally {
+    cleanup();
+  }
+}
+
+/**
+ * Pin over images and videos in a browser tab (<webview>). Coordinates come from electron/page-pins.cjs
+ * (isolated world) while the Pin button and board menu render here in Crew's own DOM.
+ */
+export function WebPinLayer({
+  view,
+  layer,
+  active,
+  defaultBoard,
+}: {
+  view: RefObject<PinWebView | null>;
+  layer: RefObject<HTMLElement | null>;
+  /** True while the tab is visible and Comment mode is off. */
+  active: boolean;
+  /** When browsing from an open board, one-click Pin goes to that board. */
+  defaultBoard?: string;
+}) {
+  const supported = Boolean(window.crewHost?.pagePins);
+  const [guestId, setGuestId] = useState<number | null>(null);
+  const [target, setTargetState] = useState<WebPinTarget | null>(null);
+  const [box, setBox] = useState<{ top: number; left: number } | null>(null);
+  const targetRef = useRef<WebPinTarget | null>(null);
+  const setTarget = useCallback((next: WebPinTarget | null) => {
+    targetRef.current = next;
+    setTargetState(next);
+  }, []);
+  const held = useRef(false);
+  const engaged = useRef(false);
+  const lockedRef = useRef(false);
+  const hide = useRef<number | undefined>(undefined);
+  const box_ = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  const hasKeyboardFocus = () => Boolean(box_.current?.contains(document.activeElement) && document.activeElement?.matches(':focus-visible'));
+
+  const syncLock = useCallback(
+    (gid: number | null) => {
+      const next = held.current || engaged.current;
+      if (lockedRef.current === next) return;
+      lockedRef.current = next;
+      if (gid != null) void window.crewHost?.pagePins?.(gid, 'lock', next)?.catch(() => undefined);
+    },
+    [],
+  );
+
+  const hideSoon = useCallback(
+    (ms: number) => {
+      window.clearTimeout(hide.current);
+      hide.current = window.setTimeout(() => {
+        if (held.current || engaged.current || hasKeyboardFocus()) return;
+        setTarget(null);
+        setBox(null);
+      }, ms);
+    },
+    [setTarget],
+  );
+  useEffect(() => () => window.clearTimeout(hide.current), []);
+
+  const placeRect = useCallback(
+    (rect: { x: number; y: number; width: number; height: number }) => {
+      const off = view.current?.getBoundingClientRect();
+      const h = layer.current?.getBoundingClientRect();
+      if (!off || !h || !h.width || !h.height) return null;
+      const rx = rect.x + off.left - h.left;
+      const ry = rect.y + off.top - h.top;
+      const visTop = Math.max(ry, 0);
+      const visBottom = Math.min(ry + rect.height, h.height);
+      const visLeft = Math.max(rx, 0);
+      const visRight = Math.min(rx + rect.width, h.width);
+      if (visBottom - visTop < 36 || visRight - visLeft < 36) return null;
+      const top = Math.min(visTop + 10, Math.max(10, h.height - 42));
+      const left = Math.max(Math.min(visRight - 10, h.width - 10), Math.min(h.width - 10, 96));
+      return { top, left };
+    },
+    [view, layer],
+  );
+
+  const placeContext = useCallback(
+    (point: { x: number; y: number } | null, windowPoint: { x: number; y: number }) => {
+      const off = view.current?.getBoundingClientRect();
+      const h = layer.current?.getBoundingClientRect();
+      if (!h || !h.width || !h.height) return { top: 16, left: 110 };
+      const px = point && off ? point.x + off.left - h.left : windowPoint.x - h.left;
+      const py = point && off ? point.y + off.top - h.top : windowPoint.y - h.top;
+      const top = Math.min(Math.max(py, 10), Math.max(10, h.height - 42));
+      const left = Math.min(Math.max(px + 44, 96), Math.max(96, h.width - 10));
+      return { top, left };
+    },
+    [view, layer],
+  );
+
+  // Obtain the webview's guest WebContents id once attached.
+  useEffect(() => {
+    const el = view.current;
+    if (!el || !supported) return;
+    const ready = () => {
+      try {
+        setGuestId(el.getWebContentsId());
+      } catch {}
+    };
+    ready();
+    el.addEventListener('dom-ready', ready);
+    return () => el.removeEventListener('dom-ready', ready);
+  }, [view, supported]);
+
+  // Turn page-pins on while the tab is visible and not commenting, and re-arm after navigations.
+  useEffect(() => {
+    if (guestId == null || !supported) return;
+    const host = window.crewHost;
+    if (!active) {
+      lockedRef.current = false;
+      held.current = false;
+      engaged.current = false;
+      setTarget(null);
+      setBox(null);
+      void host?.pagePins?.(guestId, 'stop')?.catch(() => undefined);
+      return;
+    }
+    void host?.pagePins?.(guestId, 'start')?.catch(() => undefined);
+    const el = view.current;
+    const onDomReady = () => {
+      lockedRef.current = false;
+      void host?.pagePins?.(guestId, 'start')?.catch(() => undefined);
+    };
+    const onNav = (e: Event) => {
+      if ((e as Event & { isMainFrame?: boolean }).isMainFrame === false) return;
+      if (!engaged.current) {
+        held.current = false;
+        setTarget(null);
+        setBox(null);
+      }
+    };
+    el?.addEventListener('dom-ready', onDomReady);
+    el?.addEventListener('did-navigate', onNav);
+    return () => {
+      el?.removeEventListener('dom-ready', onDomReady);
+      el?.removeEventListener('did-navigate', onNav);
+      lockedRef.current = false;
+      void host?.pagePins?.(guestId, 'stop')?.catch(() => undefined);
+    };
+  }, [active, guestId, supported, view, setTarget]);
+
+  // Listen to hover, scroll-rect, leave, and right-click context events from the guest page.
+  useEffect(() => {
+    if (guestId == null || !supported) return;
+    return window.crewHost?.onPagePins?.((id, events: PagePinEvent[]) => {
+      if (id !== guestId) return;
+      for (const ev of events) {
+        if (ev.type === 'context') {
+          if (!activeRef.current) continue;
+          window.clearTimeout(hide.current);
+          held.current = false;
+          engaged.current = false;
+          setBox(placeContext(ev.point, ev.windowPoint));
+          setTarget({
+            key: `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: ev.id,
+            kind: ev.kind,
+            src: ev.src,
+            alt: ev.alt,
+            pageUrl: ev.pageUrl,
+            pageTitle: ev.pageTitle,
+            fromContext: true,
+          });
+        } else if (ev.type === 'hover') {
+          if (!activeRef.current) continue;
+          if (held.current || engaged.current || hasKeyboardFocus()) {
+            if (targetRef.current?.id === ev.id) {
+              const next = placeRect(ev.rect);
+              if (next) setBox(next);
+            }
+            continue;
+          }
+          window.clearTimeout(hide.current);
+          const next = placeRect(ev.rect);
+          if (!next) {
+            setTarget(null);
+            setBox(null);
+            continue;
+          }
+          setBox(next);
+          setTarget({
+            key: 'hover',
+            id: ev.id,
+            kind: ev.kind,
+            src: ev.src,
+            alt: ev.alt,
+            pageUrl: ev.pageUrl,
+            pageTitle: ev.pageTitle,
+            fromContext: false,
+          });
+        } else if (ev.type === 'rect') {
+          if (targetRef.current?.id !== ev.id) continue;
+          if (!ev.rect) {
+            if (!held.current && !engaged.current) {
+              setTarget(null);
+              setBox(null);
+            }
+          } else {
+            const next = placeRect(ev.rect);
+            if (next) setBox(next);
+            else if (!held.current && !engaged.current) {
+              setTarget(null);
+              setBox(null);
+            }
+          }
+        } else if (ev.type === 'leave') {
+          if (!targetRef.current?.fromContext) hideSoon(220);
+        }
+      }
+    });
+  }, [guestId, supported, placeRect, placeContext, setTarget, hideSoon]);
+
+  if (!supported || !active || guestId == null || !target || !box) return null;
+
+  const snap = target;
+  const gid = guestId;
+  const what = async (): Promise<PinWhat> => {
+    const raw = (await window.crewHost!.pagePins!(gid, 'fetch', {
+      targetId: snap.id,
+      src: snap.src,
+      pageUrl: snap.pageUrl,
+      alt: snap.alt,
+      kind: snap.kind,
+    })) as AttachmentUpload;
+    const upload = await normalizePinUpload(raw);
+    const mime = normalizeMediaMime(upload.mime, upload.name);
+    const url = /^https?:/i.test(snap.pageUrl) ? snap.pageUrl : /^https?:/i.test(snap.src) ? snap.src : undefined;
+    // Raw bytes, as for a doc's media: videos up to 100 MB upload without base64 JSON.
+    return { blob: { blob: base64Blob(upload.data, mime), name: upload.name, mime }, ...(url ? { source: { url } } : {}) };
+  };
+
+  return (
+    <div
+      ref={box_}
+      className="pin-hover"
+      style={{ top: box.top, left: box.left }}
+      onPointerEnter={() => {
+        held.current = true;
+        window.clearTimeout(hide.current);
+        syncLock(gid);
+      }}
+      onPointerLeave={() => {
+        held.current = false;
+        syncLock(gid);
+        hideSoon(220);
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hideSoon(220);
+      }}
+    >
+      <PinButton
+        key={snap.key}
+        what={what}
+        suggest={snap.pageTitle || (snap.pageUrl ? hostOf(snap.pageUrl) : undefined)}
+        defaultBoard={defaultBoard}
+        initialMenuOpen={snap.fromContext}
+        onBusy={(b) => {
+          engaged.current = b;
+          syncLock(gid);
+          if (b) window.clearTimeout(hide.current);
+          else if (targetRef.current?.fromContext) hideSoon(80);
+          else hideSoon(600);
+        }}
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // The Boards tab in the sidebar (and folded rail peek)
 
 export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; selectedId?: string; onOpen: (id: string) => void }) {
@@ -490,7 +890,7 @@ export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; 
     <section className="sidebar-group" aria-label="Boards" data-section="boards">
       {boards.length === 0 ? (
         <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-          No boards yet. Hover an image or video in a doc and press Pin, or make one with +.
+          No boards yet. Hover an image or video in a doc or browser tab and press Pin, or make one with +.
         </Text>
       ) : (
         boards.map((b) => (
@@ -893,7 +1293,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             </Text>
             <Text variant="bodySm" tone="secondary">
               {canAdd
-                ? 'Drop or paste images or videos here, or press + to add them. You can also hover an image or video in a doc or a message and press Pin.'
+                ? 'Drop or paste images or videos here, or press + to add them. You can also hover an image or video in a doc, browser tab, or message and press Pin.'
                 : 'This board is closed. Reopen it from ⋯ to add images or videos.'}
             </Text>
           </div>

@@ -129,6 +129,9 @@ declare global {
       /** Comments on a page in a browser tab: start, stop, pins, rect, reveal, capture. */
       pageNotes?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
       onPageNotes?: (cb: (id: number, events: PageNoteEvent[]) => void) => () => void;
+      /** Image/video pinning on a page in a browser tab: start, stop, lock, fetch. */
+      pagePins?: (id: number, cmd: string, arg?: unknown) => Promise<unknown>;
+      onPagePins?: (cb: (id: number, events: PagePinEvent[]) => void) => () => void;
       /** The lead's default model for new threads, from ~/.crew/app.json; '' for the team's agent.ts. */
       defaultModel?: () => Promise<string>;
       setDefaultModel?: (ref: string) => Promise<void>;
@@ -171,6 +174,36 @@ export type PageNoteEvent =
   | { type: 'open'; id: string }
   | { type: 'exit' | 'toggle' | 'send' | 'delete' }
   | { type: 'step'; dir: 1 | -1 };
+
+/** What the image-pinning layer in a browser tab reports (electron/page-pins.cjs). */
+export type PagePinEvent =
+  | {
+      type: 'hover';
+      id: string;
+      kind: 'img' | 'video' | 'bg';
+      src: string;
+      alt: string;
+      rect: { x: number; y: number; width: number; height: number };
+      pageUrl: string;
+      pageTitle: string;
+    }
+  | {
+      type: 'rect';
+      id: string;
+      rect: { x: number; y: number; width: number; height: number } | null;
+    }
+  | { type: 'leave' }
+  | {
+      type: 'context';
+      id: string;
+      kind: 'img' | 'video';
+      src: string;
+      alt: string;
+      pageUrl: string;
+      pageTitle: string;
+      point: { x: number; y: number } | null;
+      windowPoint: { x: number; y: number };
+    };
 
 export interface ThreadData {
   /** The thread as of the last load (also for closed threads, which are not in the active list). */
