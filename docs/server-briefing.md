@@ -228,6 +228,9 @@ example) so the setup is reviewable and the update script updates itself.
   passwords off for SSH.
 - `unattended-upgrades`, `ufw default deny incoming`, `auditd`.
 - Node 24 (NodeSource or `fnm`), `corepack enable` → pnpm 10, git, build-essential.
+- `ffmpeg` (`apt-get install --no-install-recommends ffmpeg`): stills of attached videos so
+  agents can see them, and `studio_upload` shrinking videos over 8 MB. Without it both are
+  skipped: agents are told they cannot see a video, and big videos are refused.
 - The CLIs the team's agents use, as user `crew`: `claude`, `codex`, `grok`
   (`curl -fsSL https://x.ai/cli/install.sh | bash`), `agent-browser` (plus
   Chromium's system libraries: `npx playwright install-deps chromium` or the
