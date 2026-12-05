@@ -27,7 +27,7 @@ import {
   unpin,
   useApp,
 } from '../store';
-import { addToDraft, shrinkImage } from './attachments';
+import { addToDraft, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
@@ -767,7 +767,10 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
     if (!picked.length) return;
     setStarting(true);
     try {
-      const left = await addToDraft('new:', await Promise.all(picked.map((p) => pinFile(board.id, p))));
+      const left = await addToDraft(
+        'new:',
+        await Promise.all(picked.map(async (p) => tagFileSource(await pinFile(board.id, p), pinSourceKey(board.id, p.file)))),
+      );
       if (left) toast({ title: 'Not every pin came along', description: left });
       clearPinPicks(board.id);
       navigate({ name: 'new' });
