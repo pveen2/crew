@@ -1842,8 +1842,9 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const starter = usePersonName(me && thread?.createdBy && !sameEmail(thread.createdBy, me) ? thread.createdBy : null);
 
   // Looking at a thread reads it, including a turn that finishes while it is open; not while another
-  // app is in front (visible but not focused counts as away, as for DMs and notifications).
-  useEffect(() => {
+  // app is in front (visible but not focused counts as away, as for DMs and notifications). Before
+  // paint, so the open thread does not flash unread in the sidebar when its turn ends.
+  useLayoutEffect(() => {
     const look = () => {
       if (document.visibilityState === 'visible' && document.hasFocus()) markThreadSeen(threadId);
     };

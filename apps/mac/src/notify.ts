@@ -8,7 +8,7 @@
 // at since, and unread DMs.
 
 import type { CrewEvent, InboxItem } from '@crew/protocol';
-import { dmName, dmUnread, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, threadUnread, waitingByThread, waitingLine, type AppState } from './store';
+import { dmName, dmUnread, dmWith, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, threadUnread, waitingByThread, waitingLine, type AppState } from './store';
 
 /** What a notification opens: `thread:<id>` or `dm:<id>`. */
 type Tag = `thread:${string}` | `dm:${string}`;
@@ -35,6 +35,8 @@ function lookingAt(tag: Tag, s: AppState = getState()): boolean {
   if (!inFront()) return false;
   const v = s.view;
   if (tag.startsWith('thread:')) return v.name === 'thread' && v.threadId === tag.slice(7);
+  // New message with someone picked shows your conversation with them.
+  if (v.name === 'message') return Boolean(v.to) && dmWith([v.to!], s.dms, s.me)?.id === tag.slice(3);
   return v.name === 'dm' && v.dmId === tag.slice(3);
 }
 
@@ -106,6 +108,18 @@ let lastSeen: unknown[] = [];
  */
 let workingWhenOffline: Set<string> | null = null;
 let wasOnline = false;
+/**
+ * When each thread's "finished" was last notified. A turn_done replayed on reconnect and the
+ * back-online check above can both see the same finish: within a few seconds it notifies once.
+ */
+const finishNotified = new Map<string, number>();
+const FINISH_ONCE_MS = 15_000;
+function finishOnce(threadId: string): boolean {
+  const now = Date.now();
+  if (now - (finishNotified.get(threadId) ?? 0) < FINISH_ONCE_MS) return false;
+  finishNotified.set(threadId, now);
+  return true;
+}
 
 function check(): void {
   const s = getState();
@@ -159,7 +173,9 @@ function check(): void {
   if (backOnline && workingWhenOffline) {
     for (const id of workingWhenOffline) {
       const t = s.threads[id];
-      if (t?.status === 'idle' && isMine(t, s.me) && !s.closing[id] && !waitsOnMe(s, id)) notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
+      if (t?.status === 'idle' && isMine(t, s.me) && !s.closing[id] && !waitsOnMe(s, id) && finishOnce(id)) {
+        notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
+      }
     }
     workingWhenOffline = null;
   }
@@ -186,6 +202,7 @@ function onEvent(e: CrewEvent): void {
   // Something new there notifies me on its own (a question, an approval): no second one.
   if (waitsOnMe(s, t.id, e.ts - 5000)) return;
   if (!s.notify || lookingAt(`thread:${t.id}`, s)) return;
+  if (!finishOnce(t.id)) return;
   show(t.title, `${leadOf(s, t)} finished`, `thread:${t.id}`);
 }
 
