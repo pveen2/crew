@@ -3,6 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -64,6 +66,47 @@ describe('crew bridge', () => {
       assert.match(stderr, /two tools are named "ask_designer"/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a cancelled MCP call drops its request to the conductor (which then stops what it was doing)', async () => {
+    let closed: () => void = () => {};
+    const requestClosed = new Promise<void>((resolve) => (closed = resolve));
+    let received: () => void = () => {};
+    const requestReceived = new Promise<void>((resolve) => (received = resolve));
+    // A conductor that never answers: like a Create call waiting on the owner or the provider.
+    const conductor = createServer((req, res) => {
+      received();
+      res.on('close', () => {
+        if (!res.writableEnded) closed();
+      });
+    });
+    await new Promise<void>((resolve) => conductor.listen(0, '127.0.0.1', resolve));
+    const child = spawn(process.execPath, [BRIDGE], {
+      env: {
+        ...process.env,
+        CREW_URL: `http://127.0.0.1:${(conductor.address() as AddressInfo).port}`,
+        CREW_SESSION_ID: 's_1',
+        CREW_THREAD_ID: 't_1',
+        CREW_AGENT: 'lead',
+        CREW_BRIDGE_TOKEN: 'x',
+        CREW_HAS_MEDIA: '1',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const send = (msg: unknown) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    try {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+      send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+      send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'generate_image', arguments: { prompt: 'A bottle' } } });
+      const timeout = (what: string) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), 10_000));
+      await Promise.race([requestReceived, timeout('the request')]);
+      send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 2, reason: 'stopped' } });
+      await Promise.race([requestClosed, timeout('the request to close')]);
+    } finally {
+      child.kill();
+      conductor.closeAllConnections();
+      await new Promise<void>((resolve) => conductor.close(() => resolve()));
     }
   });
 });

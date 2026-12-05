@@ -3,7 +3,8 @@
 // spending, what an agent may point at, and a stopped turn cancelling what it started.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -76,7 +77,7 @@ function setup(
       listModels: () => models,
       listProducts: async () => ({ products: [] }) as unknown as ProductsResponse,
     },
-    attachmentFile,
+    attachmentSize: (threadId, file) => attachmentFile(threadId, file) && statSync(join(attachments, threadId, file)).size,
     attachmentsRoot: attachments,
     syncAttachments: (threadId) => synced.push(threadId),
     approve: async (input, spends) => {
@@ -260,6 +261,44 @@ describe('Create tools for agents', () => {
         /more than 18 MB together/,
       );
       assert.equal(t.approvals.length, 1);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('attachments that grew past the limit together while the owner decided are refused before any is read', async () => {
+    const big = (mb: number) => Buffer.concat([PNG_BYTES, Buffer.alloc(Math.round(mb * 1048576))]);
+    const t = setup({
+      onApprove: () => {
+        writeFileSync(join(t.attachments, THREAD, 'a.png'), big(9.5));
+        writeFileSync(join(t.attachments, THREAD, 'b.png'), big(9.5));
+      },
+    });
+    try {
+      writeFileSync(join(t.attachments, THREAD, 'a.png'), PNG_BYTES);
+      writeFileSync(join(t.attachments, THREAD, 'b.png'), PNG_BYTES);
+      await assert.rejects(
+        runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'attachments/a.png', references: ['attachments/b.png'] }, new AbortController().signal),
+        /more than 18 MB together/,
+      );
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('a draft swapped for a FIFO while the owner decided is refused without hanging', async () => {
+    const t = setup({
+      canReadDrafts: true,
+      onApprove: () => {
+        rmSync(join(t.workdir, 'drafts', 'mock.png'));
+        execFileSync('mkfifo', [join(t.workdir, 'drafts', 'mock.png')]);
+      },
+    });
+    try {
+      writeFileSync(join(t.workdir, 'drafts', 'mock.png'), PNG_BYTES);
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'drafts/mock.png' }, new AbortController().signal), /not a file|changed/);
       assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
     } finally {
       t.cleanup();

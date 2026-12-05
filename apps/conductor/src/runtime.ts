@@ -4,7 +4,7 @@
 // Specialists do not delegate further (one level, like eve).
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import type {
@@ -68,6 +68,8 @@ interface RunningTurn {
   steer: Steer | null;
   /** The team as this turn loaded it: one snapshot for the whole turn (team-sync.ts). */
   crew?: LoadedCrew;
+  /** Whether this turn's agent got Create's tools: decided once, as its bridge registered them. */
+  create?: { hasMedia: boolean; hasVideo: boolean };
 }
 
 export interface TurnOutcome {
@@ -1882,7 +1884,7 @@ export class Runtime {
           .filter((a) => !a.isLead && !this.benchedIn(session.threadId).includes(a.name))
           .map((a) => ({ tool: subagentToolName(a.name), name: a.name, label: a.label, description: a.description }))
       : [];
-    const create = this.createFor(crew, agent);
+    const create = this.running.get(session.id)?.create ?? this.createFor(crew, agent, session);
     const servers: Record<string, McpServerSpec> = {
       crew: {
         command: process.execPath,
@@ -2056,7 +2058,8 @@ export class Runtime {
         if (fresh) this.emit(session, turnId, { type: 'status', text: `Getting a fresh copy of ${crew.config.code?.repo ?? 'the code repo'}…` });
         await ensureCheckout(codeSettings(crew.config.code), session.workdir, session.id, title);
       }
-      const create = this.createFor(crew, agent, true);
+      const create = this.createFor(crew, agent, session, true);
+      this.running.get(sessionId)!.create = create;
       translateAgent({
         crew,
         agent,
@@ -2248,12 +2251,26 @@ export class Runtime {
     return { mime, data: readFileSync(p) };
   }
 
+  /** An attachment's size, without reading it (undefined: no such file). */
+  attachmentSize(threadId: string, file: string): number | undefined {
+    if (!/^[\w-]+$/.test(threadId) || !/^[\w.-]+$/.test(file) || file.startsWith('.')) return undefined;
+    try {
+      const st = statSync(join(paths.attachments, threadId, file));
+      return st.isFile() ? st.size : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Tools served through the MCP bridge
 
   async handleTool(sessionId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const session = this.store.session(sessionId);
     if (!session) throw new Error('Unknown session');
+    // Create only works inside a running turn: a call that arrives after the turn ended (or was
+    // stopped) must not start anything, least of all something that costs money.
+    if (CREATE_TOOLS.has(tool) && !this.running.has(sessionId)) throw new Error(`${tool} can only run during a turn.`);
     // The team this turn started with, not a newer one that arrived meanwhile.
     const crew = this.running.get(sessionId)?.crew ?? (await loadCrew());
     const agent = crew.agents[session.role];
@@ -2270,7 +2287,7 @@ export class Runtime {
 
     // Create asks for its own approvals: after its inputs are checked, and the owner's OK for what spends money.
     // (A team's own tool or specialist of that name wins: then the call goes on below.)
-    if (CREATE_TOOLS.has(tool) && this.createFor(crew, agent).hasMedia) {
+    if (CREATE_TOOLS.has(tool) && (this.running.get(sessionId)?.create ?? this.createFor(crew, agent, session)).hasMedia) {
       // Stopped either way, nothing more is spent: the bridge's call gone, or the owner's Stop on the turn
       // (which ends the call only once the engine notices).
       const stop = new AbortController();
@@ -2724,14 +2741,17 @@ export class Runtime {
 
   /**
    * Whether the agent gets Create's tools: the server has an image model, and none of the agent's
-   * own tools/*.ts, nor (for the lead) a specialist's tool, has the same name. The team's name wins.
+   * own tools/*.ts, nor (for a lead that delegates) a specialist's tool it gets, has the same name.
+   * The team's name wins. The specialists are the ones the bridge registers: not those benched.
    */
-  private createFor(crew: LoadedCrew, agent: LoadedAgent, warn = false): { hasMedia: boolean; hasVideo: boolean } {
+  private createFor(crew: LoadedCrew, agent: LoadedAgent, session: SessionRow, warn = false): { hasMedia: boolean; hasVideo: boolean } {
     const models = this.media.models();
     if (!models.image.length) return { hasMedia: false, hasVideo: false };
+    const canDelegate = agent.isLead && session.depth === 0;
+    const benched = canDelegate ? this.benchedIn(session.threadId) : [];
     const teamNames = [
       ...agent.tools.map((t) => t.name),
-      ...(agent.isLead ? Object.values(crew.agents).filter((a) => !a.isLead).map((a) => subagentToolName(a.name)) : []),
+      ...(canDelegate ? Object.values(crew.agents).filter((a) => !a.isLead && !benched.includes(a.name)).map((a) => subagentToolName(a.name)) : []),
     ];
     const clashes = createToolClashes(teamNames);
     if (clashes.length) {
@@ -2747,7 +2767,7 @@ export class Runtime {
       {
         media: this.media,
         references: this.references,
-        attachmentFile: (threadId, file) => this.attachmentFile(threadId, file),
+        attachmentSize: (threadId, file) => this.attachmentSize(threadId, file),
         attachmentsRoot: paths.attachments,
         syncAttachments,
         // Spending waits for the owner (Allow for this thread covers the rest of it), like any tool that costs money.

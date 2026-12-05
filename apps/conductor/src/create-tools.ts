@@ -51,8 +51,8 @@ export interface CreateToolDeps {
     listModels(): ModelReference[];
     listProducts(): Promise<ProductsResponse>;
   };
-  /** A file in the thread's attachments folder, or undefined. */
-  attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined;
+  /** The size of a file in the thread's attachments folder (not read), or undefined. */
+  attachmentSize(threadId: string, file: string): number | undefined;
   /** Where the thread's attachments live (one folder per thread). */
   attachmentsRoot: string;
   /** After new files went into the thread's attachments: copy them into the agent's folder. */
@@ -185,22 +185,35 @@ export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw:
   const tooBig = (bytes: number) => {
     if (bytes > MAX_REF_BYTES) throw new Error(`"${value}" is larger than ${MAX_REF_BYTES / 1048576} MB.`);
   };
-  // Create items and attachments are read by Create itself, which checks them again.
-  const byCreate = (bytes: number, ref: MediaRef): CheckedImage => {
+  // Create items and attachments are sized here (not read) and read by Create itself, which checks
+  // them again. After the owner's OK they are sized again: they may have changed meanwhile.
+  const byCreate = (size: () => number, ref: MediaRef): CheckedImage => {
+    const bytes = size();
     tooBig(bytes);
-    return { bytes, open: () => ({ bytes, load: () => ref, close: () => undefined }) };
+    return {
+      bytes,
+      open: () => {
+        const now = size();
+        tooBig(now);
+        return { bytes: now, load: () => ref, close: () => undefined };
+      },
+    };
   };
   if (/^m_[\w-]+$/.test(value)) {
-    const item = deps.media.item(value);
-    if (!item) throw new Error(`Create item "${value}" was not found.`);
-    return byCreate(item.size ?? 0, { media: value });
+    return byCreate(() => {
+      const item = deps.media.item(value);
+      if (!item) throw new Error(`Create item "${value}" was not found.`);
+      return item.size ?? 0;
+    }, { media: value });
   }
   const att = /^(?:\.\/)?(?:attachments\/)?([\w][\w.-]*)$/.exec(value);
   if (att) {
     const file = att[1]!;
-    const found = deps.attachmentFile(ctx.threadId, file);
-    if (!found) throw new Error(`"${value}" is not in this thread's attachments/.`);
-    return byCreate(found.data.length, { thread: ctx.threadId, file });
+    return byCreate(() => {
+      const size = deps.attachmentSize(ctx.threadId, file);
+      if (size === undefined) throw new Error(`"${value}" is not in this thread's attachments/.`);
+      return size;
+    }, { thread: ctx.threadId, file });
   }
   const draft = /^(?:\.\/)?drafts\/(.+)$/.exec(value);
   if (draft) {
@@ -253,14 +266,18 @@ export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw:
 /**
  * Opens a file inside the agent's drafts/ folder. The folder is found from the session's own folder
  * and must be a real folder there (not a link to somewhere else); the file, links followed, must
- * stay in it. The file is opened without following a link and must be the very file checked (same
- * device and inode), so swapping it between the check and the open does not work.
+ * stay in it. The file is opened without following a link and without blocking (a FIFO swapped in
+ * must not hang the conductor), must be a regular file, and must be the very file checked (same
+ * device and inode). After the open, the path is resolved again and must still lead, inside drafts/,
+ * to that same file: a folder on the way swapped for a link is caught. Node has no openat, so this
+ * narrows the window between check and open rather than closing it.
  */
 function openDraft(ctx: CreateToolContext, rel: string, value: string): { fd: number; size: number; name: string } {
+  let draftsDir: string;
   let target: string;
   let checked: ReturnType<typeof lstatSync>;
   try {
-    const draftsDir = join(realpathSync(ctx.workdir), 'drafts');
+    draftsDir = join(realpathSync(ctx.workdir), 'drafts');
     const dir = lstatSync(draftsDir);
     if (dir.isSymbolicLink() || !dir.isDirectory() || realpathSync(draftsDir) !== draftsDir) throw new Error(`"${value}" must stay inside drafts/.`);
     target = realpathSync(join(draftsDir, rel));
@@ -271,18 +288,30 @@ function openDraft(ctx: CreateToolContext, rel: string, value: string): { fd: nu
     throw err;
   }
   if (!checked.isFile()) throw new Error(`"${value}" is not a file.`);
+  const changed = () => new Error(`"${value}" changed while it was read. Try again.`);
   let fd: number;
   try {
-    fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
-    throw new Error(`"${value}" changed while it was read. Try again.`);
+    throw changed();
   }
-  const st = fstatSync(fd);
-  if (!st.isFile() || st.dev !== checked.dev || st.ino !== checked.ino) {
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.dev !== checked.dev || st.ino !== checked.ino) throw changed();
+    let again: string;
+    let now: ReturnType<typeof lstatSync>;
+    try {
+      again = realpathSync(join(draftsDir, rel));
+      now = lstatSync(again);
+    } catch {
+      throw changed();
+    }
+    if (again !== target || !again.startsWith(draftsDir + sep) || now.dev !== st.dev || now.ino !== st.ino) throw changed();
+    return { fd, size: st.size, name: basename(target) };
+  } catch (err) {
     closeSync(fd);
-    throw new Error(`"${value}" changed while it was read. Try again.`);
+    throw err;
   }
-  return { fd, size: st.size, name: basename(target) };
 }
 
 /** Up to `length` bytes from the start of an open file. */

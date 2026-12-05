@@ -57,8 +57,12 @@ interface ToolResponse {
   images?: ToolImage[];
 }
 
-/** POST to the conductor without any client-side timeout: a specialist or an approval may take many minutes. */
-function call(tool: string, args: Record<string, unknown>): Promise<ToolResponse> {
+/**
+ * POST to the conductor without any client-side timeout: a specialist or an approval may take many
+ * minutes. `signal`: the MCP client cancelled this call; the request is dropped, and the conductor
+ * stops what it was doing for it (a Create call included).
+ */
+function call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
   const body = JSON.stringify({ sessionId: SESSION_ID, tool, args });
   const url = new URL('/internal/tool', CONDUCTOR);
   return new Promise((resolve, reject) => {
@@ -71,6 +75,7 @@ function call(tool: string, args: Record<string, unknown>): Promise<ToolResponse
           'content-length': Buffer.byteLength(body),
           'x-crew-bridge': BRIDGE_TOKEN,
         },
+        ...(signal ? { signal } : {}),
       },
       (res) => {
         let data = '';
@@ -118,9 +123,9 @@ const fail = (err: unknown) => ({ isError: true, content: [{ type: 'text' as con
 
 /** Forward a Crew tool to the conductor. */
 function forward(tool: string) {
-  return async (args: Record<string, unknown>) => {
+  return async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
     try {
-      return reply(await call(tool, args));
+      return reply(await call(tool, args, extra?.signal));
     } catch (err) {
       return fail(err);
     }
@@ -381,10 +386,10 @@ for (const file of TOOL_FILES) {
   const mod = (await import(pathToFileURL(file).href)) as { default: ToolDefinition };
   const def = mod.default;
   const name = basename(file, '.ts');
-  register(name, { description: def.description, inputSchema: def.inputSchema.shape }, async (input: Record<string, unknown>) => {
+  register(name, { description: def.description, inputSchema: def.inputSchema.shape }, async (input: Record<string, unknown>, extra?: { signal?: AbortSignal }) => {
     try {
       // The conductor applies the agent's approval policy; it may wait for the owner or refuse.
-      await call('approve', { tool: name, input });
+      await call('approve', { tool: name, input }, extra?.signal);
       const out = await def.execute(input as never, { agent: AGENT, sessionId: SESSION_ID, threadId: THREAD_ID });
       return text(typeof out === 'string' ? out : JSON.stringify(out, null, 2));
     } catch (err) {
