@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   model_names TEXT,
   product_names TEXT,
   board_id TEXT,
+  thread_id TEXT,
   created_by TEXT,
   created_at INTEGER NOT NULL
 );
@@ -110,6 +111,7 @@ interface Job {
   resolution?: VideoResolution;
   sourceId?: string;
   boardId?: string;
+  threadId?: string;
   by: string | null;
   /** In memory only, while it runs: the images to work from. */
   source?: ImageRef;
@@ -129,6 +131,10 @@ export interface MediaDeps {
   boardFile(boardId: string, file: string): { mime: string; data: Buffer } | undefined;
   /** Whether results can be generated for this board: it exists and is open. */
   boardOpen(boardId: string): boolean;
+  /** An attachment's bytes on a thread (undefined: no such thread or file). */
+  threadFile?: (threadId: string, file: string) => { mime: string; data: Buffer } | undefined;
+  /** Whether results can be generated for this thread: it exists and is open. */
+  threadOpen?: (threadId: string) => boolean;
   /** Resolves selected model IDs and Shopify product GIDs into role-specific images and facts. */
   resolveReferences?: (
     modelIds: readonly string[],
@@ -153,6 +159,8 @@ export class Media {
   private running = 0;
   /** Items being made right now: Cancel stops the provider call and frees the slot. */
   private readonly aborts = new Map<string, AbortController>();
+  /** Callers waiting for all items in a job to finish (agent tool calls). */
+  private readonly jobWaiters = new Map<string, Set<() => void>>();
 
   constructor(db: DatabaseSync, deps: MediaDeps) {
     this.db = db;
@@ -162,6 +170,8 @@ export class Media {
     const cols = new Set((this.db.prepare('PRAGMA table_info(media_jobs)').all() as Row[]).map((c) => String(c.name)));
     if (!cols.has('model_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN model_names TEXT');
     if (!cols.has('product_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN product_names TEXT');
+    if (!cols.has('thread_id')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN thread_id TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS media_jobs_thread ON media_jobs(thread_id, created_at)');
   }
 
   private get env(): MediaEnv {
@@ -185,14 +195,17 @@ export class Media {
   // Reading
 
   /** Newest first, a page of requests at a time. `before`: the `cursor` of the last page. */
-  list(opts: { filter?: 'all' | 'saved' | 'videos'; before?: string; board?: string } = {}): { items: MediaItem[]; more: boolean; cursor: string | null } {
+  list(opts: { filter?: 'all' | 'saved' | 'videos'; before?: string; board?: string; thread?: string } = {}): { items: MediaItem[]; more: boolean; cursor: string | null } {
     const match = opts.filter === 'saved' ? 'AND m.saved = 1' : opts.filter === 'videos' ? "AND j.kind = 'video'" : '';
     const [at, id] = (opts.before ?? '').split('|');
-    const boardCond = opts.board ? 'AND j.board_id = ?' : '';
+    const scopeCond = opts.board ? 'AND j.board_id = ?' : opts.thread ? 'AND (j.thread_id = ? OR j.board_id = ?)' : '';
     const cursor = at && id ? 'AND (j.created_at < ? OR (j.created_at = ? AND j.id < ?))' : '';
-    const params: SQLInputValue[] = [...(opts.board ? [opts.board] : []), ...(at && id ? [Number(at), Number(at), id] : [])];
+    const params: SQLInputValue[] = [
+      ...(opts.board ? [opts.board] : opts.thread ? [opts.thread, opts.thread] : []),
+      ...(at && id ? [Number(at), Number(at), id] : []),
+    ];
     const jobs = this.all(
-      `SELECT j.id, j.created_at FROM media_jobs j WHERE EXISTS (SELECT 1 FROM media m WHERE m.job_id = j.id AND m.deleted = 0 ${match}) ${boardCond} ${cursor}
+      `SELECT j.id, j.created_at FROM media_jobs j WHERE EXISTS (SELECT 1 FROM media m WHERE m.job_id = j.id AND m.deleted = 0 ${match}) ${scopeCond} ${cursor}
        ORDER BY j.created_at DESC, j.id DESC LIMIT ?`,
       ...params,
       PAGE_JOBS + 1,
@@ -201,7 +214,7 @@ export class Media {
     const page = jobs.slice(0, PAGE_JOBS);
     if (!page.length) return { items: [], more: false, cursor: null };
     const items = this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0 ${match} AND m.job_id IN (${page.map(() => '?').join(',')})
        ORDER BY j.created_at DESC, j.id DESC, m.idx`,
       ...page.map((j) => j.id as string),
@@ -219,7 +232,7 @@ export class Media {
 
   item(id: string): MediaItem | undefined {
     const r = this.one(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ? AND m.deleted = 0`,
       id,
     );
@@ -265,6 +278,8 @@ export class Media {
     if (reserved + models.length + products.length > MAX_REFS) fail(`Use at most ${MAX_REFS} images to work from.`);
     checkTotal([...(source ? [source] : []), ...models, ...products, ...references]);
     const sourceId = req.source && 'media' in req.source ? String(req.source.media) : undefined;
+    const boardId = this.checkBoard(req.board);
+    const threadId = this.checkThread(req.thread) ?? boardId;
     return this.start(
       {
         kind: 'image',
@@ -274,7 +289,8 @@ export class Media {
         aspectRatio,
         imageSize,
         sourceId,
-        boardId: this.checkBoard(req.board),
+        boardId,
+        threadId,
         by,
         source,
         references,
@@ -294,6 +310,7 @@ export class Media {
     if (!from || from.status !== 'ready') fail('That image is not ready (or no longer there).');
     const src = from!;
     const boardId = this.checkBoard(req.board);
+    const threadId = this.checkThread(req.thread) ?? boardId;
     const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
     const bytes = () => {
       const f = this.file(src.id);
@@ -317,6 +334,7 @@ export class Media {
             imageSize: upscale ? '4K' : src.imageSize,
             sourceId: src.id,
             boardId,
+            threadId,
             by,
             source: bytes(),
             references: [],
@@ -331,7 +349,7 @@ export class Media {
         if (!VIDEO_RATIOS.includes(aspectRatio)) fail('A video is 9:16 or 16:9.');
         const durationSeconds = Number(req.durationSeconds ?? 6);
         if (!(VIDEO_SECONDS as readonly number[]).includes(durationSeconds)) fail('A video is 4, 6, 8 or 10 seconds.');
-        return this.start({ kind: 'video', task: 'video', prompt, model: 'gemini-omni', aspectRatio, durationSeconds, sound: req.sound === true, resolution: '720p', sourceId: src.id, boardId, by, source: bytes(), references: [] }, 1);
+        return this.start({ kind: 'video', task: 'video', prompt, model: 'gemini-omni', aspectRatio, durationSeconds, sound: req.sound === true, resolution: '720p', sourceId: src.id, boardId, threadId, by, source: bytes(), references: [] }, 1);
       }
       case 'video-change':
       case 'video-upscale': {
@@ -353,6 +371,7 @@ export class Media {
             resolution,
             sourceId: src.id,
             boardId,
+            threadId,
             by,
             references: [],
             interactionId: interactionId!,
@@ -385,6 +404,64 @@ export class Media {
     const at = this.queue.findIndex((j) => j.id === item!.jobId);
     if (at >= 0 && !this.one('SELECT 1 AS x FROM media WHERE job_id = ? AND deleted = 0', item!.jobId)) this.queue.splice(at, 1);
     this.deps.broadcast({ kind: 'media', item: item!, deleted: true });
+    this.notifyJobWaiters(item!.jobId);
+  }
+
+  /** Wait until every non-deleted item in a job finishes (ready or failed), or `signal` aborts. */
+  waitForJob(jobId: string, signal?: AbortSignal): Promise<MediaItem[]> {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new MediaError('Cancelled.'));
+    if (!this.hasPending(jobId)) return Promise.resolve(this.itemsOf(jobId));
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (this.hasPending(jobId)) return;
+        cleanup();
+        resolve(this.itemsOf(jobId));
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason ?? new MediaError('Cancelled.'));
+      };
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onAbort);
+        const set = this.jobWaiters.get(jobId);
+        set?.delete(check);
+        if (set && set.size === 0) this.jobWaiters.delete(jobId);
+      };
+      let set = this.jobWaiters.get(jobId);
+      if (!set) {
+        set = new Set();
+        this.jobWaiters.set(jobId, set);
+      }
+      set.add(check);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      // Re-check in case the last item settled before listeners attached.
+      check();
+    });
+  }
+
+  /** Abort any still-pending items in a job (e.g. when the owner stops an agent turn). */
+  cancelPending(jobId: string): void {
+    const pending = this.all("SELECT id FROM media WHERE job_id = ? AND deleted = 0 AND status = 'pending'", jobId);
+    if (!pending.length) return;
+    const queuedAt = this.queue.findIndex((j) => j.id === jobId);
+    if (queuedAt >= 0) this.queue.splice(queuedAt, 1);
+    for (const row of pending) {
+      const id = row.id as string;
+      const stop = this.aborts.get(id);
+      if (stop) stop.abort(new MediaError('Cancelled.'));
+      else this.failed(id, new MediaError('Cancelled.'));
+    }
+    this.notifyJobWaiters(jobId);
+  }
+
+  private hasPending(jobId: string): boolean {
+    return Boolean(this.one("SELECT 1 AS x FROM media WHERE job_id = ? AND deleted = 0 AND status = 'pending'", jobId));
+  }
+
+  private notifyJobWaiters(jobId: string): void {
+    const set = this.jobWaiters.get(jobId);
+    if (!set || this.hasPending(jobId)) return;
+    for (const fn of [...set]) fn();
   }
 
   // -------------------------------------------------------------------------
@@ -396,8 +473,8 @@ export class Media {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, model_names, product_names, board_id, created_by, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, model_names, product_names, board_id, thread_id, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -415,6 +492,7 @@ export class Media {
         job.modelNames?.length ? JSON.stringify(job.modelNames) : null,
         job.productNames?.length ? JSON.stringify(job.productNames) : null,
         job.boardId ?? null,
+        job.threadId ?? null,
         job.by?.toLowerCase() ?? null,
         now,
       );
@@ -445,9 +523,13 @@ export class Media {
     const items = this.all('SELECT id, idx FROM media WHERE job_id = ? AND deleted = 0 ORDER BY idx', job.id);
     const total = Number(this.one('SELECT COUNT(*) AS n FROM media WHERE job_id = ?', job.id)?.n ?? items.length);
     if (!items.length) return;
-    // The board closed while this waited: nothing is made (or spent) for it.
+    // The board or thread closed while this waited: nothing is made (or spent) for it.
     if (job.boardId && !this.deps.boardOpen(job.boardId)) {
       for (const row of items) this.failed(row.id as string, new MediaError('The board was closed before this started.'));
+      return;
+    }
+    if (!job.boardId && job.threadId && this.deps.threadOpen && !this.deps.threadOpen(job.threadId)) {
+      for (const row of items) this.failed(row.id as string, new MediaError('The thread was closed before this started.'));
       return;
     }
     if (job.kind === 'video') return this.runVideo(job, items[0]!.id as string);
@@ -508,15 +590,16 @@ export class Media {
   private async finish(job: Job, id: string, bytes: Uint8Array, mime: string): Promise<void> {
     const ext = OUT_TYPES[mime.split(';')[0]!.trim()];
     if (!ext) throw new MediaError(`The provider sent back a ${mime} file, which Crew cannot show.`);
-    const gone = this.one('SELECT deleted FROM media WHERE id = ?', id)?.deleted;
-    if (gone) return;
+    // Deleted, or cancelled (failed) while the provider was still at it: what came back is not kept.
+    const row = this.one('SELECT deleted, status FROM media WHERE id = ?', id);
+    if (!row || row.deleted || row.status !== 'pending') return;
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const file = `${id}.${ext}`;
     writeFileSync(join(this.dir, file), bytes, { mode: 0o600 });
     this.db.prepare("UPDATE media SET status = 'ready', file = ?, mime = ?, size = ?, ended_at = ? WHERE id = ?").run(file, mime.split(';')[0]!.trim(), bytes.byteLength, Date.now(), id);
     const item = this.item(id);
-    if (!item) return;
-    this.deps.broadcast({ kind: 'media', item });
+    if (item) this.deps.broadcast({ kind: 'media', item });
+    this.notifyJobWaiters(job.id);
   }
 
   private failed(id: string, err: unknown): void {
@@ -525,7 +608,10 @@ export class Media {
     if (!(err instanceof MediaError)) console.warn(`[media] ${id} failed`, err);
     this.db.prepare("UPDATE media SET status = 'failed', error = ?, ended_at = ? WHERE id = ? AND status = 'pending'").run(message, Date.now(), id);
     const item = this.item(id);
-    if (item) this.deps.broadcast({ kind: 'media', item });
+    if (item) {
+      this.deps.broadcast({ kind: 'media', item });
+      this.notifyJobWaiters(item.jobId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -545,6 +631,13 @@ export class Media {
     return id;
   }
 
+  private checkThread(thread: unknown): string | undefined {
+    if (thread === undefined || thread === null || thread === '') return undefined;
+    const id = String(thread);
+    if (!/^[\w-]+$/.test(id) || (this.deps.threadOpen && !this.deps.threadOpen(id))) fail('That thread is closed or no longer there.');
+    return id;
+  }
+
   /** The bytes of an image to work from. */
   private ref(r: MediaRef): ImageRef {
     let mime: string;
@@ -555,6 +648,10 @@ export class Media {
     } else if ('board' in r && r.board) {
       const found = this.deps.boardFile(String(r.board), String(r.file));
       if (!found) fail('One of those pins is no longer on the board.');
+      ({ mime, data } = found!);
+    } else if ('thread' in r && r.thread) {
+      const found = this.deps.threadFile?.(String(r.thread), String(r.file));
+      if (!found) fail('One of those attached images is no longer in the thread.');
       ({ mime, data } = found!);
     } else if ('media' in r && r.media) {
       const found = this.file(String(r.media));
@@ -571,7 +668,7 @@ export class Media {
 
   private itemsOf(jobId: string): MediaItem[] {
     return this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.job_id = ? AND m.deleted = 0 ORDER BY m.idx`,
       jobId,
     ).map((r) => withPoster(this.db, toItem(r)));
@@ -642,6 +739,7 @@ function toItem(r: Row): MediaItem {
     ...(models ? { models } : {}),
     ...(products ? { products } : {}),
     ...(r.board_id ? { boardId: r.board_id as string } : {}),
+    ...(r.thread_id || r.board_id ? { threadId: (r.thread_id ?? r.board_id) as string } : {}),
     saved: Boolean(r.saved),
     ...(r.created_by ? { by: r.created_by as string } : {}),
     createdAt: Number(r.created_at),

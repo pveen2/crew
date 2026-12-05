@@ -553,6 +553,8 @@ export interface MediaItem {
   products?: string[];
   /** The board this generation belongs to (shown in the board's chat feed, ready to pin). */
   boardId?: string;
+  /** The chat thread this generation belongs to (shown inline in the thread's chat feed). */
+  threadId?: string;
   saved: boolean;
   /** Team server: who asked for it. */
   by?: string;
@@ -567,8 +569,12 @@ export interface MediaModels {
   video: boolean;
 }
 
-/** An image to work from: uploaded, a pin on a board, or one made in Create. */
-export type MediaRef = { upload: AttachmentUpload } | { board: string; file: string } | { media: string };
+/** An image to work from: uploaded, a pin on a board, a thread attachment, or one made in Create. */
+export type MediaRef =
+  | { upload: AttachmentUpload }
+  | { board: string; file: string }
+  | { thread: string; file: string }
+  | { media: string };
 
 /** POST /api/media: make `count` images. */
 export interface GenerateImagesRequest {
@@ -587,6 +593,8 @@ export interface GenerateImagesRequest {
   productIds?: string[];
   /** Associate each image with this board's chat stream (user chooses which ones to pin). */
   board?: string;
+  /** Associate each image with this chat thread's feed. */
+  thread?: string;
 }
 
 /** POST /api/media/<id>/derive: something new from an image or video in Create. */
@@ -601,6 +609,7 @@ export interface DeriveMediaRequest {
   sound?: boolean;
   resolution?: MediaVideoResolution;
   board?: string;
+  thread?: string;
 }
 
 /** GET /api/media?filter=all|saved|videos&before=<cursor>: newest first, a page of requests at a time. */

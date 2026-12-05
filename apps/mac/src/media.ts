@@ -23,9 +23,9 @@ interface MediaState {
   pages: Partial<Record<MediaFilter, { more: boolean; cursor: string | null }>>;
   /** Per filter: a page is on its way. */
   loading: Partial<Record<MediaFilter, boolean>>;
-  /** Per board: its generation history has been loaded once. */
+  /** Per board or chat thread: its generation history has been loaded once. */
   boardLoaded: Record<string, boolean>;
-  /** Per board: a board generation fetch is in flight. */
+  /** Per board or chat thread: its generation history is on its way. */
   boardLoading: Record<string, boolean>;
   error: string | null;
   /** On each board: its chat's composer writes messages, or makes images. */
@@ -79,11 +79,15 @@ export function mediaOf(items: Record<string, MediaItem>, filter: MediaFilter): 
     .sort((a, b) => b.createdAt - a.createdAt || (a.jobId < b.jobId ? 1 : a.jobId > b.jobId ? -1 : 0) || a.id.localeCompare(b.id));
 }
 
-/** Generations belonging to a board, grouped by request in chronological order (oldest first). */
-export function boardMediaBatches(items: Record<string, MediaItem>, boardId: string): MediaBatch[] {
+/**
+ * Generations belonging to a thread, grouped by request in chronological order (oldest first):
+ * on a board, the ones made for it (from its Generate composer or by its agent); in a chat, the
+ * ones its agents made.
+ */
+export function threadMediaBatches(items: Record<string, MediaItem>, threadId: string): MediaBatch[] {
   const byJob = new Map<string, MediaItem[]>();
   for (const item of Object.values(items)) {
-    if (item.boardId !== boardId) continue;
+    if ((item.boardId ?? item.threadId) !== threadId) continue;
     const list = byJob.get(item.jobId);
     if (list) list.push(item);
     else byJob.set(item.jobId, [item]);
@@ -97,28 +101,32 @@ export function boardMediaBatches(items: Record<string, MediaItem>, boardId: str
   return batches;
 }
 
-/** Loads the generation history for one board so its chat feed always shows past runs. */
-export async function loadBoardMedia(boardId: string, opts: { fresh?: boolean } = {}): Promise<void> {
-  if (!boardId || state.boardLoading[boardId] || (state.boardLoaded[boardId] && !opts.fresh)) return;
-  set((s) => ({ boardLoading: { ...s.boardLoading, [boardId]: true } }));
+/** Per thread loaded below: asked for as a board or as a chat (reloaded the same way). */
+const scopes = new Map<string, 'board' | 'thread'>();
+
+/** Loads the generation history of one board, or one chat thread, so its chat feed shows past runs. */
+export async function loadThreadMedia(threadId: string, opts: { fresh?: boolean; board?: boolean } = {}): Promise<void> {
+  if (!threadId || state.boardLoading[threadId] || (state.boardLoaded[threadId] && !opts.fresh)) return;
+  const scope = opts.board ? 'board' : 'thread';
+  scopes.set(threadId, scope);
+  set((s) => ({ boardLoading: { ...s.boardLoading, [threadId]: true } }));
   const mine = epoch;
   try {
-    const q = new URLSearchParams({ board: boardId });
+    const q = new URLSearchParams({ [scope]: threadId });
     const r = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
     if (mine !== epoch) return;
     set((s) => ({
       items: mergePage(s.items, r.items),
       models: r.models,
       counts: r.counts,
-      boardLoaded: { ...s.boardLoaded, [boardId]: true },
-      boardLoading: { ...s.boardLoading, [boardId]: false },
+      boardLoaded: { ...s.boardLoaded, [threadId]: true },
+      boardLoading: { ...s.boardLoading, [threadId]: false },
     }));
   } catch {
     if (mine !== epoch) return;
-    set((s) => ({ boardLoading: { ...s.boardLoading, [boardId]: false } }));
+    set((s) => ({ boardLoading: { ...s.boardLoading, [threadId]: false } }));
   }
 }
-
 /** The first page of a filter (again, with `fresh`), or the next one. */
 export async function loadMedia(filter: MediaFilter, opts: { more?: boolean; fresh?: boolean } = {}): Promise<void> {
   const page = state.pages[filter];
@@ -167,7 +175,7 @@ export async function reloadMedia(): Promise<void> {
   // From scratch: something a teammate deleted meanwhile must not stay on screen.
   set({ pages: {}, items: {}, loading: {}, boardLoaded: {}, boardLoading: {} });
   for (const f of opened) await loadMedia(f, { fresh: true });
-  for (const b of boards) await loadBoardMedia(b, { fresh: true });
+  for (const b of boards) await loadThreadMedia(b, { fresh: true, board: scopes.get(b) === 'board' });
 }
 
 /** An item changed on the conductor (made, failed, saved, deleted). Counts follow along. */

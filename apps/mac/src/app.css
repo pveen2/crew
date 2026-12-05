@@ -5975,6 +5975,27 @@ body,
   cursor: default;
   opacity: 0.75;
 }
+/* In a chat (not a board): Pin to any board, at the top-right, shown on hover like the Create grid's. */
+.gen-tile__pinto {
+  position: absolute;
+  top: var(--cr-space-150);
+  right: var(--cr-space-150);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+}
+.board-gen-tile:hover .gen-tile__pinto,
+.board-gen-tile:has(:focus-visible) .gen-tile__pinto,
+.gen-tile__pinto.is-busy {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .gen-tile__pinto {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .board-gen-tile__bar {
   position: absolute;
   left: var(--cr-space-150);

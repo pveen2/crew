@@ -52,6 +52,7 @@ import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts'
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
+import { CREATE_TOOLS, runCreateTool, type ToolResult } from './create-tools.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
@@ -517,6 +518,11 @@ export class Runtime {
       boardOpen: (boardId) => {
         const t = this.store.thread(boardId);
         return Boolean(t?.board && !t.archived);
+      },
+      threadFile: (threadId, file) => this.attachmentFile(threadId, file),
+      threadOpen: (threadId) => {
+        const t = this.store.thread(threadId);
+        return Boolean(t && !t.archived);
       },
       resolveReferences: (modelIds, productIds, reserved, maxRefs) => this.references.resolveForGeneration(modelIds, productIds, reserved, maxRefs),
     });
@@ -1835,6 +1841,7 @@ export class Runtime {
           .filter((a) => !a.isLead && !this.benchedIn(session.threadId).includes(a.name))
           .map((a) => ({ tool: subagentToolName(a.name), name: a.name, label: a.label, description: a.description }))
       : [];
+    const mediaModels = this.media.models();
     const servers: Record<string, McpServerSpec> = {
       crew: {
         command: process.execPath,
@@ -1847,6 +1854,8 @@ export class Runtime {
           CREW_AGENT: agent.name,
           CREW_CAN_CODE: agent.permissions === 'code' ? '1' : '0',
           CREW_HAS_THEME: crew.config.code?.theme ? '1' : '0',
+          CREW_HAS_MEDIA: mediaModels.image.length > 0 ? '1' : '0',
+          CREW_HAS_VIDEO: mediaModels.video ? '1' : '0',
           CREW_TOOL_FILES: JSON.stringify(agent.tools.map((t) => t.file)),
           CREW_SUBAGENTS: JSON.stringify(subagents),
         },
@@ -2006,6 +2015,7 @@ export class Runtime {
         if (fresh) this.emit(session, turnId, { type: 'status', text: `Getting a fresh copy of ${crew.config.code?.repo ?? 'the code repo'}…` });
         await ensureCheckout(codeSettings(crew.config.code), session.workdir, session.id, title);
       }
+      const mediaModels = this.media.models();
       translateAgent({
         crew,
         agent,
@@ -2013,6 +2023,8 @@ export class Runtime {
         workdir: session.workdir,
         canDelegate,
         benched: this.benchedIn(session.threadId),
+        hasMedia: mediaModels.image.length > 0,
+        hasVideo: mediaModels.video,
       });
       syncAttachments(session.threadId, session.workdir);
 
@@ -2198,7 +2210,7 @@ export class Runtime {
   // -------------------------------------------------------------------------
   // Tools served through the MCP bridge
 
-  async handleTool(sessionId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
+  async handleTool(sessionId: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const session = this.store.session(sessionId);
     if (!session) throw new Error('Unknown session');
     // The team this turn started with, not a newer one that arrived meanwhile.
@@ -2214,6 +2226,9 @@ export class Runtime {
       await this.requireApproval(session, agent, name, (args.input ?? {}) as Record<string, unknown>, def.approval, signal, def);
       return 'approved';
     }
+
+    // Create asks for its own approvals: after its inputs are checked, and the owner's OK for what spends money.
+    if (CREATE_TOOLS.has(tool)) return this.createTool(session, agent, tool, args, signal);
 
     await this.requireApproval(session, agent, tool, args, undefined, signal);
 
@@ -2642,6 +2657,29 @@ export class Runtime {
     const docs = this.store.docs(session.threadId);
     if (!docs.length) return 'No docs have been shown to the owner in this thread yet.';
     return docs.map((d) => `- ${d.id}: "${d.title}" by ${d.agent || 'unknown'}, ${d.status === 'approved' ? 'APPROVED' : 'draft'}${d.archivedAt ? ', archived' : ''}`).join('\n');
+  }
+
+  // -------------------------------------------------------------------------
+  // Built-in Create for agents (create-tools.ts)
+
+  private createTool(session: SessionRow, agent: LoadedAgent, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+    const thread = this.store.thread(session.threadId);
+    return runCreateTool(
+      {
+        media: this.media,
+        references: this.references,
+        attachmentFile: (threadId, file) => this.attachmentFile(threadId, file),
+        attachmentsRoot: paths.attachments,
+        syncAttachments,
+        // Spending waits for the owner (Allow for this thread covers the rest of it), like any tool that costs money.
+        approve: (input, spends) =>
+          this.requireApproval(session, agent, tool, input, spends ? 'user-approval' : undefined, signal, spends ? { approvalTitle: () => spends.title } : undefined),
+      },
+      { threadId: session.threadId, workdir: session.workdir, board: Boolean(thread?.board), canReadDrafts: agent.permissions === 'draft', by: thread?.createdBy ?? null },
+      tool,
+      args,
+      signal,
+    );
   }
 
   // -------------------------------------------------------------------------

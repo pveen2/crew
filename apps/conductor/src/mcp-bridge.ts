@@ -37,14 +37,26 @@ const BRIDGE_TOKEN = env('CREW_BRIDGE_TOKEN');
 /** permissions 'code': the agent has a checkout in repo/ and the tools below. */
 const CAN_CODE = process.env.CREW_CAN_CODE === '1';
 const HAS_THEME = process.env.CREW_HAS_THEME === '1';
+const HAS_MEDIA = process.env.CREW_HAS_MEDIA === '1';
+const HAS_VIDEO = process.env.CREW_HAS_VIDEO === '1';
 // Team tools may import Crew's packages without their repo installing them.
 resolveTeamImportsFrom(import.meta.url);
 
 const TOOL_FILES = JSON.parse(process.env.CREW_TOOL_FILES ?? '[]') as string[];
 const SUBAGENTS = JSON.parse(process.env.CREW_SUBAGENTS ?? '[]') as Array<{ tool: string; name: string; label: string; description: string }>;
 
+interface ToolImage {
+  data: string;
+  mimeType: string;
+}
+
+interface ToolResponse {
+  text: string;
+  images?: ToolImage[];
+}
+
 /** POST to the conductor without any client-side timeout: a specialist or an approval may take many minutes. */
-function call(tool: string, args: Record<string, unknown>): Promise<string> {
+function call(tool: string, args: Record<string, unknown>): Promise<ToolResponse> {
   const body = JSON.stringify({ sessionId: SESSION_ID, tool, args });
   const url = new URL('/internal/tool', CONDUCTOR);
   return new Promise((resolve, reject) => {
@@ -64,9 +76,9 @@ function call(tool: string, args: Record<string, unknown>): Promise<string> {
         res.on('data', (c: string) => (data += c));
         res.on('end', () => {
           try {
-            const parsed = JSON.parse(data) as { text?: string; error?: string };
+            const parsed = JSON.parse(data) as { text?: string; images?: ToolImage[]; error?: string };
             if (res.statusCode !== 200 || parsed.error) reject(new Error(parsed.error ?? `conductor returned ${res.statusCode}`));
-            else resolve(parsed.text ?? '');
+            else resolve({ text: parsed.text ?? '', ...(parsed.images?.length ? { images: parsed.images } : {}) });
           } catch {
             reject(new Error(`conductor returned ${res.statusCode}: ${data.slice(0, 300)}`));
           }
@@ -94,13 +106,19 @@ const VISUAL_GUIDE =
   'draw your own surfaces only inside a mock-up. Charts are inline <svg> with fixed pixel sizes, a title and labelled axes.';
 
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
+const reply = (res: ToolResponse) => ({
+  content: [
+    ...(res.images ?? []).map((img) => ({ type: 'image' as const, data: img.data, mimeType: img.mimeType })),
+    { type: 'text' as const, text: res.text },
+  ],
+});
 const fail = (err: unknown) => ({ isError: true, content: [{ type: 'text' as const, text: String((err as Error)?.message ?? err) }] });
 
 /** Forward a Crew tool to the conductor. */
 function forward(tool: string) {
   return async (args: Record<string, unknown>) => {
     try {
-      return text(await call(tool, args));
+      return reply(await call(tool, args));
     } catch (err) {
       return fail(err);
     }
@@ -207,6 +225,81 @@ server.registerTool(
   },
   forward('read_artifact'),
 );
+
+if (HAS_MEDIA) {
+  server.registerTool(
+    'list_create_options',
+    {
+      description:
+        "List Crew's built-in Create options: available image models (and the default), whether video is enabled, saved model references (@slug), Shopify products (@handle, packshots, size/format), and recent Create outputs in this thread.",
+      inputSchema: {
+        productQuery: z.string().max(200).optional().describe('Optional filter for Shopify products (matches title or handle).'),
+        includeRecent: z.boolean().optional().describe('Also include the latest global Create items outside this thread.'),
+      },
+      annotations: local,
+    },
+    forward('list_create_options'),
+  );
+
+  server.registerTool(
+    'generate_image',
+    {
+      description:
+        "Generate new images or edit an existing image directly in Crew's built-in Create (not an external Studio). " +
+        'To edit an existing photo while preserving everything else (background, lighting, composition), pass it in `source` ("attachments/<file>", "drafts/<path>", or a Create id "m_..."). ' +
+        'Pass style/supporting images in `references`, Shopify products in `products` ("@handle", handle, or product GID — automatically attaches verified packshots and dimensions), and saved Crew models in `models` ("@slug", slug, or "mod_..."). ' +
+        'Costs money: asks the owner first unless they allowed it for this thread. ' +
+        'Results appear live in this thread and in Crew Create, are copied into attachments/, and are returned inline so you can inspect them before replying.',
+      inputSchema: {
+        prompt: z.string().min(1).max(4000).describe('Full prompt or edit instructions.'),
+        source: z.string().max(400).optional().describe('Existing image to edit: "attachments/<file>", "drafts/<path>", or Create id "m_...". Preserves everything the prompt does not change.'),
+        references: z.array(z.string().min(1).max(400)).max(10).optional().describe('Additional reference/style images ("attachments/<file>", "drafts/<path>", or "m_...").'),
+        products: z.array(z.string().min(1).max(200)).max(8).optional().describe('Shopify products by "@handle", handle, or GID (adds official packshots and verified packaging facts).'),
+        models: z.array(z.string().min(1).max(200)).max(8).optional().describe('Saved Crew model references by "@slug", slug, or "mod_..." id (adds approved identity/turnaround sheets).'),
+        aspectRatio: z.enum(['4:5', '1:1', '2:3', '9:16', '16:9']).optional().describe('Output aspect ratio. Default "4:5". Match the source ratio when editing unless asked to reframe.'),
+        imageSize: z.enum(['1K', '2K', '4K']).optional().describe('Output resolution. Default "1K".'),
+        count: z.number().int().min(1).max(4).optional().describe('Number of variants, 1 to 4. Default 1.'),
+        model: z.string().max(200).optional().describe('Image model id from list_create_options. Leave out for the default.'),
+      },
+    },
+    forward('generate_image'),
+  );
+
+  server.registerTool(
+    'derive_media',
+    {
+      description:
+        "Derive new media in Crew's built-in Create from an existing Create item (m_...): " +
+        (HAS_VIDEO
+          ? '4 natural `variations`, a 4K `upscale`, an image-to-`video`, or `video-change` / `video-upscale` on a Create video. '
+          : '4 natural `variations` or a 4K `upscale` of a Create image (video is not configured on this server). ') +
+        'Costs money: asks the owner first unless they allowed it for this thread. Results appear live in this thread and in Create, and are copied into attachments/.',
+      inputSchema: {
+        mediaId: z.string().min(1).max(100).describe('Create item id (m_...) to work from.'),
+        task: z.enum(['variations', 'upscale', 'video', 'video-change', 'video-upscale']).describe('What to make from mediaId.'),
+        prompt: z.string().max(4000).optional().describe('Direction or change instructions (required for video-change; recommended for video; optional for variations/upscale).'),
+        model: z.string().max(200).optional().describe('Image model id for variations/upscale (defaults to the source image model).'),
+        aspectRatio: z.enum(['9:16', '16:9']).optional().describe('For task "video": 9:16 or 16:9.'),
+        durationSeconds: z.number().int().min(4).max(10).optional().describe('For task "video": 4, 6, 8, or 10 seconds. Default 6.'),
+        sound: z.boolean().optional().describe('For task "video": generate audio. Default false.'),
+        resolution: z.enum(['1080p', '4k']).optional().describe('For task "video-upscale": 1080p or 4k. Default 1080p.'),
+      },
+    },
+    forward('derive_media'),
+  );
+
+  server.registerTool(
+    'inspect_media',
+    {
+      description: 'Inspect an existing Create image by its m_... id: returns the image inline so you can check fidelity, text, packaging or artifacts, and ensures it is available in attachments/.',
+      inputSchema: {
+        mediaId: z.string().min(1).max(100).describe('Create item id (m_...).'),
+      },
+      annotations: local,
+    },
+    forward('inspect_media'),
+  );
+}
 
 if (CAN_CODE) {
   if (HAS_THEME) {
