@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 // Line icons from the v5 designs (Lucide geometry, 1.6 stroke at 15px).
 const paths = {
   plus: <path d="M12 5v14M5 12h14" />,
+  minus: <path d="M5 12h14" />,
   /** New thread: the app's one global create (a + means "add one here" in a section). */
   compose: (
     <>

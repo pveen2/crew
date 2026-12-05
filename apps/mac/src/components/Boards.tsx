@@ -2,7 +2,6 @@
 // the rail, and a board itself: its pins in a grid, with its chat beside it.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import type { Pin, PinRequest, Thread } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
@@ -28,6 +27,7 @@ import {
   useApp,
 } from '../store';
 import { addToDraft, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
+import { ImageLightbox } from './ImageZoom';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
 import { closeWithUndo, reopen } from './common';
 import { TITLE_MAX } from './ThreadTitle';
@@ -922,7 +922,6 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
   const { src: fullSrc } = useAttachmentSrc(board.id, pin.file);
   const [viewing, setViewing] = useState(false);
   const zoomBtn = useRef<HTMLButtonElement>(null);
-  const closeBtn = useRef<HTMLButtonElement>(null);
   const src = pin.source;
   const generated = Boolean(src?.mediaId);
   const from = generated ? 'Generated' : (src?.docTitle ?? src?.threadTitle ?? (src?.url ? hostOf(src.url) : ''));
@@ -936,23 +935,6 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
     setViewing(false);
     requestAnimationFrame(() => zoomBtn.current?.focus());
   };
-
-  useEffect(() => {
-    if (!viewing) return;
-    closeBtn.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        dismiss();
-      } else if (e.key === 'Tab') {
-        e.preventDefault();
-        closeBtn.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [viewing]);
 
   return (
     <div className={cx('pin-card', picked && 'is-picked')}>
@@ -1010,24 +992,7 @@ function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: bool
           </button>
         </Tip>
       </div>
-      {viewing && fullSrc
-        ? createPortal(
-            <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={pin.name} onClick={dismiss}>
-              <IconButton
-                ref={closeBtn}
-                icon="close"
-                label="Close image"
-                className="image-lightbox__close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  dismiss();
-                }}
-              />
-              <img src={fullSrc} alt={pin.name} onClick={(e) => e.stopPropagation()} />
-            </div>,
-            document.body,
-          )
-        : null}
+      {viewing && fullSrc ? <ImageLightbox src={fullSrc} alt={pin.name} onClose={dismiss} /> : null}
     </div>
   );
 }
