@@ -61,7 +61,7 @@ import {
   type ThreadData,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
-import { AttachmentTray, MessageImages, afterSend, useAttachments } from './attachments';
+import { AttachmentTray, MessageImages, afterSend, mediaSourceKey, tagFileSource, useAttachments } from './attachments';
 import { PaneResizer } from './PaneResizer';
 import {
   closeWithUndo,
@@ -94,7 +94,7 @@ import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
 import { BoardGenerationBatch, BoardModeSwitch, GenerateComposer } from './Create';
-import { boardMediaBatches, editInBoardComposer, loadBoardMedia, mediaBlob, setBoardMode, useMedia, type MediaBatch } from '../media';
+import { boardMediaBatches, editInBoardComposer, loadBoardMedia, mediaFile, setBoardMode, useMedia, type MediaBatch } from '../media';
 import { mentionedReferences, startsWithReference, useReferences } from '../references';
 import { useReferenceMentions } from './References';
 import { ThreadTitle } from './ThreadTitle';
@@ -1312,13 +1312,8 @@ const ThreadComposer = memo(function ThreadComposer({
       const { threadId: id, item } = (e as CustomEvent<{ threadId: string; item: MediaItem }>).detail;
       if (id !== threadId) return;
       setBoardMode(threadId, 'chat');
-      void mediaBlob(item.id)
-        .then((blob) => {
-          const mime = blob.type || item.mime || 'image/png';
-          const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
-          const file = new File([blob], `generated-${item.id}.${ext}`, { type: mime });
-          return addChatImages.current([file]);
-        })
+      void mediaFile(item)
+        .then((file) => addChatImages.current([tagFileSource(file, mediaSourceKey(item.id))]))
         .then(() => requestAnimationFrame(() => ref.current?.focus()))
         .catch((err: Error) => toast.error({ title: 'Could not attach generated image', description: err.message }));
     };

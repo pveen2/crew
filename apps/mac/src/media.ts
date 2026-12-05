@@ -355,3 +355,20 @@ export function posterOf(item: MediaItem, items: Record<string, MediaItem>): str
 export function mediaBlob(id: string): Promise<Blob> {
   return fetchBlob(`/api/media/${encodeURIComponent(id)}/file`);
 }
+
+/** A generated image's bytes as a File, to attach it to a thread or composer. */
+export async function mediaFile(item: MediaItem): Promise<File> {
+  const blob = await mediaBlob(item.id);
+  const mime = blob.type || item.mime || 'image/png';
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+  const slug = item.prompt
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 48)
+    .replace(/[^\w -]+/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .toLowerCase();
+  const name = slug ? `${slug}-${item.id.slice(0, 6)}.${ext}` : `generated-${item.id}.${ext}`;
+  return new File([blob], name, { type: mime });
+}

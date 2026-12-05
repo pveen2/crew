@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom';
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { blobBase64, navigate, personName, pinImage, unpin, useApp, type CreateTab } from '../store';
+import { attachmentUrl, blobBase64, navigate, personName, pinImage, unpin, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
@@ -18,6 +18,7 @@ import {
   loadChoices,
   loadMedia,
   mediaBlob,
+  mediaFile,
   mediaFull,
   mediaOf,
   mediaThumb,
@@ -37,6 +38,7 @@ import {
   useReferences,
 } from '../references';
 import { PinButton, useLivePicks } from './Boards';
+import { AttachMediaPicker } from './MediaPicker';
 import {
   ModelPickerButton,
   ModelsView,
@@ -45,7 +47,7 @@ import {
   SelectedReferenceChips,
   useReferenceMentions,
 } from './References';
-import { shrinkImage } from './attachments';
+import { addToDraft, mediaSourceKey, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
 import { age, useNow } from './common';
 
 const FILTER_TITLES: Record<MediaFilter, string> = { all: 'All', saved: 'Saved', videos: 'Videos' };
@@ -512,6 +514,62 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
   };
 
   const total = refs.length + (source ? 1 : 0) + boardRefs.length + selectedModels.length + selectedProducts.length;
+  const fixedCount = (source ? 1 : 0) + boardRefs.length + selectedModels.length + selectedProducts.length;
+
+  const selectedRefKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of refs) {
+      if ('media' in r.ref) set.add(mediaSourceKey(r.ref.media));
+      else if ('board' in r.ref) set.add(pinSourceKey(r.ref.board, r.ref.file));
+    }
+    return set;
+  }, [refs]);
+
+  const lockedRefKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (source && 'media' in source.ref) set.add(mediaSourceKey(source.ref.media));
+    if (board) {
+      for (const file of boardRefs) set.add(pinSourceKey(board, file));
+    }
+    return set;
+  }, [source, board, boardRefs]);
+
+  const toggleMediaRef = async (item: MediaItem, selected: boolean) => {
+    setError('');
+    if (selected) {
+      setRefs((list) => list.filter((r) => !('media' in r.ref && r.ref.media === item.id)));
+      return;
+    }
+    if (total >= 10) {
+      setError('Use at most 10 images to work from.');
+      return;
+    }
+    const url = await mediaThumb(item.id);
+    setRefs((list) => {
+      if (list.some((r) => 'media' in r.ref && r.ref.media === item.id)) return list;
+      if (list.length + fixedCount >= 10) return list;
+      return [...list, { key: `r${++refKeys}`, ref: { media: item.id }, url, name: mediaTitle(item) }];
+    });
+  };
+
+  const togglePinRef = async (boardId: string, pin: Pin, selected: boolean) => {
+    setError('');
+    if (selected) {
+      setRefs((list) => list.filter((r) => !('board' in r.ref && r.ref.board === boardId && r.ref.file === pin.file)));
+      return;
+    }
+    if (total >= 10) {
+      setError('Use at most 10 images to work from.');
+      return;
+    }
+    const url = await attachmentUrl(boardId, pin.file);
+    setRefs((list) => {
+      if (list.some((r) => 'board' in r.ref && r.ref.board === boardId && r.ref.file === pin.file)) return list;
+      if (list.length + fixedCount >= 10) return list;
+      return [...list, { key: `r${++refKeys}`, ref: { board: boardId, file: pin.file }, url, name: pin.name || pin.file }];
+    });
+  };
+
   const addFiles = async (files: File[]) => {
     setError('');
     const images = files.filter((f) => IMAGE_TYPES.includes(f.type));
@@ -659,7 +717,26 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
                 e.target.value = '';
               }}
             />
-            <IconButton icon="plus" label="Add images to work from" title="Add images to work from (or paste / drop them)" disabled={disabled} onClick={() => input.current?.click()} />
+            <AttachMediaPicker
+              side="top"
+              disabled={disabled}
+              uploadLabel="Upload from computer…"
+              uploadHint="PNG, JPG, WebP"
+              selectedKeys={selectedRefKeys}
+              lockedKeys={lockedRefKeys}
+              full={total >= 10}
+              onUploadClick={() => input.current?.click()}
+              onToggleMedia={toggleMediaRef}
+              onTogglePin={togglePinRef}
+              trigger={
+                <IconButton
+                  icon="plus"
+                  label="Add images to work from"
+                  title="Add from computer, Create, or Boards (or paste / drop images)"
+                  disabled={disabled}
+                />
+              }
+            />
             <ProductPickerButton selectedIds={selectedProductIds} onToggle={toggleProduct} disabled={disabled} />
             <ModelPickerButton selectedIds={selectedModelIds} onToggle={toggleModel} disabled={disabled} />
           </>
@@ -796,6 +873,13 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
       if (next) go(next);
       else back();
     });
+  const startThread = () =>
+    run('Start thread', async () => {
+      const file = tagFileSource(await mediaFile(item), mediaSourceKey(item.id));
+      const left = await addToDraft('new:', [file]);
+      if (left) toast({ title: 'Could not attach image', description: left });
+      navigate({ name: 'new' });
+    });
 
   const board = item.boardId ? threads[item.boardId] : undefined;
   const by = item.by && me ? (item.by === me.toLowerCase() ? 'You' : personName(item.by, people)) : null;
@@ -863,6 +947,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
                 </>
               ) : (
                 <>
+                  <Action icon="compose" label="Start thread" busy={busy === 'Start thread'} onClick={() => void startThread()} />
                   <Action
                     icon="edit"
                     label="Change…"

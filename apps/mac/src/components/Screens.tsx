@@ -29,7 +29,7 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
   const roles = useApp((s) => s.roles);
   const online = useApp((s) => s.connection === 'online');
   // Kept while you look elsewhere: back on New thread (or the same "Ask the …"), it is still there.
-  const { text, setText, images, forget } = useDraft(`new:${initialRole ?? ''}`);
+  const { text, setText, images, forget } = useDraft(`new:${initialRole ?? ''}`, { side: 'bottom' });
   const lead = roles.find((r) => r.isLead)?.name ?? 'gm';
   // Every new thread goes to the lead, who brings in the specialists (or @ one). From search,
   // "Ask the Developer" starts it with that agent instead.

@@ -5,12 +5,32 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEve
 import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
 import { IconButton, toast } from '@crew/ui';
-import { attachmentUrl } from '../store';
+import { attachmentUrl, pinFile } from '../store';
+import { mediaFile } from '../media';
 import { PinnableImage } from './Boards';
+import { AttachMediaPicker } from './MediaPicker';
 
 const ACCEPT = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 const isPdf = (mime: string) => mime === 'application/pdf';
 const MAX_FILES = 8;
+
+/**
+ * Optional origin key for an attached File (e.g. `media:<id>` or `pin:<board>:<file>`), preserved
+ * across image shrinking so the picker can show which items are already attached and toggle them.
+ */
+const fileSourceKeys = new WeakMap<File, string>();
+
+export function tagFileSource(file: File, key: string): File {
+  fileSourceKeys.set(file, key);
+  return file;
+}
+
+export function fileSourceKey(file: File): string | undefined {
+  return fileSourceKeys.get(file);
+}
+
+export const mediaSourceKey = (id: string) => `media:${id}`;
+export const pinSourceKey = (boardId: string, file: string) => `pin:${boardId}:${file}`;
 /** Checked after large images are scaled down, so a huge screenshot still fits. */
 const MAX_BYTES = 10 * 1024 * 1024;
 /** Bigger files are not even decoded. */
@@ -67,14 +87,23 @@ export async function shrinkImage(f: File): Promise<File> {
     const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
     // Kept when re-encoding gains nothing, unless it is too large to go as it is.
     if (blob.size >= f.size && long <= MAX_IMAGE_SIDE) return f;
-    return new File([blob], `${f.name.replace(/\.[^.]*$/, '') || 'image'}.jpg`, { type: 'image/jpeg' });
+    const out = new File([blob], `${f.name.replace(/\.[^.]*$/, '') || 'image'}.jpg`, { type: 'image/jpeg' });
+    const src = fileSourceKeys.get(f);
+    if (src) fileSourceKeys.set(out, src);
+    return out;
   } catch {
     return f; // an image the browser cannot decode goes as it is
   }
 }
 
 /** A PDF whose type the browser could not tell (an empty File.type) is still a PDF. */
-const typed = (f: File) => (!f.type && /\.pdf$/i.test(f.name) ? new File([f], f.name, { type: 'application/pdf' }) : f);
+const typed = (f: File) => {
+  if (f.type || !/\.pdf$/i.test(f.name)) return f;
+  const out = new File([f], f.name, { type: 'application/pdf' });
+  const src = fileSourceKeys.get(f);
+  if (src) fileSourceKeys.set(out, src);
+  return out;
+};
 
 /**
  * Composers on screen, newest last. A file dropped anywhere in the window (on the conversation,
@@ -118,7 +147,19 @@ async function prepareFiles(picked: File[]): Promise<{ files: File[]; problems: 
 /** Prepared files added to `existing`: at most MAX_FILES and MAX_TOTAL_BYTES. `problems` says what was left out. */
 function fitFiles(existing: File[], prepared: { files: File[]; problems: string[] }): { kept: File[]; problems: string } {
   const problems = [...prepared.problems];
-  const next = [...existing, ...prepared.files];
+  const seenSources = new Set<string>();
+  for (const f of existing) {
+    const src = fileSourceKeys.get(f);
+    if (src) seenSources.add(src);
+  }
+  const fresh: File[] = [];
+  for (const f of prepared.files) {
+    const src = fileSourceKeys.get(f);
+    if (src && seenSources.has(src)) continue;
+    if (src) seenSources.add(src);
+    fresh.push(f);
+  }
+  const next = [...existing, ...fresh];
   if (next.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message.`);
   const kept: File[] = [];
   let total = 0;
@@ -135,7 +176,7 @@ function fitFiles(existing: File[], prepared: { files: File[]; problems: string[
 
 /** State and handlers for images and PDFs attached to a message that is being written. */
 /** `initial`: files already picked, e.g. a draft kept while the composer was not on screen. */
-export function useAttachments(initial?: File[]) {
+export function useAttachments(initial?: File[], opts?: { side?: 'top' | 'bottom' }) {
   const [files, setFiles] = useState<File[]>(initial ?? []);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -196,6 +237,30 @@ export function useAttachments(initial?: File[]) {
     },
   };
 
+  const selectedKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of files) {
+      const src = fileSourceKeys.get(f);
+      if (src) set.add(src);
+    }
+    return set;
+  }, [files]);
+
+  const removeBySource = (sourceKey: string) => {
+    current.current = current.current.filter((f) => fileSourceKeys.get(f) !== sourceKey);
+    setFiles(current.current);
+  };
+
+  const addAsync = async (load: () => Promise<File>) => {
+    setProcessing((n) => n + 1);
+    try {
+      const file = await load();
+      await add([file]);
+    } finally {
+      setProcessing((n) => n - 1);
+    }
+  };
+
   const button = (
     <>
       <input
@@ -209,7 +274,37 @@ export function useAttachments(initial?: File[]) {
           e.target.value = '';
         }}
       />
-      <IconButton icon="attach" label="Attach images or PDFs" title="Attach images or PDFs (or paste / drop them)" onClick={() => input.current?.click()} />
+      <AttachMediaPicker
+        side={opts?.side}
+        uploadLabel="Upload from computer…"
+        uploadHint="Images & PDFs"
+        selectedKeys={selectedKeys}
+        full={files.length >= MAX_FILES}
+        onUploadClick={() => input.current?.click()}
+        onToggleMedia={async (item, selected) => {
+          const key = mediaSourceKey(item.id);
+          if (selected) {
+            removeBySource(key);
+            return;
+          }
+          await addAsync(async () => tagFileSource(await mediaFile(item), key));
+        }}
+        onTogglePin={async (boardId, pin, selected) => {
+          const key = pinSourceKey(boardId, pin.file);
+          if (selected) {
+            removeBySource(key);
+            return;
+          }
+          await addAsync(async () => tagFileSource(await pinFile(boardId, pin), key));
+        }}
+        trigger={
+          <IconButton
+            icon="attach"
+            label="Attach files, generated images, or board pins"
+            title="Attach from computer, Create, or Boards (or paste / drop files)"
+          />
+        }
+      />
     </>
   );
 
@@ -453,9 +548,9 @@ export async function addToDraft(key: string, files: File[]): Promise<string> {
 const DRAFT_ADDED = 'crew:draft-added';
 
 /** A composer's text and attachments, kept under `key` while you are elsewhere in the app (null: not kept). */
-export function useDraft(key: string | null) {
+export function useDraft(key: string | null, opts?: { side?: 'top' | 'bottom' }) {
   const [text, setText] = useState(() => (key && drafts.get(key)?.text) || '');
-  const images = useAttachments(key ? drafts.get(key)?.files : undefined);
+  const images = useAttachments(key ? drafts.get(key)?.files : undefined, opts);
   // Files added to this draft from elsewhere while it is open (Start thread with pins).
   useEffect(() => {
     if (!key) return;
