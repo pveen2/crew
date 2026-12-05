@@ -52,6 +52,7 @@ import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts'
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
+import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
@@ -231,8 +232,8 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
   if (!uploads?.length) return [];
   if (uploads.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
   const dir = join(paths.attachments, threadId);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return uploads.map((u) => {
+  // Every upload is checked before the first is written: a refused message leaves no files.
+  const checked = uploads.map((u) => {
     const mime = normalizeMediaMime(u.mime, u.name);
     const ext = UPLOAD_TYPES[mime];
     if (!ext) throw new Error(`${u.name}: only images (PNG, JPEG, GIF, WebP), videos (MP4, MOV, WebM) and PDFs can be attached.`);
@@ -240,6 +241,10 @@ function saveAttachments(threadId: string, uploads: AttachmentUpload[] | undefin
     if (!data.length) throw new Error(`${u.name} is empty.`);
     const limit = mime.startsWith('video/') ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_BYTES;
     if (data.length > limit) throw new Error(`${u.name} is larger than ${limit / (1024 * 1024)} MB.`);
+    return { u, mime, ext, data };
+  });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return checked.map(({ u, mime, ext, data }) => {
     const file = attachmentName(u.name, ext, ext === 'pdf' ? 'document' : mime.startsWith('video/') ? 'video' : 'image');
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     return { file, name: u.name || file, mime, size: data.length };
@@ -256,8 +261,57 @@ export function attachedText(atts: Attachment[]): string {
   return atts.length === 1 ? `See the attached ${what}.` : `See the attached ${what}s.`;
 }
 
+/** Stills per attached video file (see video-frames.ts); a video without any has none listed. */
+export type Stills = Record<string, string[]>;
+
+/** The stills of the videos among `atts`, made now where they are missing. */
+async function videoStills(threadId: string, atts: Attachment[]): Promise<Stills> {
+  const dir = join(paths.attachments, threadId);
+  // In parallel: each video has its own time limit, so a message waits at most about that long.
+  const videos = [...new Set(atts.filter((a) => a.mime.startsWith('video/')).map((a) => a.file))];
+  return Object.fromEntries(await Promise.all(videos.map(async (f) => [f, await makeStills(dir, f)] as const)));
+}
+
+/** The stills already made for the videos among `atts`. */
+function stillsOnDisk(threadId: string, atts: Attachment[]): Stills {
+  const dir = join(paths.attachments, threadId);
+  return Object.fromEntries(atts.filter((a) => a.mime.startsWith('video/')).map((a) => [a.file, existingStills(dir, a.file)]));
+}
+
+/** Removes the files a refused message saved (its uploads, not pins) and their stills. */
+function discardAttachments(threadId: string, saved: Attachment[], stills: Stills): void {
+  const dir = join(paths.attachments, threadId);
+  for (const a of saved) for (const f of [a.file, ...(stills[a.file] ?? [])]) rmSync(join(dir, f), { force: true });
+}
+
+/** The still files of `atts`, to send along as images. */
+const stillFiles = (atts: Attachment[], stills: Stills): string[] => atts.flatMap((a) => stills[a.file] ?? []);
+
+/** How one attachment is named to the agent: a video with its stills, if it has any. */
+function attachmentRef(a: Attachment, stills: Stills): string {
+  if (!a.mime.startsWith('video/')) return `attachments/${a.file}`;
+  const own = stills[a.file] ?? [];
+  return `attachments/${a.file} (video${own.length ? `; stills: ${own.map((f) => `attachments/${f}`).join(', ')}` : ''})`;
+}
+
+/** What the agent is told about seeing attached videos: through their stills, or not at all. */
+function videoNote(atts: Attachment[], stills: Stills): string {
+  const videos = atts.filter((a) => a.mime.startsWith('video/'));
+  if (!videos.length) return '';
+  const seen = videos.some((a) => stills[a.file]?.length);
+  const unseen = videos.some((a) => !stills[a.file]?.length);
+  return (
+    (seen ? ' You cannot play a video: its stills are frames spread evenly over it, in order. Look at them to see what it shows.' : '') +
+    (unseen
+      ? seen
+        ? ' A video without stills cannot be seen: if what it shows matters, ask the owner.'
+        : ' You cannot play a video and there are no stills of it, so you cannot see what it shows: if that matters, ask the owner.'
+      : '')
+  );
+}
+
 /** What the agent reads about the images, videos and PDFs that came with a message. */
-export function attachmentNote(atts: Attachment[]): string {
+export function attachmentNote(atts: Attachment[], stills: Stills = {}): string {
   if (!atts.length) return '';
   const pdfs = atts.filter((a) => a.mime === 'application/pdf').length;
   const videos = atts.filter((a) => a.mime.startsWith('video/')).length;
@@ -265,9 +319,10 @@ export function attachmentNote(atts: Attachment[]): string {
   const what = images === atts.length ? 'image' : videos === atts.length ? 'video' : pdfs === atts.length ? 'PDF' : 'file';
   return (
     `\n\n[The owner attached ${atts.length === 1 ? (what === 'image' ? 'an image' : `a ${what}`) : `${atts.length} ${what}s`}: ` +
-    atts.map((a) => `attachments/${a.file}${a.mime.startsWith('video/') ? ' (video)' : ''}`).join(', ') +
-    '. They are in your attachments/ folder; look at them before you answer. ' +
-    'To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
+    atts.map((a) => attachmentRef(a, stills)).join(', ') +
+    '. They are in your attachments/ folder; look at them before you answer.' +
+    videoNote(atts, stills) +
+    ' To let a specialist see one, name the file in the brief: they have the same attachments/ folder.]'
   );
 }
 
@@ -766,11 +821,12 @@ export class Runtime {
   }
 
   /** The messages the agent held off on, for its next prompt. */
-  private heldSummary(held: CrewEvent[]): string {
+  private heldSummary(held: CrewEvent[], stills: Stills): string {
     // Named by path: Codex gets only images as input, and a PDF is read from attachments/.
-    const files = (e: CrewEvent) => (e.type === 'message' && e.attachments?.length ? ` [attached: ${e.attachments.map((a) => `attachments/${a.file}`).join(', ')}]` : '');
+    const files = (e: CrewEvent) => (e.type === 'message' && e.attachments?.length ? ` [attached: ${e.attachments.map((a) => attachmentRef(a, stills)).join(', ')}]` : '');
     const lines = held.map((e) => (e.type === 'message' ? `- ${e.by ? this.nameOf(e.by) : 'Someone'}: ${e.text}${files(e)}` : '')).filter(Boolean);
-    return `While you waited, people in this thread talked to each other (you held off because they tagged a person, not you):\n${lines.join('\n')}`;
+    const atts = held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []) : []));
+    return `While you waited, people in this thread talked to each other (you held off because they tagged a person, not you):\n${lines.join('\n')}${videoNote(atts, stills).replace(/^ /, '\n')}`;
   }
 
   /** Who the agent is waiting for in a thread, if it holds off. */
@@ -818,6 +874,9 @@ export class Runtime {
     if (!initialHeld.length) return { sessionId: session.id };
     const targetIds = new Set(initialHeld.map((h) => h.id));
     const resolvedRefs = await this.resolveHeldBatch(threadId, initialHeld);
+    const heldAtts = (batch: CrewEvent[]) => batch.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []) : []));
+    // Usually made when the message was held already; here only if that did not finish.
+    await videoStills(threadId, heldAtts(initialHeld));
 
     // Re-check thread state and live held messages synchronously after awaiting lookup:
     // only release messages that were part of the resolved batch and are still held.
@@ -842,11 +901,12 @@ export class Runtime {
       this.emit(session, null, { type: 'message_delivery', messageId: h.id, state: 'released' });
     }
     const who = by ? this.nameOf(by) : 'The owner';
+    const stills = stillsOnDisk(threadId, heldAtts(finalLive));
     const prompt =
-      `${this.heldSummary(finalLive)}\n\n${who} asked you to go ahead without waiting for an answer.` +
+      `${this.heldSummary(finalLive, stills)}\n\n${who} asked you to go ahead without waiting for an answer.` +
       refContext.note +
       (liveThread.board ? this.boardNote(threadId) : '');
-    const images = [...finalLive.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])), ...refContext.files];
+    const images = [...heldAtts(finalLive).map((a) => a.file), ...stillFiles(heldAtts(finalLive), stills), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
   }
@@ -1248,6 +1308,7 @@ export class Runtime {
         ? await this.references.resolveForChat(refs.models ?? [], refs.products ?? [])
         : { products: [], models: [] };
     const attachments = saveAttachments(threadId, uploads);
+    const stills = await videoStills(threadId, attachments);
     const refContext = saveReferenceContext(threadId, resolvedRefs);
     text = text.trim() || attachedText(attachments) || text;
     const createdBy = by?.toLowerCase() ?? null;
@@ -1260,8 +1321,8 @@ export class Runtime {
     this.broadcast({ kind: 'thread', thread: saved });
 
     this.emit(root, null, { type: 'message', role: 'user', text, from: 'owner', ...(createdBy ? { by: createdBy } : {}), ...(attachments.length ? { attachments } : {}) });
-    void this.enqueueTurn(root.id, text + attachmentNote(attachments) + refContext.note, {
-      images: [...attachments.map((a) => a.file), ...refContext.files],
+    void this.enqueueTurn(root.id, text + attachmentNote(attachments, stills) + refContext.note, {
+      images: [...attachments.map((a) => a.file), ...stillFiles(attachments, stills), ...refContext.files],
     });
     // On the thread's own lead model when one was picked, so the message goes only to that provider.
     void this.autoTitle(pick ? root : (crew.agents[crew.lead] ?? crew.agents[role]!), threadId, text);
@@ -1391,6 +1452,8 @@ export class Runtime {
     // someone answers, talks to it, or says Go ahead. Not for an answer to its question.
     if (by && mentions.length && !opts.toAgent && !replyTo && session.depth === 0) {
       const attachmentsHeld = [...saveAttachments(threadId, uploads), ...pinAtts];
+      // Ready by the time the agent reads it; releasing waits for any still missing.
+      void videoStills(threadId, attachmentsHeld);
       takePart();
       const heldText = text.trim() || attachedText(attachmentsHeld) || text;
       const heldEvent = this.emit(session, null, {
@@ -1415,12 +1478,31 @@ export class Runtime {
         ? await this.references.resolveForChat(opts.models ?? [], opts.products ?? [])
         : { products: [], models: [] };
     const heldRefs = initialHeld.length ? await this.resolveHeldBatch(threadId, initialHeld) : { products: [], models: [] };
+    // A reply to a question that is not (or no longer) open is refused before anything is saved:
+    // saved files reach agents' folders as soon as any message syncs them. Checked again below.
+    if (replyTo) {
+      const item = this.store.inboxItem(replyTo);
+      if (!item || item.sessionId !== session.id || item.kind !== 'needs_you') throw new Error('That question does not belong to this agent.');
+      if (item.status !== 'open') throw new Error('This question was already answered or dismissed.');
+    }
+    if (this.store.thread(threadId)?.archived) throw new Error('This thread is closed.');
+    // Saved before the question is resolved: a refused upload must leave it open for a retry.
+    // Stills of a video take a moment, so they are made before the re-check below too.
+    const uploaded = saveAttachments(threadId, uploads);
+    const attachments = [...uploaded, ...pinAtts];
+    const heldAtts = (batch: CrewEvent[]) => batch.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []) : []));
+    const madeStills = await videoStills(threadId, [...attachments, ...heldAtts(initialHeld)]);
+    // A refused send leaves nothing of its own behind: agents get the whole folder on their next sync.
+    const refuse = (message: string): never => {
+      discardAttachments(threadId, uploaded, madeStills);
+      throw new Error(message);
+    };
 
     // Re-check thread & session synchronously after awaiting lookups: if the thread was archived
     // while Shopify responded, refuse the send cleanly with no side effects.
     const liveThread = this.store.thread(threadId);
-    if (!liveThread) throw new Error(`No thread ${threadId}`);
-    if (liveThread.archived) throw new Error('This thread is closed.');
+    if (!liveThread) return refuse(`No thread ${threadId}`);
+    if (liveThread.archived) return refuse('This thread is closed.');
 
     let question: InboxItem | undefined;
     if (replyTo) {
@@ -1428,9 +1510,9 @@ export class Runtime {
       // (a stale card, another device, a retry) would start another turn.
       const item = this.store.inboxItem(replyTo);
       if (!item || item.sessionId !== session.id || item.kind !== 'needs_you') {
-        throw new Error('That question does not belong to this agent.');
+        return refuse('That question does not belong to this agent.');
       }
-      if (item.status !== 'open') throw new Error('This question was already answered or dismissed.');
+      if (item.status !== 'open') return refuse('This question was already answered or dismissed.');
       question = item;
     } else if (!opts.notAnAnswer) {
       // A plain reply while exactly one question is open answers that question.
@@ -1438,8 +1520,6 @@ export class Runtime {
       const open = this.store.openInboxOfThread(threadId, ['needs_you']).filter((i) => i.sessionId === session.id);
       if (open.length === 1 && !(session.depth === 0 && mentionsSpecialist(text))) question = open[0];
     }
-    // Saved first: a refused upload must leave the question open for a retry.
-    const attachments = [...saveAttachments(threadId, uploads), ...pinAtts];
     takePart();
     if (question) this.resolveInbox(question.id);
     const answers = question?.id;
@@ -1454,7 +1534,9 @@ export class Runtime {
     // Only release held messages that belong to the resolved batch and are still held.
     const held = session.depth === 0 ? this.store.heldMessages(threadId, session.id).filter((h) => targetHeldIds.has(h.id)) : [];
     // What it held off on comes first, for an answer to its question too.
-    const heldNote = held.length ? `${this.heldSummary(held)}\n\nThen ` : '';
+    // Held ones made meanwhile count too: stills are by file, so a merge is enough.
+    const stills = { ...stillsOnDisk(threadId, heldAtts(held)), ...madeStills };
+    const heldNote = held.length ? `${this.heldSummary(held, stills)}\n\nThen ` : '';
     const wrote = heldNote ? `${multi ? sender : 'the owner'} wrote:\n\n` : multi ? `${sender} wrote:\n\n` : '';
     const quietNote = multi && !question ? `\n\n(Several people work in this thread. If this is people talking to each other and nothing is asked of you, answer with exactly ${QUIET} and nothing else.)` : '';
     const activeHeldRefs = held.length === initialHeld.length && held.length > 0 ? heldRefs : { products: [], models: [] };
@@ -1467,7 +1549,7 @@ export class Runtime {
         : session.depth === 0
           ? heldNote + wrote + t + quietNote
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
-      attachmentNote(attachments) +
+      attachmentNote(attachments, stills) +
       refNote +
       (liveThread.board && session.depth === 0 ? this.boardNote(threadId) : '');
     const promptOf = (t: string) => buildPrompt(t, refContext.note);
@@ -1478,8 +1560,9 @@ export class Runtime {
     const prompt = promptOf(text);
     // Images from the messages it held off on come along, plus any tagged reference images.
     const baseImages = [
-      ...held.flatMap((e) => (e.type === 'message' ? (e.attachments ?? []).map((a) => a.file) : [])),
+      ...heldAtts(held).map((a) => a.file),
       ...attachments.map((a) => a.file),
+      ...stillFiles([...heldAtts(held), ...attachments], stills),
     ];
     const images = [...baseImages, ...refContext.files];
     const message = {
