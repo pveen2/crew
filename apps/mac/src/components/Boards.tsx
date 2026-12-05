@@ -364,11 +364,13 @@ export function PinLayer({
   const engaged = useRef(false);
   const hide = useRef<number | undefined>(undefined);
   const box_ = useRef<HTMLDivElement>(null);
+  /** True only when focus inside the overlay came from the keyboard (a mouse click must not pin it open). */
+  const hasKeyboardFocus = () => Boolean(box_.current?.contains(document.activeElement) && document.activeElement?.matches(':focus-visible'));
   /** Hides the Pin after `ms`, unless the pointer is on it, it is in use, or it has keyboard focus. */
   const hideSoon = (ms: number) => {
     window.clearTimeout(hide.current);
     hide.current = window.setTimeout(() => {
-      if (held.current || engaged.current || box_.current?.contains(document.activeElement)) return;
+      if (held.current || engaged.current || hasKeyboardFocus()) return;
       setTarget(null);
     }, ms);
   };
@@ -399,7 +401,7 @@ export function PinLayer({
     if (!doc) return;
     const over = (e: Event) => {
       // In use, or focused from the keyboard: Enter or Space must pin the image it was shown on.
-      if (engaged.current || box_.current?.contains(document.activeElement)) return;
+      if (engaged.current || hasKeyboardFocus()) return;
       const m = mediaOf(e.target);
       if (!m) return;
       window.clearTimeout(hide.current);

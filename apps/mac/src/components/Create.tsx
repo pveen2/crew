@@ -236,10 +236,9 @@ function MediaTile({ item, onOpen }: { item: MediaItem; onOpen?: () => void }) {
   // A video's tile shows the image it was made from; the video plays when it is opened.
   const poster = useMedia((s) => posterOf(item, s.items));
   const thumb = useThumb(ready ? poster : undefined);
-  const [busy, setBusy] = useState(false);
   const open = onOpen ?? (() => navigate({ name: 'create', filter: currentFilter(), item: item.id }));
   return (
-    <div className={cx('create-tile', `create-tile--${item.status}`, busy && 'is-busy')} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
+    <div className={cx('create-tile', `create-tile--${item.status}`)} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
       {item.status === 'pending' ? (
         <span className="create-tile__making">
           <Spinner size={12} label="Making" />
@@ -268,10 +267,10 @@ function MediaTile({ item, onOpen }: { item: MediaItem; onOpen?: () => void }) {
         </button>
       )}
       {ready ? (
-        <div className="create-tile__actions">
+        <>
           <SaveButton item={item} />
-          <PinButton onBusy={setBusy} suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
-        </div>
+          <PinButton className="create-tile__pin" suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
+        </>
       ) : null}
     </div>
   );
