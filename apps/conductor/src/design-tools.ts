@@ -11,11 +11,26 @@
 import { closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, posix } from 'node:path';
-import { DESIGN_LIMITS, designFrameDocument, designRefs, type DesignFrame, type DesignKit, type DesignResponse, type DesignSummary } from '@crew/protocol';
+import {
+  DESIGN_LIMITS,
+  decodeHtml,
+  designFrameDocument,
+  designRefs,
+  escapeHtmlAttr,
+  isImagePlace,
+  mapHtmlUrls,
+  tokenizeHtml,
+  type DesignFrame,
+  type DesignKit,
+  type DesignResponse,
+  type DesignSummary,
+  type HtmlToken,
+  type HtmlUrlPlace,
+} from '@crew/protocol';
 import { designKitGuide } from '@crew/sdk/design-kit';
 import { MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, MAX_INLINE_TOTAL_BYTES, openDraft, readFrom, type ToolImage, type ToolResult } from './create-tools.ts';
 import { DesignInputError, parseFrameKey, sniffDesignImage, type Designs } from './designs.ts';
-import type { RenderJob } from './design-render.ts';
+import type { RenderJob, RenderResult } from './design-render.ts';
 
 /** Crew's design tools. A team's own tool or specialist with one of these names wins. */
 export const DESIGN_TOOLS = new Set(['list_designs', 'create_design', 'get_design', 'put_design_frames', 'delete_design_frames', 'render_design']);
@@ -45,8 +60,10 @@ export interface DesignToolDeps {
   attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined;
   /** Save a rendered PNG in the thread's attachments (answers its name there), and refresh the agent's copy. */
   saveAttachment(threadId: string, name: string, data: Buffer): string;
-  /** Renders frames to images (design-render.ts). */
-  render(jobs: RenderJob[], opts: { kit: DesignKit; file(ref: string): { mime: string; data: Buffer } | undefined }): Promise<Buffer[]>;
+  /** Renders frames to images (design-render.ts), with images from the web only for an agent with web access. */
+  render(jobs: RenderJob[], opts: { kit: DesignKit; file(ref: string): { mime: string; data: Buffer } | undefined }): Promise<RenderResult>;
+  /** Whether the agent may use the web: without it, its renders leave images from the web out. */
+  webAccess: boolean;
   /** The card in the chat: an agent made a design or put frames on one. */
   announce(design: DesignSummary, frames: string[]): void;
 }
@@ -235,7 +252,7 @@ async function getDesign(deps: DesignToolDeps, ctx: DesignToolContext, args: Rec
   const base = draftSegments(saveTo, 'saveTo');
   const { kit, file } = deps.kit();
   const files: Array<{ path: string[]; data: string | Buffer }> = [{ path: ['kit', 'kit.css'], data: kitStylesheet(kit) }];
-  const refs = new Set<string>(designRefs(kit.css));
+  const refs = new Set<string>(designRefs(kit.css, 'css'));
   for (const f of design.frames) {
     files.push({ path: [`${f.key}.html`], data: frameToPage(f) });
     for (const r of designRefs(f.html)) refs.add(r);
@@ -276,52 +293,92 @@ interface PageMeta {
   title?: string;
 }
 
-const decodeAttr = (s: string) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-
-/** What a saved page says about its frame (the crew-frame meta and its <title>). */
+/** What a saved page says about its frame (the crew-frame meta and its <title>), each decoded once. */
 export function pageMeta(page: string): PageMeta {
   const out: PageMeta = {};
-  const title = /<title>([^<]*)<\/title>/i.exec(page)?.[1]?.trim();
-  if (title) out.title = decodeAttr(title);
-  const m = /<meta\s+name=["']crew-frame["']\s+content=(["'])([\s\S]*?)\1/i.exec(page);
-  if (m) {
-    try {
-      const j = JSON.parse(decodeAttr(m[2]!)) as Record<string, unknown>;
-      if (typeof j.key === 'string') out.key = j.key;
-      if (typeof j.row === 'string') out.row = j.row;
-      if (typeof j.width === 'number') out.width = j.width;
-      if (typeof j.height === 'number') out.height = j.height;
-    } catch {
-      // A broken meta: the frame's fields must be given.
+  const tokens = tokenizeHtml(page);
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t.type !== 'start') continue;
+    if (t.name === 'body') break;
+    if (t.name === 'title' && out.title === undefined) {
+      const raw = tokens[i + 1]?.type === 'raw' ? page.slice(tokens[i + 1]!.start, tokens[i + 1]!.end) : '';
+      const title = decodeHtml(raw).trim();
+      if (title) out.title = title;
+    }
+    if (t.name === 'meta' && t.attrs.find((a) => a.name === 'name')?.value === 'crew-frame') {
+      try {
+        const j = JSON.parse(t.attrs.find((a) => a.name === 'content')?.value ?? '') as Record<string, unknown>;
+        if (typeof j.key === 'string') out.key = j.key;
+        if (typeof j.row === 'string') out.row = j.row;
+        if (typeof j.width === 'number') out.width = j.width;
+        if (typeof j.height === 'number') out.height = j.height;
+      } catch {
+        // A broken meta: the frame's fields must be given.
+      }
     }
   }
   return out;
 }
 
+/** Attributes of a page's <body> that are kept on the wrapper it becomes (an event handler is not). */
+const BODY_ATTRS = new Set(['class', 'style', 'id', 'dir', 'lang']);
+
 /**
  * A whole page reduced to a frame's body content: its <style> blocks (not Crew's own size rule),
  * then the body, without scripts. A link to the kit's stylesheet is dropped (every frame has the
- * kit); any other stylesheet link is refused, as it would not load. A fragment stays as it is.
- * The body runs to the last </body>, so a stray one inside the frame does not cut it short.
+ * kit); any other stylesheet link is refused, as it would not load. A body's own class and style go
+ * on a wrapper <div data-crew-body> around its content (frames have no <body> of their own; the
+ * wrapper fills the frame), which a saved page keeps as it is, so get_design saveTo and put again
+ * change nothing. A fragment stays as it is. The body runs to the last </body>, so a stray one
+ * inside the frame does not cut it short. Read with one tokenising pass, so a "<body>" inside a
+ * style, a comment or an attribute is not the body.
  */
 export function pageToFrameHtml(page: string): string {
-  const open = /<body\b[^>]*>/i.exec(page);
-  const close = open ? [...page.slice(open.index + open[0].length).matchAll(/<\/body\s*>/gi)].at(-1) : undefined;
-  if (!open || !close) {
-    if (/<(?:html|head)[\s>]|<!doctype/i.test(page)) throw new DesignInputError('The page has no <body>.');
+  const tokens = tokenizeHtml(page);
+  const open = tokens.findIndex((t) => t.type === 'start' && t.name === 'body');
+  if (open < 0) {
+    if (tokens.some((t) => (t.type === 'start' && (t.name === 'html' || t.name === 'head')) || (t.type === 'decl' && /^<!doctype/i.test(page.slice(t.start, t.end))))) {
+      throw new DesignInputError('The page has no <body>.');
+    }
     return withoutScripts(page).trim();
   }
-  const head = page.slice(0, open.index);
-  const body = page.slice(open.index + open[0].length, open.index + open[0].length + close.index!);
-  const links = (head.match(/<link\b[^>]*>/gi) ?? []).filter((l) => !/href\s*=\s*["']?(?:\.\/)?(?:[^"'\s>]*\/)?kit(?:\/[^"'\s>]*)?\.css["'\s>]/i.test(l));
-  const sheets = links.filter((l) => /rel\s*=\s*["']?stylesheet/i.test(l));
-  if (sheets.length) throw new DesignInputError(`Frames only get the team's kit; put these styles in the page instead: ${sheets.join(' ')}`);
-  const styles = (head.match(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi) ?? []).filter((s) => !/^<style\b[^>]*data-crew-/i.test(s));
-  return [...styles, withoutScripts(body).trim()].join('\n').trim();
+  const bodyTag = tokens[open] as Extract<HtmlToken, { type: 'start' }>;
+  let close = -1;
+  let endHtml = -1;
+  for (let i = tokens.length - 1; i > open; i--) {
+    const t = tokens[i]!;
+    if (t.type === 'end' && t.name === 'body') {
+      close = i;
+      break;
+    }
+    if (t.type === 'end' && t.name === 'html' && endHtml < 0) endHtml = i;
+  }
+  const bodyEnd = close >= 0 ? tokens[close]!.start : endHtml >= 0 ? tokens[endHtml]!.start : page.length;
+  const styles: string[] = [];
+  for (let i = 0; i < open; i++) {
+    const t = tokens[i]!;
+    if (t.type !== 'start') continue;
+    if (t.name === 'link') {
+      const href = t.attrs.find((a) => a.name === 'href')?.value.trim() ?? '';
+      const rel = t.attrs.find((a) => a.name === 'rel')?.value ?? '';
+      if (/^(?:\.\/)?(?:[^?#]*\/)?kit(?:\/[^?#/]*)?\.css(?:[?#].*)?$/i.test(href)) continue;
+      if (/(?:^|\s)stylesheet(?:\s|$)/i.test(rel)) throw new DesignInputError(`Frames only get the team's kit; put these styles in the page instead: ${page.slice(t.start, t.end)}`);
+      continue;
+    }
+    if (t.name === 'style' && !t.attrs.some((a) => a.name.startsWith('data-crew-'))) {
+      // The element as written: its start tag, its CSS and its end tag.
+      const raw = tokens[i + 1]?.type === 'raw' ? tokens[i + 1]! : undefined;
+      const end = tokens[raw ? i + 2 : i + 1];
+      const stop = end?.type === 'end' && end.name === 'style' ? end.end : (raw?.end ?? t.end);
+      styles.push(page.slice(t.start, stop));
+    }
+  }
+  let body = withoutScripts(page.slice(bodyTag.end, bodyEnd)).trim();
+  const kept = bodyTag.attrs.filter((a) => BODY_ATTRS.has(a.name) && a.value.trim());
+  if (kept.length) body = `<div data-crew-body${kept.map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`).join('')}>\n${body}\n</div>`;
+  return [...styles, body].join('\n').trim();
 }
-
-/** Elements whose content is text up to their own end tag, as a browser reads them. */
-const RAW_TEXT = new Set(['style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
 
 /**
  * html without its <script> elements, read the way a browser tokenises it rather than with one
@@ -330,87 +387,31 @@ const RAW_TEXT = new Set(['style', 'textarea', 'title', 'xmp', 'iframe', 'noembe
  * </script> tags go too. Everything else comes out character for character.
  */
 export function withoutScripts(html: string): string {
-  const tagName = /<(\/?)([A-Za-z][A-Za-z0-9-]*)/y;
   let out = '';
-  let i = 0;
-  while (i < html.length) {
-    const lt = html.indexOf('<', i);
-    if (lt < 0) {
-      out += html.slice(i);
-      break;
-    }
-    out += html.slice(i, lt);
-    i = lt;
-    if (html.startsWith('<!--', i)) {
-      const end = html.indexOf('-->', i + 4);
-      const stop = end < 0 ? html.length : end + 3;
-      out += html.slice(i, stop);
-      i = stop;
-      continue;
-    }
-    tagName.lastIndex = i;
-    const m = tagName.exec(html);
-    if (!m) {
-      out += '<';
-      i += 1;
-      continue;
-    }
-    // The end of the tag: the first > outside a quoted attribute value.
-    let j = i + m[0].length;
-    let quote: string | null = null;
-    for (; j < html.length; j++) {
-      const c = html[j]!;
-      if (quote) {
-        if (c === quote) quote = null;
-      } else if (c === '"' || c === "'") quote = c;
-      else if (c === '>') break;
-    }
-    const tagEnd = Math.min(j + 1, html.length);
-    const name = m[2]!.toLowerCase();
-    const closing = m[1] === '/';
-    if (name === 'script') {
-      if (closing) {
-        i = tagEnd;
-        continue;
-      }
-      const end = /<\/script[\s/>]/gi;
-      end.lastIndex = tagEnd;
-      const e = end.exec(html);
-      const gt = e ? html.indexOf('>', e.index) : -1;
-      i = gt < 0 ? html.length : gt + 1;
-      continue;
-    }
-    out += html.slice(i, tagEnd);
-    i = tagEnd;
-    if (!closing && RAW_TEXT.has(name)) {
-      const end = new RegExp(`</${name}[\\s/>]`, 'gi');
-      end.lastIndex = i;
-      const e = end.exec(html);
-      const stop = e ? e.index : html.length;
-      out += html.slice(i, stop);
-      i = stop;
+  let at = 0;
+  for (const t of tokenizeHtml(html)) {
+    // A script's start tag, its code and its end tag (or a stray one).
+    if ((t.type === 'start' || t.type === 'end' || t.type === 'raw') && t.name === 'script') {
+      out += html.slice(at, t.start);
+      at = t.end;
     }
   }
-  return out;
+  return at ? out + html.slice(at) : html;
 }
 
 /**
- * src / poster values (quoted or not) and url(…)s in html: where images are named. A url() in a
- * style attribute a browser rewrote has its quotes as &quot; (or &#39;).
- */
-const IMAGE_REF = /(\s(?:src|poster)\s*=\s*)(?:(["'])(.*?)\2|([^\s"'=<>`]+))|(url\(\s*)(&quot;|&#39;|["']?)((?:(?!&quot;|&#39;)[^"')])+?)\6(\s*\))/gi;
-
-/**
  * Stores the images html names from the agent's folder (drafts/… or attachments/…, relative to
- * `fromDir`) with the design and points the html at them (assets/<file>). Links to the web, data:
- * urls, kit/ files and the design's own assets stay. A name that leads nowhere is refused.
+ * `fromDir`) with the design and points the html at them (assets/<file>), wherever a browser would
+ * load them (src in any case, every srcset candidate, svg hrefs, posters, inline styles and <style>
+ * blocks). Links to the web, data: urls, kit/ files and the design's own assets stay. A name that
+ * leads nowhere is refused.
  */
 function storeLocalImages(deps: DesignToolDeps, ctx: DesignToolContext, designId: string, html: string, fromDir: string): string {
   const stored = new Map<string, string>();
   const missing: string[] = [];
-  const swap = (raw: string): string | undefined => {
-    const value = decodeAttr(raw.trim());
-    if (!value || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|\/)/i.test(value) || value.startsWith('kit/')) return undefined;
+  const swap = (raw: string, place: HtmlUrlPlace): string | undefined => {
+    const value = raw.trim();
+    if (!value || !isImagePlace(place) || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|\/)/i.test(value) || /^(?:\.\/)?kit\//.test(value)) return undefined;
     const clean = value.split(/[?#]/)[0]!;
     const path = posix.normalize(posix.join(fromDir, clean));
     if (stored.has(path)) return stored.get(path);
@@ -438,14 +439,7 @@ function storeLocalImages(deps: DesignToolDeps, ctx: DesignToolContext, designId
     stored.set(path, ref);
     return ref;
   };
-  const out = html.replace(IMAGE_REF, (match, attr: string, q: string, v: string, bare: string, urlOpen: string, uq: string, uv: string, urlClose: string) => {
-    if (attr !== undefined) {
-      const ref = swap(v ?? bare);
-      return ref ? `${attr}${q ?? ''}${ref}${q ?? ''}` : match;
-    }
-    const ref = swap(uv);
-    return ref ? `${urlOpen}${uq || '"'}${ref}${uq || '"'}${urlClose}` : match;
-  });
+  const out = mapHtmlUrls(html, swap);
   if (missing.length) {
     throw new DesignInputError(
       `Images not found: ${[...new Set(missing)].join(', ')}. Name images by a path in drafts/ or attachments/ (relative to the page), an https link, or assets/<file> the design already has.`,
@@ -540,13 +534,26 @@ async function renderDesign(deps: DesignToolDeps, ctx: DesignToolContext, args: 
     jobs.push({ frame: f });
     if (look(f) < 1) jobs.push({ frame: f, scale: look(f), format: 'jpeg' });
   }
-  const shots = await deps.render(jobs, { kit, file: resolve });
+  const { shots, pages } = await deps.render(jobs, { kit, file: resolve });
   const images: ToolImage[] = [];
   let inlineBytes = 0;
   let at = 0;
   const out = frames.map((f) => {
+    const report = pages[at]!;
     const full = shots[at++]!;
     const small = look(f) < 1 ? shots[at++]! : undefined;
+    // Images from the web the shot is missing, and why: the agent must not take a hole for its design.
+    const outside = {
+      ...(report.leftOut.length
+        ? {
+            leftOut: report.leftOut,
+            why: deps.webAccess
+              ? 'The frame names more images from the web than one render fetches; store them with the design instead.'
+              : 'You have no web access, so images from the web are not fetched for your renders: they show empty. Store images with the design (a path in drafts/ or attachments/) to see them.',
+          }
+        : {}),
+      ...(report.failed.length ? { failed: report.failed } : {}),
+    };
     const name = `design-${f.key}-${createHash('sha256').update(full).digest('hex').slice(0, 10)}.png`;
     const saved = deps.saveAttachment(ctx.threadId, name, full);
     const show = small ?? full;
@@ -556,7 +563,14 @@ async function renderDesign(deps: DesignToolDeps, ctx: DesignToolContext, args: 
       inlineBytes += show.length;
       inline = true;
     }
-    return { key: f.key, width: f.width, height: f.height, file: saved, ...(inline ? (small ? { shownAt: `${Math.round(look(f) * 100)}%` } : {}) : { shownInline: false }) };
+    return {
+      key: f.key,
+      width: f.width,
+      height: f.height,
+      file: saved,
+      ...(inline ? (small ? { shownAt: `${Math.round(look(f) * 100)}%` } : {}) : { shownInline: false }),
+      ...(Object.keys(outside).length ? { imagesFromTheWeb: outside } : {}),
+    };
   });
   return {
     text: JSON.stringify(

@@ -13,7 +13,7 @@
 // updatedBy and updatedAt change only with the html.
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import {
@@ -21,6 +21,7 @@ import {
   DESIGN_FRAME_KEY,
   DESIGN_LIMITS,
   designRefs,
+  tokenizeHtml,
   type DesignAssetResponse,
   type DesignAuthor,
   type DesignFrame,
@@ -78,12 +79,20 @@ function side(value: unknown, field: string, max: number = DESIGN_LIMITS.maxSide
   return value;
 }
 
-/** A place on the artboard: any finite number, kept whole and within reach. */
+/** A place on the artboard: a whole number of pixels within DESIGN_LIMITS.coord of the origin, as for every place. */
 function coord(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1_000_000) {
-    throw new DesignInputError(`${field} must be a number of pixels.`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(Math.round(value)) > DESIGN_LIMITS.coord) {
+    throw new DesignInputError(`${field} must be a number of pixels from -${DESIGN_LIMITS.coord} to ${DESIGN_LIMITS.coord}.`);
   }
   return Math.round(value);
+}
+
+/** A place found for a new frame or a copy, refused when it would be off the artboard (the same range as a move). */
+function placed(at: { x: number; y: number }): { x: number; y: number } {
+  if (Math.abs(at.x) > DESIGN_LIMITS.coord || Math.abs(at.y) > DESIGN_LIMITS.coord) {
+    throw new DesignInputError('There is no room left on the artboard for another frame there: move frames closer together (Tidy up) first.');
+  }
+  return at;
 }
 
 export function parseDesignTitle(value: unknown): string {
@@ -99,7 +108,12 @@ export function parseFrameKey(value: unknown): string {
 export function parseFrameHtml(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new DesignInputError('Frame html is required.');
   const html = value.trim();
-  if (/<(?:html|head|body)[\s>]/i.test(html) || /<!doctype/i.test(html)) {
+  // Real start tags only: "<body>" inside a CSS string, a comment or an attribute is the frame's own
+  // text, and a stray end tag is ignored by a browser.
+  const whole = tokenizeHtml(html).some(
+    (t) => (t.type === 'start' && (t.name === 'html' || t.name === 'head' || t.name === 'body')) || (t.type === 'decl' && /^<!doctype/i.test(html.slice(t.start, t.end))),
+  );
+  if (whole) {
     throw new DesignInputError('Send the body content only: a <style> block, then the markup. Style the frame with a wrapper element, not <body>.');
   }
   if (html.length > DESIGN_LIMITS.html) {
@@ -342,12 +356,21 @@ export class Designs {
     return d ? this.summaryOf(d) : undefined;
   }
 
-  /** The design with its frames, or with `keys` only those (a cover needs a few, not every page). */
+  /** The design with its frames, or with `keys` only those (a cover needs a few, not every page: only theirs are read). */
   get(id: string, opts: { keys?: string[] } = {}): DesignResponse | undefined {
     const d = this.row(id);
     if (!d) return undefined;
-    const want = opts.keys ? new Set(opts.keys) : undefined;
-    const frames = this.framesOf(id).filter((f) => !want || want.has(f.key));
+    let frames: Array<DesignFrame & { position: number }>;
+    if (opts.keys) {
+      const keys = [...new Set(opts.keys)].slice(0, DESIGN_LIMITS.frames);
+      frames = keys.length
+        ? (
+            this.db
+              .prepare(`SELECT * FROM design_frames WHERE design_id = ? AND key IN (${keys.map(() => '?').join(', ')}) ORDER BY position, key`)
+              .all(id, ...keys) as Row[]
+          ).map(toFrame)
+        : [];
+    } else frames = this.framesOf(id);
     return { ...this.summaryOf(d), frames: frames.map(({ position: _p, ...f }) => f), kit: this.deps.kit() };
   }
 
@@ -440,7 +463,7 @@ export class Designs {
             .run(f.row, f.title, f.width, f.height, f.html, 'agent', now, id, f.key);
           Object.assign(old, f);
         } else {
-          const at = placeFrame(frames, f.row, f);
+          const at = placed(placeFrame(frames, f.row, f));
           position += 1;
           this.db
             .prepare(
@@ -515,7 +538,13 @@ export class Designs {
       }
       const cur = byKey.get(key);
       if (!cur) throw new DesignNotFoundError(`No frame ${key} on this design.`);
+      // Someone wrote the frame since the owner's copy (their Undo of a duplicate, a delete): not taken off.
+      const stale = c.baseUpdatedAt !== undefined && c.baseUpdatedAt !== cur.updatedAt;
       if (c.deleted === true) {
+        if (stale) {
+          const { position: _p, ...frame } = cur;
+          throw new DesignConflictError(frame);
+        }
         changes.push({ kind: 'delete', key });
         continue;
       }
@@ -523,7 +552,7 @@ export class Designs {
       if (c.html !== undefined) {
         edit.html = parseFrameHtml(c.html);
         this.checkAssets(id, edit.html);
-        if (c.baseUpdatedAt !== undefined && c.baseUpdatedAt !== cur.updatedAt) {
+        if (stale) {
           const { position: _p, ...frame } = cur;
           throw new DesignConflictError(frame);
         }
@@ -589,7 +618,7 @@ export class Designs {
     const base = `${key.replace(/-copy(?:-\d+)?$/, '')}-copy`.slice(0, DESIGN_LIMITS.key - 4);
     let copy = base;
     for (let n = 2; taken.has(copy); n++) copy = `${base}-${n}`;
-    const at = placeFrame(frames, src.row, src);
+    const at = placed(placeFrame(frames, src.row, src));
     const now = this.now();
     const position = Math.max(...frames.map((f) => f.position)) + 1;
     this.transaction(() => {
@@ -626,10 +655,14 @@ export class Designs {
     }
   }
 
+  /** A stored image's path: a plain file in the design's own folder, never a link (which could lead anywhere). */
   private assetPath(id: string, file: string): string | undefined {
     if (!/^g_[\w-]+$/.test(id) || !safeDesignFile(file) || file.includes('/')) return undefined;
-    const p = join(this.dir, id, file);
-    return existsSync(p) ? p : undefined;
+    const folder = join(this.dir, id);
+    const p = join(folder, file);
+    const dirSt = lstatSync(folder, { throwIfNoEntry: false });
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    return dirSt?.isDirectory() && st?.isFile() ? p : undefined;
   }
 
   /**
@@ -653,8 +686,10 @@ export class Designs {
     const file = `${stem}-${createHash('sha256').update(data).digest('hex').slice(0, 12)}.${DESIGN_ASSET_TYPES[mime]}`;
     const dir = join(this.dir, id);
     const dest = join(dir, file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // The design's folder itself, never a link to somewhere else.
+    if (!lstatSync(dir).isDirectory()) throw new DesignInputError('The design has no folder for images.');
     if (!existsSync(dest)) {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
       // Written beside it and moved in place: a reader never sees half an image.
       const tmp = join(dir, `.${file}.${randomBytes(4).toString('hex')}`);
       writeFileSync(tmp, data, { mode: 0o600 });
@@ -666,7 +701,28 @@ export class Designs {
   assetFile(id: string, file: string): { mime: string; data: Buffer } | undefined {
     const p = this.assetPath(id, file);
     if (!p) return undefined;
-    const data = readFileSync(p);
+    // Opened without following a link (one swapped in since the check is refused), and read no further than the cap.
+    let fd: number;
+    try {
+      fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      return undefined;
+    }
+    let data: Buffer;
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size > DESIGN_LIMITS.asset) return undefined;
+      data = Buffer.alloc(st.size);
+      let off = 0;
+      while (off < data.length) {
+        const n = readSync(fd, data, off, data.length - off, off);
+        if (!n) break;
+        off += n;
+      }
+      data = data.subarray(0, off);
+    } finally {
+      closeSync(fd);
+    }
     const mime = sniffDesignImage(data);
     return mime ? { mime, data } : undefined;
   }

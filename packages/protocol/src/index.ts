@@ -2,6 +2,9 @@
 // (the Mac app, the crew CLI and the try script). Keep this file free of
 // runtime dependencies so it can be imported anywhere.
 
+import { isImagePlace, mapCssUrls, mapHtmlUrls, type HtmlUrlPlace } from './design-html.ts';
+export * from './design-html.ts';
+
 export type Engine = 'claude-code' | 'codex' | 'grok' | 'antigravity';
 /**
  * 'read-only': reads its own folder. 'draft': also writes in drafts/. 'code': also works in its own
@@ -724,6 +727,11 @@ export const DESIGN_LIMITS = {
   maxHeight: 10_000,
   /** Bytes of one image stored with a design. */
   asset: 20 * 1024 * 1024,
+  /**
+   * How far from the origin a frame's top-left corner may be, either way, on either axis. Every
+   * place is checked against it: put, moved, duplicated and put back (Undo).
+   */
+  coord: 2_000_000,
 } as const;
 
 /** A frame's id inside its design, e.g. "smile-story". */
@@ -825,8 +833,10 @@ export interface UpdateDesignRequest {
 
 /**
  * PATCH /api/designs/<id>/frames: the owner's changes to frames, all or nothing. Answers DesignResponse.
- * A change with `html` is refused (409, with the frame as it stands) when `baseUpdatedAt` is given and
- * is not the frame's updatedAt: an agent wrote it meanwhile.
+ * A change with `html`, or one taking a frame off (`deleted`), is refused (409, with the frame as it
+ * stands) when `baseUpdatedAt` is given and is not the frame's updatedAt: someone wrote it meanwhile.
+ * The design's updatedAt grows with every change, so of two answers the one with the larger
+ * updatedAt is the newer state.
  */
 export interface UpdateDesignFramesRequest {
   frames: {
@@ -861,28 +871,58 @@ export interface DesignAssetResponse {
 const DESIGN_BASE_CSS = `*,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0}
 body{position:relative;overflow:hidden;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
-img{display:block;max-width:none}`;
+img{display:block;max-width:none}
+[data-crew-body]{position:relative;width:100%;height:100%}`;
+
+/** `assets/<file>` or `kit/<file>` (optionally after "./"), and what follows it (a query or fragment). */
+const DESIGN_REF = /^(?:\.\/)?((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)([?#].*)?$/;
 
 /**
- * `assets/<file>` and `kit/<file>` names in html or css, after a quote, a bracket, a comma or a
- * space. Also after `&quot;` or `&#39;`: a browser writes an inline style it changed (the app's text
- * toolbar) as style="background: url(&quot;assets/…&quot;)". And as an unquoted attribute value
- * (<img src=assets/x.png>), but only right after the attribute's name: a bare `=` would also match
- * inside a link such as https://example.com/?next=assets/x.png and rewrite it.
+ * Every `assets/…` and `kit/…` file a piece of html (or, with kind 'css', a stylesheet) names, where
+ * a browser would load it: url attributes in any case (src, href, xlink:href, poster, …), every
+ * srcset candidate, inline styles and <style> blocks (url(), image-set()). Read with one tokenising
+ * pass (design-html.ts), so a name in a comment, a script or the text of the frame is not one.
  */
-const DESIGN_REF = /(["'(,\s]|&quot;|&#39;|\s(?:src|SRC|poster|POSTER|href|HREF|data|DATA)\s*=\s*)((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
-
-/** Every `assets/…` and `kit/…` file a piece of html or css names. */
-export function designRefs(text: string): string[] {
-  return [...new Set([...text.matchAll(DESIGN_REF)].map((m) => m[2]!))];
+export function designRefs(text: string, kind: 'html' | 'css' = 'html'): string[] {
+  const refs = new Set<string>();
+  const visit = (url: string) => {
+    const m = DESIGN_REF.exec(url);
+    if (m) refs.add(m[1]!);
+    return undefined;
+  };
+  if (kind === 'css') mapCssUrls(text, visit);
+  else mapHtmlUrls(text, visit);
+  return [...refs];
 }
 
 /** Swap each `assets/…` and `kit/…` name for the address `resolve` gives it (unchanged when it gives none). */
-export function resolveDesignRefs(text: string, resolve: (ref: string) => string | undefined): string {
-  return text.replace(DESIGN_REF, (match, before: string, ref: string) => {
-    const url = resolve(ref);
-    return url ? `${before}${url}` : match;
-  });
+export function resolveDesignRefs(text: string, resolve: (ref: string) => string | undefined, kind: 'html' | 'css' = 'html'): string {
+  const swap = (url: string) => {
+    const m = DESIGN_REF.exec(url);
+    if (!m) return undefined;
+    const to = resolve(m[1]!);
+    // A fragment (an icon in an svg sprite) still means something; a query does not, once resolved.
+    return to === undefined ? undefined : `${to}${m[2]?.startsWith('#') ? m[2] : ''}`;
+  };
+  return kind === 'css' ? mapCssUrls(text, swap) : mapHtmlUrls(text, swap);
+}
+
+/** The https images a frame's html (or, with kind 'css', the kit) draws: what an export or a render has to fetch. */
+export function designOutsideImages(text: string, kind: 'html' | 'css' = 'html'): string[] {
+  const urls = new Set<string>();
+  const visit = (url: string, place: HtmlUrlPlace) => {
+    if (/^https:\/\//i.test(url) && isImagePlace(place)) urls.add(url);
+    return undefined;
+  };
+  if (kind === 'css') mapCssUrls(text, (url, css) => visit(url, { tag: 'style', attr: 'style-element', css }));
+  else mapHtmlUrls(text, visit);
+  return [...urls];
+}
+
+/** Swap each https image for what `resolve` gives it (an export's data: URL); unchanged when it gives none. */
+export function resolveOutsideImages(text: string, resolve: (url: string) => string | undefined, kind: 'html' | 'css' = 'html'): string {
+  const swap = (url: string, place: HtmlUrlPlace) => (/^https:\/\//i.test(url) && isImagePlace(place) ? resolve(url) : undefined);
+  return kind === 'css' ? mapCssUrls(text, (url, css) => swap(url, { tag: 'style', attr: 'style-element', css })) : mapHtmlUrls(text, swap);
 }
 
 /**
@@ -895,7 +935,7 @@ export function designFrameDocument(
   kit: Pick<DesignKit, 'css'>,
   resolve: (ref: string) => string | undefined = () => undefined,
 ): string {
-  const css = resolveDesignRefs(kit.css, resolve);
+  const css = resolveDesignRefs(kit.css, resolve, 'css');
   const html = resolveDesignRefs(frame.html, resolve);
   return `<!doctype html><html><head><meta charset="utf-8"><style>${DESIGN_BASE_CSS}
 ${css}

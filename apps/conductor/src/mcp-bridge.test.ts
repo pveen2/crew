@@ -76,6 +76,11 @@ describe('crew bridge', () => {
     assert.equal(get.annotations?.destructiveHint, true);
     assert.match(get.description ?? '', /saveTo overwrites/);
     assert.equal(tools.find((t) => t.name === 'list_designs')?.annotations?.readOnlyHint, true);
+    // render_design writes PNGs to attachments/ and may fetch images from the web.
+    const render = tools.find((t) => t.name === 'render_design')!;
+    assert.equal(render.annotations?.readOnlyHint, false);
+    assert.equal(render.annotations?.destructiveHint, false);
+    assert.equal(render.annotations?.openWorldHint, true);
   });
 
   it('a cancelled MCP call drops its request to the conductor (which then stops what it was doing)', async () => {

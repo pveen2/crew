@@ -1025,7 +1025,11 @@ export async function fetchBlob(path: string, retried = false): Promise<Blob> {
     if (next && next.url === target.url && conn?.url === target.url) return fetchBlob(path, true);
     throw new Error(SIGNED_OUT);
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // The conductor's own reason, when it gives one, after the status (callers look for "HTTP 404").
+    const why = /json/.test(res.headers.get('content-type') ?? '') ? ((await res.json().catch(() => null)) as { error?: string } | null)?.error : undefined;
+    throw new Error(`HTTP ${res.status}${why ? `: ${why}` : ''}`);
+  }
   return res.blob();
 }
 

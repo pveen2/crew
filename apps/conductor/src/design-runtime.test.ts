@@ -19,6 +19,15 @@ process.env.CREW_TEAM_DIR = team;
 
 const { Store } = await import('./db.ts');
 const { Runtime } = await import('./runtime.ts');
+const { chromePath } = await import('./design-render.ts');
+
+const hasChrome = () => {
+  try {
+    return Boolean(chromePath());
+  } catch {
+    return false;
+  }
+};
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -86,5 +95,30 @@ describe('Design tools in the runtime', () => {
     } finally {
       internals.running.delete(s.id);
     }
+  });
+
+  it('renders for an agent without web access with no image from the web fetched, and says which it left out', { skip: hasChrome() ? false : 'no Chrome installed' }, async () => {
+    const s = thread('t_4');
+    const offline = { ...lead, webAccess: false };
+    internals.running.set(s.id, { turnId: 'u_2', controller: new AbortController(), done: new Promise(() => {}), steer: null, crew: { agents: { lead: offline }, config: {} } });
+    try {
+      const url = `https://cdn.example/offline-${Date.now()}.png`;
+      const put = await runtime.handleTool(s.id, 'put_design_frames', { title: 'Off', frames: [{ key: 'a', row: 'r', title: 'A', width: 100, height: 100, html: `<img src="${url}">` }] }, new AbortController().signal);
+      const id = JSON.parse(typeof put === 'string' ? put : put.text).design.id as string;
+      const out = await runtime.handleTool(s.id, 'render_design', { design: id }, new AbortController().signal);
+      const json = JSON.parse(typeof out === 'string' ? out : out.text);
+      assert.deepEqual(json.frames[0].imagesFromTheWeb.leftOut, [url]);
+      assert.match(json.frames[0].imagesFromTheWeb.why, /no web access/);
+    } finally {
+      internals.running.delete(s.id);
+    }
+  });
+
+  it("fetches for an export only the images from the web a design draws, with the renderer's checks", async () => {
+    const d = runtime.designs.create('Export', 't_1');
+    runtime.designs.putFrames(d.id, [{ key: 'a', row: 'r', title: 'A', width: 100, height: 100, html: '<img src="https://127.0.0.1/inside.png"><a href="https://link.example/x.png">a link</a>' }]);
+    assert.equal(await runtime.designOutsideImage(d.id, 'https://elsewhere.example/x.png'), undefined);
+    assert.equal(await runtime.designOutsideImage(d.id, 'https://link.example/x.png'), undefined);
+    await assert.rejects(runtime.designOutsideImage(d.id, 'https://127.0.0.1/inside.png'), /not a public host/);
   });
 });

@@ -6,23 +6,13 @@
 
 import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
-import type {
-  CreateDesignRequest,
-  DesignAssetResponse,
-  DesignFrame,
-  DesignKit,
-  DesignListResponse,
-  DesignResponse,
-  DesignSummary,
-  DuplicateDesignFrameResponse,
-  UpdateDesignFramesRequest,
-  UpdateDesignRequest,
-} from '@crew/protocol';
+import type { CreateDesignRequest, DesignAssetResponse, DesignFrame, DesignKit, DesignListResponse, DesignResponse, DesignSummary, UpdateDesignRequest } from '@crew/protocol';
 import { designRefs } from '@crew/protocol';
 import { apiCall, apiRaw, conductorUrl, fetchBlob, getState, loadThread } from './store';
-import { DesignFileCache, DesignHistory, framesChangedElsewhere } from './design-canvas';
+import { DesignFileCache } from './design-canvas';
+import { DesignSync, type DesignHistory, type HistoryStep } from './design-sync';
 
-export type FrameChange = UpdateDesignFramesRequest['frames'][number];
+export type { FrameChange } from './design-sync';
 
 interface DesignsState {
   /** Open designs this person can see, by id. Null until loaded. */
@@ -126,23 +116,35 @@ export function loadDesigns(): Promise<void> {
   return listLoading;
 }
 
+/** Designs kept open (their frames and kit) besides the one on screen: the least recently opened go first. */
+const OPEN_MAX = 8;
+/** Covers kept (a few frames each). */
+const COVERS_MAX = 200;
+/** Designs opened, oldest first. */
+const opened: string[] = [];
+
 /** One design with its frames and kit (again, with `fresh`). */
-export async function loadDesign(id: string, opts: { fresh?: boolean } = {}): Promise<void> {
-  if (state.loading[id] || (state.open[id] && !opts.fresh)) return;
-  set((s) => ({ loading: { ...s.loading, [id]: true } }));
-  const mine = epoch;
-  try {
-    const d = await apiCall<DesignResponse>('GET', `/api/designs/${encodeURIComponent(id)}`);
-    if (mine !== epoch) return;
-    keepDesign(d);
-    set((s) => {
-      const errors = { ...s.errors };
-      delete errors[id];
-      return { errors, loading: { ...s.loading, [id]: false } };
-    });
-  } catch (err) {
-    if (mine !== epoch) return;
-    set((s) => ({ loading: { ...s.loading, [id]: false }, errors: { ...s.errors, [id]: (err as Error).message } }));
+export function loadDesign(id: string, opts: { fresh?: boolean } = {}): Promise<void> {
+  touchOpen(id);
+  return sync.load(id, opts);
+}
+
+/** Opening a design: kept, and the least recently opened ones beyond OPEN_MAX let go (never the one on screen). */
+function touchOpen(id: string): void {
+  const at = opened.indexOf(id);
+  if (at >= 0) opened.splice(at, 1);
+  opened.push(id);
+  const view = getState().view;
+  const onScreen = view.name === 'design' ? view.designId : null;
+  for (let i = 0; opened.length > OPEN_MAX && i < opened.length; ) {
+    const old = opened[i]!;
+    if (old === id || old === onScreen) {
+      i += 1;
+      continue;
+    }
+    opened.splice(i, 1);
+    sync.drop(old);
+    set((s) => ({ open: omit(s.open, old), loading: omit(s.loading, old), errors: omit(s.errors, old) }));
   }
 }
 
@@ -174,7 +176,12 @@ export async function loadCover(design: Pick<DesignSummary, 'id' | 'cover'>): Pr
     if (mine !== epoch) return;
     // An older conductor sends every frame: only the cover's are kept.
     const frames = d.frames.filter((f) => keys.includes(f.key));
-    set((s) => ({ covers: { ...s.covers, [design.id]: { sig, frames, kit: d.kit } } }));
+    set((s) => {
+      const covers = { ...omit(s.covers, design.id), [design.id]: { sig, frames, kit: d.kit } };
+      // The oldest covers go past the cap (a cover on screen asks again).
+      for (const old of Object.keys(covers).slice(0, Math.max(0, Object.keys(covers).length - COVERS_MAX))) delete covers[old];
+      return { covers };
+    });
     pruneDesignFiles(design.id);
   } catch (err) {
     console.warn('[designs] cover:', (err as Error).message);
@@ -183,41 +190,39 @@ export async function loadCover(design: Pick<DesignSummary, 'id' | 'cover'>): Pr
   }
 }
 
-/**
- * A design as the server has it, with the owner's changes still on their way kept on top. A frame
- * whose html someone else changed meanwhile (a teammate's edit arrives only as a reload, without
- * `frames`) leaves this instance's undo history, so an undo never writes over their work.
- * `ours`: keys this instance just changed itself.
- */
-function keepDesign(d: DesignResponse, ours: Iterable<string> = []): void {
-  const stamps = new Map(d.frames.map((f) => [f.key, f.updatedAt]));
-  const elsewhere = framesChangedElsewhere(serverStamps.get(d.id), d.frames, (key, at) => ownStamps.has(`${d.id}|${key}|${at}`), new Set(ours));
-  if (elsewhere.length) historyOf(d.id).forgetHtml(elsewhere);
-  serverStamps.set(d.id, stamps);
-  set((s) => {
-    const here = s.open[d.id];
-    const waiting = pendingKeys.get(d.id);
-    let frames = d.frames;
-    if (here && waiting?.size) {
-      const mineNow = new Map(here.frames.map((f) => [f.key, f]));
-      frames = d.frames.filter((f) => !waiting.has(f.key) || mineNow.has(f.key)).map((f) => (waiting.has(f.key) ? mineNow.get(f.key)! : f));
-      // A frame restored here and not on the server yet stays too.
-      for (const f of here.frames) if (waiting.has(f.key) && !frames.some((x) => x.key === f.key)) frames.push(f);
-    }
-    const summary: DesignSummary = { ...d, frameCount: frames.length };
-    delete (summary as Partial<DesignResponse>).frames;
-    delete (summary as Partial<DesignResponse>).kit;
-    return {
-      open: { ...s.open, [d.id]: { ...d, frames } },
-      list: s.list && !d.archivedAt ? { ...s.list, [d.id]: summary } : s.list,
-    };
-  });
-  pruneDesignFiles(d.id);
+/** A design as shown now (its frames with the owner's changes on their way), and its summary in the list. */
+function showDesign(id: string, d: DesignResponse): void {
+  const summary: DesignSummary = { ...d };
+  delete (summary as Partial<DesignResponse>).frames;
+  delete (summary as Partial<DesignResponse>).kit;
+  set((s) => ({
+    open: { ...s.open, [id]: d },
+    list: s.list && !d.archivedAt ? { ...s.list, [id]: summary } : s.list,
+  }));
+  pruneDesignFiles(id);
 }
+
+/** Saves, answers and undo for the designs on screen (design-sync.ts). */
+const sync = new DesignSync({
+  request: (method, path, body) => apiRaw(method, path, body),
+  shown: (id) => state.open[id],
+  show: showDesign,
+  saving: (delta) => set((s) => ({ saving: s.saving + delta })),
+  loading: (id, on, error) =>
+    set((s) => {
+      const errors = { ...s.errors };
+      if (error) errors[id] = error;
+      else if (!on) delete errors[id];
+      return { loading: { ...s.loading, [id]: on }, errors };
+    }),
+  tell: (note) => (note.error ? toast.error({ title: note.title, description: note.description }) : toast({ title: note.title, description: note.description })),
+  later: (fn, ms) => void window.setTimeout(fn, ms),
+});
 
 /** After a reconnect: the list, the designs on screen, and the thread beside the open one. */
 export async function reloadDesigns(): Promise<void> {
   epoch += 1;
+  sync.restart();
   listLoading = null;
   await loadDesigns();
   set({ loading: {} });
@@ -229,7 +234,6 @@ export async function reloadDesigns(): Promise<void> {
   }
 }
 
-const refetchTimers = new Map<string, number>();
 /** A design changed on the conductor (made, renamed, frames put, moved, edited, closed or deleted). */
 export function onDesignMessage(design: DesignSummary, deleted: boolean, frames: string[]): void {
   set((s) => {
@@ -245,23 +249,10 @@ export function onDesignMessage(design: DesignSummary, deleted: boolean, frames:
     set((s) => ({ errors: { ...s.errors, [design.id]: 'This design was deleted.' } }));
     return;
   }
-  // An agent wrote frames: undoing an older text edit of those would overwrite its work.
-  if (frames.length) historyOf(design.id).forgetHtml(frames);
-  // Our own saves come back as messages too: those need no reload, the answer had them.
-  const ours = !frames.length && (pendingKeys.get(design.id)?.size || design.updatedAt <= here.updatedAt);
-  if (ours) {
-    set((s) => (s.open[design.id] ? { open: { ...s.open, [design.id]: { ...s.open[design.id]!, title: design.title, archivedAt: design.archivedAt } } } : {}));
-    return;
-  }
-  // Several pushes in a row: one reload.
-  window.clearTimeout(refetchTimers.get(design.id));
-  refetchTimers.set(
-    design.id,
-    window.setTimeout(() => {
-      refetchTimers.delete(design.id);
-      void loadDesign(design.id, { fresh: true });
-    }, 120),
-  );
+  // The title and whether it is closed, at once; the frames come with the fetch the notice leads to
+  // (none when what is shown is as new already: this instance's own saves come back as notices too).
+  if (design.updatedAt >= here.updatedAt) set((s) => (s.open[design.id] ? { open: { ...s.open, [design.id]: { ...s.open[design.id]!, title: design.title, archivedAt: design.archivedAt } } } : {}));
+  sync.heard(design, frames);
 }
 
 // ---------------------------------------------------------------------------
@@ -322,130 +313,30 @@ function omit<T>(rec: Record<string, T>, key: string): Record<string, T> {
 // ---------------------------------------------------------------------------
 // The owner's changes to frames
 
-const histories = new Map<string, DesignHistory>();
 /** One history per design for this session: it outlives the page, so the chat opening or closing keeps it. */
 export function historyOf(id: string): DesignHistory {
-  let h = histories.get(id);
-  if (!h) histories.set(id, (h = new DesignHistory()));
-  return h;
+  return sync.history(id);
 }
 
-/** Per design: frames with a change on its way, and how many (their local copy wins over a reload). */
-const pendingKeys = new Map<string, Map<string, number>>();
-function hold(id: string, keys: string[], by: 1 | -1): void {
-  const m = pendingKeys.get(id) ?? new Map<string, number>();
-  for (const k of keys) {
-    const n = (m.get(k) ?? 0) + by;
-    if (n > 0) m.set(k, n);
-    else m.delete(k);
+/** The owner changed frames: kept for ⌘Z, shown at once, then saved (design-sync.ts). Resolves false when it did not go through. */
+export function commitStep(id: string, step: HistoryStep): Promise<boolean> {
+  return sync.commit(id, step);
+}
+
+/** ⌘Z (back) or ⇧⌘Z, unless someone wrote the frames since: then the step leaves the history and the owner is told. */
+export function replayStep(id: string, back: boolean): Promise<boolean> {
+  return sync.replay(id, back);
+}
+
+/** Copies of frames beside them, one after another; Undo takes them off again (while no one changed them). Resolves the copies' keys. */
+export async function duplicateFrames(id: string, keys: readonly string[]): Promise<string[]> {
+  const copies: DesignFrame[] = [];
+  for (const key of keys) {
+    const copy = await sync.duplicate(id, key);
+    if (copy) copies.push(copy);
   }
-  pendingKeys.set(id, m);
-}
-
-/**
- * Per design: each frame's updatedAt as the server last said, and the ones our own saves made. A
- * text edit started from an older stamp still goes through when only our own saves came after it
- * (two quick toolbar changes); one an agent made is refused (409).
- */
-const serverStamps = new Map<string, Map<string, number>>();
-const ownStamps = new Set<string>();
-function baseFor(id: string, key: string, base: number | undefined): number | undefined {
-  const now = serverStamps.get(id)?.get(key);
-  if (now === undefined || base === undefined) return base;
-  return now === base || ownStamps.has(`${id}|${key}|${now}`) ? now : base;
-}
-
-/** Saves go one after another, so a slow one never lands after a newer one. */
-const queues = new Map<string, Promise<void>>();
-
-/** A frame as it is after a change (deleted: undefined). */
-function applied(frame: DesignFrame | undefined, c: FrameChange): DesignFrame | undefined {
-  if (c.deleted) return undefined;
-  if (c.restore) return frame ?? { ...c.restore, updatedBy: 'owner', updatedAt: Date.now() };
-  if (!frame) return undefined;
-  const next: DesignFrame = { ...frame };
-  if (c.x !== undefined) next.x = c.x;
-  if (c.y !== undefined) next.y = c.y;
-  if (c.title !== undefined) next.title = c.title;
-  if (c.width !== undefined) next.width = c.width;
-  if (c.height !== undefined) next.height = c.height;
-  if (c.html !== undefined) {
-    next.html = c.html;
-    next.updatedBy = 'owner';
-  }
-  return next;
-}
-
-/**
- * The owner changed frames: shown at once, then saved. A text edit carries the frame's updatedAt it
- * started from; when an agent rewrote the frame meanwhile (409) the agent's version is kept and the
- * owner is told quietly. Resolves false when the change did not go through.
- */
-export function changeFrames(id: string, changes: FrameChange[]): Promise<boolean> {
-  const here = state.open[id];
-  if (!here || !changes.length) return Promise.resolve(true);
-  const byKey = new Map(here.frames.map((f) => [f.key, f]));
-  const sent = changes.map((c) => (c.html !== undefined && c.baseUpdatedAt === undefined ? { ...c, baseUpdatedAt: byKey.get(c.key)?.updatedAt } : c));
-  let frames = [...here.frames];
-  for (const c of sent) {
-    const at = frames.findIndex((f) => f.key === c.key);
-    const next = applied(at >= 0 ? frames[at] : undefined, c);
-    if (at >= 0 && next) frames[at] = next;
-    else if (at >= 0) frames.splice(at, 1);
-    else if (next) frames = [...frames, next];
-  }
-  set((s) => ({ open: { ...s.open, [id]: { ...s.open[id]!, frames } }, saving: s.saving + 1 }));
-  pruneDesignFiles(id);
-  const keys = sent.map((c) => c.key);
-  hold(id, keys, 1);
-  const run = async (): Promise<boolean> => {
-    try {
-      const body = sent.map((c) => (c.baseUpdatedAt !== undefined ? { ...c, baseUpdatedAt: baseFor(id, c.key, c.baseUpdatedAt) } : c));
-      const r = await apiRaw<DesignResponse & { frame?: DesignFrame }>('PATCH', `/api/designs/${encodeURIComponent(id)}/frames`, { frames: body } satisfies UpdateDesignFramesRequest);
-      hold(id, keys, -1);
-      if (r.status === 409) {
-        const theirs = r.json.frame;
-        historyOf(id).forgetHtml(theirs ? [theirs.key] : keys);
-        if (theirs) set((s) => (s.open[id] ? { open: { ...s.open, [id]: { ...s.open[id]!, frames: s.open[id]!.frames.map((f) => (f.key === theirs.key ? theirs : f)) } } } : {}));
-        toast({ title: 'This frame changed meanwhile', description: theirs ? `${theirs.title} shows the newer version now.` : 'The newer version is shown now.' });
-        await loadDesign(id, { fresh: true });
-        return false;
-      }
-      if (r.status >= 400 || r.json.error) throw new Error(r.json.error ?? `HTTP ${r.status}`);
-      for (const c of sent) {
-        const f = c.html !== undefined || c.restore ? r.json.frames.find((x) => x.key === c.key) : undefined;
-        if (f) ownStamps.add(`${id}|${f.key}|${f.updatedAt}`);
-      }
-      keepDesign(r.json, keys);
-      return true;
-    } catch (err) {
-      hold(id, keys, -1);
-      toast.error({ title: 'Could not save the change', description: (err as Error).message });
-      await loadDesign(id, { fresh: true });
-      return false;
-    } finally {
-      set((s) => ({ saving: s.saving - 1 }));
-    }
-  };
-  const p = (queues.get(id) ?? Promise.resolve()).then(run);
-  queues.set(
-    id,
-    p.then(() => undefined),
-  );
-  return p;
-}
-
-/** A copy of a frame beside it; resolves the copy's key. */
-export async function duplicateFrame(id: string, key: string): Promise<string | null> {
-  try {
-    await queues.get(id);
-    const r = await apiCall<DuplicateDesignFrameResponse>('POST', `/api/designs/${encodeURIComponent(id)}/frames/${encodeURIComponent(key)}/duplicate`);
-    keepDesign(r, [r.key]);
-    return r.key;
-  } catch (err) {
-    toast.error({ title: 'Could not duplicate the frame', description: (err as Error).message });
-    return null;
-  }
+  sync.pushCopies(id, copies);
+  return copies.map((c) => c.key);
 }
 
 /** Stores an image with the design; resolves how frames name it (`assets/<file>`). */
@@ -495,8 +386,8 @@ function pruneDesignFiles(designId: string): void {
       const cover = state.covers[designId];
       const kit = open?.kit ?? cover?.kit;
       if (!kit) return;
-      const texts = [kit.css, ...(open?.frames ?? []).map((f) => f.html), ...(cover?.frames ?? []).map((f) => f.html)];
-      fileCache.prune(designId, new Set(texts.flatMap((t) => designRefs(t))), kit.version);
+      const texts = [...(open?.frames ?? []).map((f) => f.html), ...(cover?.frames ?? []).map((f) => f.html)];
+      fileCache.prune(designId, new Set([...designRefs(kit.css, 'css'), ...texts.flatMap((t) => designRefs(t))]), kit.version);
     }, 5000),
   );
 }
@@ -506,21 +397,37 @@ export async function designFileUrl(designId: string, ref: string, kitVersion: s
   return (await designFile(designId, ref, kitVersion))?.url;
 }
 
-/** The addresses for every file the given html and css name; ones that fail are left out. */
-export async function resolveDesignFiles(designId: string, texts: string[], kitVersion: string): Promise<Map<string, string>> {
-  const refs = [...new Set(texts.flatMap((t) => designRefs(t)))];
-  const urls = await Promise.all(refs.map((r) => designFileUrl(designId, r, kitVersion)));
+/** The addresses for every file the given frames' html and the kit name; ones that fail are left out. */
+export async function resolveDesignFiles(designId: string, html: string[], kit: Pick<DesignKit, 'css' | 'version'>): Promise<Map<string, string>> {
+  const refs = [...new Set([...designRefs(kit.css, 'css'), ...html.flatMap((t) => designRefs(t))])];
+  const urls = await Promise.all(refs.map((r) => designFileUrl(designId, r, kit.version)));
   return new Map(refs.flatMap((r, i) => (urls[i] ? [[r, urls[i]!] as const] : [])));
 }
 
-/** A file as a data: URL, for a page that has to carry everything with it (an export). */
-export async function designFileDataUrl(designId: string, ref: string, kitVersion: string): Promise<string | undefined> {
-  const blob = (await designFile(designId, ref, kitVersion))?.blob;
-  if (!blob) return undefined;
+function dataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
+}
+
+/** A file as a data: URL, for a page that has to carry everything with it (an export). */
+export async function designFileDataUrl(designId: string, ref: string, kitVersion: string): Promise<string | undefined> {
+  const blob = (await designFile(designId, ref, kitVersion))?.blob;
+  return blob ? dataUrl(blob) : undefined;
+}
+
+/**
+ * An image from the web a frame draws, as a data: URL for an export: fetched by the conductor with
+ * the same checks as its renders (the export window never reaches the network). Throws, naming the
+ * image, when it cannot be had: an export never quietly leaves a hole where the artboard shows one.
+ */
+export async function outsideImageDataUrl(designId: string, url: string): Promise<string> {
+  try {
+    return await dataUrl(await fetchBlob(`/api/designs/${encodeURIComponent(designId)}/image?url=${encodeURIComponent(url)}`));
+  } catch (err) {
+    throw new Error(`The image ${url} could not be had for the export (${(err as Error).message}).`);
+  }
 }

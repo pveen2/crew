@@ -18,18 +18,18 @@ import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Spinner, Text
 import { navigate, pinFile, useApp } from '../store';
 import { mediaBlob } from '../media';
 import {
-  changeFrames,
   closeDesign,
+  commitStep,
   designFileUrl,
-  duplicateFrame,
+  duplicateFrames,
   fileUrls,
   frameCount,
   historyOf,
   renameDesign,
+  replayStep,
   uploadDesignAsset,
   useDesigns,
   DESIGNS_NEED_UPDATE,
-  type FrameChange,
 } from '../designs';
 import {
   SNAP_PX,
@@ -37,6 +37,8 @@ import {
   DesignViews,
   boundsOf,
   canvasFrameDocument,
+  clampCoord,
+  isArtboardKeyTarget,
   colorChoice,
   fitView,
   frameAt,
@@ -96,23 +98,6 @@ const pick = (f: DesignFrame, fields: (keyof FrameState)[]): FrameState => {
   for (const k of fields) if (k !== 'key' && k !== 'frame') (out as unknown as Record<string, unknown>)[k] = f[k as keyof DesignFrame];
   return out;
 };
-
-/** A history side as the changes that bring the design to it. */
-function changesFor(states: FrameState[]): FrameChange[] {
-  return states.map((s) => {
-    if (s.frame === null) return { key: s.key, deleted: true };
-    if (s.frame) {
-      const { updatedAt: _a, updatedBy: _b, ...restore } = s.frame;
-      return { key: s.key, restore };
-    }
-    const c: FrameChange = { key: s.key };
-    if (s.x !== undefined) c.x = s.x;
-    if (s.y !== undefined) c.y = s.y;
-    if (s.title !== undefined) c.title = s.title;
-    if (s.html !== undefined) c.html = s.html;
-    return c;
-  });
-}
 
 /** Keeps the pointer's moves coming while it is held, also outside the artboard. */
 function capture(e: ReactPointerEvent<HTMLElement>): void {
@@ -238,6 +223,13 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
     [applyView],
   );
 
+  // Opening a design (from the sidebar, ⌘K, a card in a chat) puts the focus on its artboard, where
+  // its shortcuts work; the row or the button that opened it keeps none of them.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.closest('.pane-chat-beside, input, textarea, [contenteditable="true"]')) viewportRef.current?.focus({ preventScroll: true });
+  }, [id]);
+
   // First open: everything in view (a design seen before this session opens where it was left).
   const fitted = useRef(views.has(id));
   useLayoutEffect(() => {
@@ -274,22 +266,20 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   // ---------------------------------------------------------------------------
   // Changes, through the history
 
-  /** Makes a change and keeps it for ⌘Z. */
+  /** Makes a change and keeps it for ⌘Z (designs.ts saves it, and ties the step to what its save wrote). */
   const commit = useCallback(
     (step: HistoryStep) => {
-      history.push(step);
-      void changeFrames(id, changesFor(step.after));
+      void commitStep(id, step);
     },
-    [history, id],
+    [id],
   );
 
   const replay = useCallback(
     (back: boolean) => {
       commitEditingRef.current();
-      const step = back ? history.undo() : history.redo();
-      if (!step) return;
+      if (!(back ? history.canUndo : history.canRedo)) return;
       setInner(null);
-      void changeFrames(id, changesFor(back ? step.before : step.after));
+      void replayStep(id, back);
     },
     [history, id],
   );
@@ -330,8 +320,12 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
       for (const [key, p] of to) {
         const f = byKey.get(key);
         if (!f || (f.x === p.x && f.y === p.y)) continue;
+        // Kept on the artboard: the conductor takes no place past DESIGN_LIMITS.coord.
+        const x = clampCoord(p.x);
+        const y = clampCoord(p.y);
+        if (f.x === x && f.y === y) continue;
         before.push({ key, x: f.x, y: f.y });
-        after.push({ key, x: Math.round(p.x), y: Math.round(p.y) });
+        after.push({ key, x, y });
       }
       if (after.length) commit({ label, before, after });
     },
@@ -351,18 +345,10 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   }, [commit, frames, replay]);
 
   const duplicateSelected = useCallback(async () => {
-    const keys = [...selectedRef.current];
-    const made: string[] = [];
-    for (const key of keys) {
-      const copy = await duplicateFrame(id, key);
-      if (copy) made.push(copy);
-    }
-    if (!made.length) return;
-    // Undo takes the copies off again; redo puts them back as they were made.
-    const copies = made.map((k) => framesRef.current.find((f) => f.key === k)).filter((f): f is DesignFrame => Boolean(f));
-    history.push({ label: 'Duplicate', before: copies.map((f) => ({ key: f.key, frame: null })), after: copies.map((f) => ({ key: f.key, frame: f })) });
-    setSelected(new Set(made));
-  }, [history, id]);
+    // Undo takes the copies off again (while no one changed them); redo puts them back as they were made.
+    const made = await duplicateFrames(id, [...selectedRef.current]);
+    if (made.length) setSelected(new Set(made));
+  }, [id]);
 
   const tidy = useCallback(() => {
     moveFrames(tidyLayout(frames), 'Tidy up');
@@ -402,13 +388,13 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isField(e.target) || overlayOpen()) return;
-      if ((e.target as Element | null)?.closest?.('.pane-chat-beside')) return;
+      // Every artboard shortcut only with the focus on the design (or nowhere): ⌘Z, ⌘A, ⌘D or a
+      // Backspace in the sidebar, a menu, a toast or the chat beside it is theirs, not the artboard's.
+      // Opening a design puts the focus on its artboard, so they work from the start.
+      if (!isArtboardKeyTarget(e.target, document)) return;
       const mod = isModKey(e);
       const key = e.key.toLowerCase();
       const sel = selectedRef.current;
-      // Deleting and nudging only with the focus on the design (or nowhere): a Backspace in the
-      // sidebar, the rail or a toast must not take frames off.
-      const onDesign = e.target === document.body || Boolean((e.target as Element | null)?.closest?.('.pane-design'));
       if (e.code === 'Space' && !mod && !(e.target as Element | null)?.closest?.('button, a, [role="button"]')) {
         e.preventDefault();
         setSpaceHeld(true);
@@ -463,13 +449,13 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
         fitSelection();
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current && onDesign) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current) {
         e.preventDefault();
         deleteSelected();
         return;
       }
       const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-      if (step && sel.size && !mod && onDesign) {
+      if (step && sel.size && !mod) {
         e.preventDefault();
         const by = e.shiftKey ? 10 : 1;
         moveFrames(new Map([...sel].flatMap((k) => (byKey.get(k) ? [[k, { x: byKey.get(k)!.x + step[0]! * by, y: byKey.get(k)!.y + step[1]! * by }] as const] : []))), 'Nudge');
@@ -996,7 +982,7 @@ const FrameView = memo(function FrameView({
       page.kit !== kit.version + kit.css ||
       (page.missing.length > 0 && page.missing.some((r) => files.has(r))));
   if (outdated) {
-    const missing = [...designRefs(frame.html), ...designRefs(kit.css)].filter((r) => !files.has(r));
+    const missing = [...designRefs(frame.html), ...designRefs(kit.css, 'css')].filter((r) => !files.has(r));
     shown.set(frame.key, frame.html);
     setPage({ srcDoc: canvasFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css, rev: (page?.rev ?? 0) + 1 });
   }

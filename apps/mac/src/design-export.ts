@@ -1,20 +1,28 @@
 // Exporting frames as PNGs at their real pixel size. In the Mac app the page is drawn by Electron
 // itself, offscreen at a scale of 1 (main.cjs, crew:render-design-frame), so fonts and images come
 // out exactly as on the artboard. In a browser (the web app) the page is drawn into a canvas
-// through an SVG foreignObject. Either way the page carries its files with it as
-// data: URLs, so nothing has to be fetched while it is drawn.
+// through an SVG foreignObject. Either way the page carries its files with it as data: URLs, so
+// nothing has to be fetched while it is drawn: the design's images and the kit's files, and the
+// images from the web the frame shows, fetched for it by the conductor (as for its renders).
 
 import type { DesignFrame, DesignKit } from '@crew/protocol';
-import { designFrameDocument, designRefs } from '@crew/protocol';
-import { designFileDataUrl } from './designs';
-import { designZipName, frameFileName } from './design-canvas';
+import { designOutsideImages, designRefs, resolveOutsideImages } from '@crew/protocol';
+import { designFileDataUrl, outsideImageDataUrl } from './designs';
+import { canvasFrameDocument, designZipName, frameFileName } from './design-canvas';
 
-/** The frame's page with every `assets/…` and `kit/…` file inside it. */
+/**
+ * The frame's page with every file inside it: `assets/…` and `kit/…` files, and the images from the
+ * web it draws. One that cannot be had fails the export, naming it, rather than leaving a hole.
+ */
 async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit): Promise<string> {
-  const refs = [...new Set([...designRefs(frame.html), ...designRefs(kit.css)])];
-  const urls = await Promise.all(refs.map((r) => designFileDataUrl(designId, r, kit.version)));
-  const map = new Map(refs.map((r, i) => [r, urls[i]]));
-  return designFrameDocument(frame, kit, (ref) => map.get(ref));
+  const refs = [...new Set([...designRefs(frame.html), ...designRefs(kit.css, 'css')])];
+  const outside = [...new Set([...designOutsideImages(frame.html), ...designOutsideImages(kit.css, 'css')])];
+  const [urls, images] = await Promise.all([Promise.all(refs.map((r) => designFileDataUrl(designId, r, kit.version))), Promise.all(outside.map((u) => outsideImageDataUrl(designId, u)))]);
+  const files = new Map(refs.map((r, i) => [r, urls[i]]));
+  const web = new Map(outside.map((u, i) => [u, images[i]!]));
+  const inline = (text: string, kind: 'html' | 'css') => resolveOutsideImages(text, (u) => web.get(u), kind);
+  // As the artboard draws it (no nested pages), with every address inside the page.
+  return canvasFrameDocument({ ...frame, html: inline(frame.html, 'html') }, { css: inline(kit.css, 'css') }, (ref) => files.get(ref));
 }
 
 /** One frame as a PNG of exactly width × height pixels. */

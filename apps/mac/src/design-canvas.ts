@@ -4,7 +4,7 @@
 // frames store. Frames are placed freely; rows only come back with Tidy up.
 
 import type { DesignFrame, DesignKit, DesignKitChoice } from '@crew/protocol';
-import { designFrameDocument } from '@crew/protocol';
+import { DESIGN_LIMITS, designFrameDocument, withoutNestedPages } from '@crew/protocol';
 
 export const FRAME_GAP = 96;
 export const ROW_GAP = 600;
@@ -65,6 +65,11 @@ export function tidyLayout(frames: readonly (Placed & Pick<DesignFrame, 'row'>)[
     y += Math.max(...row.map((f) => f.height)) + ROW_GAP;
   }
   return out;
+}
+
+/** A place on the artboard as the conductor takes it: whole, and at most DESIGN_LIMITS.coord from the origin. */
+export function clampCoord(value: number): number {
+  return Math.max(-DESIGN_LIMITS.coord, Math.min(DESIGN_LIMITS.coord, Math.round(value)));
 }
 
 export function clampZoom(zoom: number): number {
@@ -137,6 +142,16 @@ export class DesignViews {
       /* storage unavailable: the views last for this session */
     }
   }
+}
+
+/**
+ * Where the artboard's shortcuts apply: the design's pane (not the chat beside it), or nowhere in
+ * particular (the page itself). Never a sidebar row, a menu, a popover or the chat's composer.
+ */
+export function isArtboardKeyTarget(target: EventTarget | null, doc: Pick<Document, 'body' | 'documentElement'>): boolean {
+  const el = target as Element | null;
+  if (!el || el === doc.body || el === doc.documentElement) return true;
+  return Boolean(el.closest?.('.pane-design')) && !el.closest?.('.pane-chat-beside');
 }
 
 /** Fits a box into the viewport, never past 100% so small frames stay sharp. */
@@ -262,92 +277,9 @@ function dedupeGuides(guides: Guide[]): Guide[] {
 }
 
 // ---------------------------------------------------------------------------
-// The owner's history: moves, renames, text and photo edits, deletes, in one list
+// The owner's history (design-sync.ts, where saves and answers are put in order with it)
 
-/** One frame's fields before or after a change; `frame: null` means it was not on the design. */
-export interface FrameState {
-  key: string;
-  x?: number;
-  y?: number;
-  title?: string;
-  html?: string;
-  /** For a delete or its undo: the whole frame, or null when it is gone. */
-  frame?: DesignFrame | null;
-}
-
-export interface HistoryStep {
-  label: string;
-  before: FrameState[];
-  after: FrameState[];
-}
-
-/** Undo and redo for one design. A frame an agent rewrote drops the steps that would undo its html. */
-export class DesignHistory {
-  private done: HistoryStep[] = [];
-  private undone: HistoryStep[] = [];
-  private readonly limit: number;
-  constructor(limit = 200) {
-    this.limit = limit;
-  }
-
-  push(step: HistoryStep): void {
-    this.done.push(step);
-    if (this.done.length > this.limit) this.done.shift();
-    this.undone = [];
-  }
-
-  undo(): HistoryStep | undefined {
-    const step = this.done.pop();
-    if (step) this.undone.push(step);
-    return step;
-  }
-
-  redo(): HistoryStep | undefined {
-    const step = this.undone.pop();
-    if (step) this.done.push(step);
-    return step;
-  }
-
-  get canUndo(): boolean {
-    return this.done.length > 0;
-  }
-
-  get canRedo(): boolean {
-    return this.undone.length > 0;
-  }
-
-  /** Someone else (an agent, a teammate) wrote these frames: undoing an older text edit would overwrite their work. */
-  forgetHtml(keys: readonly string[]): void {
-    const hit = (s: HistoryStep) => s.before.concat(s.after).some((f) => keys.includes(f.key) && (f.html !== undefined || f.frame !== undefined));
-    this.done = this.done.filter((s) => !hit(s));
-    this.undone = this.undone.filter((s) => !hit(s));
-  }
-}
-
-/**
- * The frames someone else changed between two states from the server: html this app instance did
- * not write (a new updatedAt that is not one of its own saves), or a frame put on or taken off by
- * someone else. `before` is each frame's updatedAt as last seen (undefined: the first load, nothing
- * to compare); `ours` are keys this instance itself just changed (its own delete, duplicate). Their
- * html steps leave this instance's undo history (DesignHistory.forgetHtml); moves stay undoable.
- */
-export function framesChangedElsewhere(
-  before: ReadonlyMap<string, number> | undefined,
-  after: readonly Pick<DesignFrame, 'key' | 'updatedAt'>[],
-  own: (key: string, updatedAt: number) => boolean,
-  ours: ReadonlySet<string> = new Set(),
-): string[] {
-  if (!before) return [];
-  const out: string[] = [];
-  const now = new Set<string>();
-  for (const f of after) {
-    now.add(f.key);
-    if (ours.has(f.key)) continue;
-    if (before.get(f.key) !== f.updatedAt && !own(f.key, f.updatedAt)) out.push(f.key);
-  }
-  for (const key of before.keys()) if (!now.has(key) && !ours.has(key)) out.push(key);
-  return out;
-}
+export { DesignHistory, framesChangedElsewhere, type FrameState, type HistoryStep } from './design-sync.ts';
 
 // ---------------------------------------------------------------------------
 // The text toolbar's choices
@@ -401,11 +333,18 @@ export function designFilePath(designId: string, ref: string): string | null {
  * frame would otherwise show a file of this Mac on the artboard (the app itself is a file: page).
  */
 export const CANVAS_FRAME_CSP =
-  "default-src 'none'; img-src blob: data: https:; media-src blob: data: https:; font-src blob: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; img-src blob: data: https:; media-src blob: data: https:; font-src blob: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-/** A frame's page for an iframe in the app (the artboard, a cover), with CANVAS_FRAME_CSP in front. */
+/**
+ * A frame's page for an iframe in the app (the artboard, a cover) or an export, with CANVAS_FRAME_CSP
+ * in front and without nested pages: a policy keeps out a nested page that loads something, not an
+ * <iframe srcdoc>, so none is drawn at all (an owner's edit saves the frame without them).
+ */
 export function canvasFrameDocument(frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: Pick<DesignKit, 'css'>, resolve: (ref: string) => string | undefined): string {
-  return designFrameDocument(frame, kit, resolve).replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`);
+  return designFrameDocument({ ...frame, html: withoutNestedPages(frame.html) }, kit, resolve).replace(
+    '<head>',
+    `<head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -419,13 +358,20 @@ interface CachedFile {
   url?: string;
 }
 
+/** Revoked blob: URLs still read back as their names (a page not rebuilt yet may show one), up to this many. */
+const NAMES_MAX = 2000;
+/** Files the server does not have, remembered up to this many. */
+const MISSES_MAX = 500;
+
 /**
  * Frames' files by design: fetched once each and given a blob: URL, which is let go (revoked) when
  * nothing on screen shows the design any more (a while after the last view of it lets go: the chat
  * opening beside it remounts the canvas), and, while it is shown, when no frame and not the kit
  * names the file any more. A file the server does not have (404) is not asked for again: a kit file
- * per kit version, an image (named by its bytes) at all. Every URL ever handed out stays known by
- * its name, so a frame's html read back from the page never keeps a URL, even a revoked one.
+ * per kit version, an image (named by its bytes) at all. A URL is handed out only while its file is
+ * kept: one let go while it was on its way is fetched again for a view that still holds the design,
+ * never handed out revoked. URLs read back as their names (so a frame's html read from the page
+ * never keeps one) for a long while after, but not for ever.
  */
 export class DesignFileCache {
   /** blob: URL → the `assets/…` or `kit/…` name it stood for. */
@@ -451,11 +397,21 @@ export class DesignFileCache {
     return `${scope}|${designId}|${ref}${ref.startsWith('kit/') ? `|${kitVersion}` : ''}`;
   }
 
+  private remember(url: string, ref: string): void {
+    this.names.set(url, ref);
+    if (this.names.size <= NAMES_MAX) return;
+    const live = new Set([...this.entries.values()].map((e) => e.url));
+    for (const old of this.names.keys()) {
+      if (this.names.size <= NAMES_MAX) break;
+      if (!live.has(old)) this.names.delete(old);
+    }
+  }
+
   /** A file with its blob: URL, fetched the first time; undefined when it cannot be had. */
-  get(scope: string, designId: string, ref: string, kitVersion: string): Promise<{ blob: Blob; url: string } | undefined> {
+  async get(scope: string, designId: string, ref: string, kitVersion: string, tries = 2): Promise<{ blob: Blob; url: string } | undefined> {
     const path = designFilePath(designId, ref);
     const key = this.key(scope, designId, ref, kitVersion);
-    if (!path || this.misses.has(key)) return Promise.resolve(undefined);
+    if (!path || this.misses.has(key)) return undefined;
     let entry = this.entries.get(key);
     if (!entry) {
       const e: CachedFile = {
@@ -464,7 +420,7 @@ export class DesignFileCache {
         kitVersion: ref.startsWith('kit/') ? kitVersion : null,
         file: this.deps.fetch(path).then((blob) => {
           const url = this.deps.createUrl(blob);
-          this.names.set(url, ref);
+          this.remember(url, ref);
           // Let go before it arrived: not kept.
           if (this.entries.get(key) !== e) this.deps.revokeUrl(url);
           else e.url = url;
@@ -473,15 +429,25 @@ export class DesignFileCache {
       };
       e.file.catch((err: Error) => {
         if (this.entries.get(key) === e) this.entries.delete(key);
-        if (/\bHTTP 404\b/.test(err.message)) this.misses.add(key);
+        if (/\bHTTP 404\b/.test(err.message)) {
+          this.misses.add(key);
+          if (this.misses.size > MISSES_MAX) this.misses.delete(this.misses.values().next().value!);
+        }
       });
       this.entries.set(key, e);
       entry = e;
     }
-    return entry.file.catch((err: Error) => {
-      console.warn(`[designs] ${ref}: ${err.message}`);
+    let got: { blob: Blob; url: string };
+    try {
+      got = await entry.file;
+    } catch (err) {
+      console.warn(`[designs] ${ref}: ${(err as Error).message}`);
       return undefined;
-    });
+    }
+    if (this.entries.get(key) === entry) return got;
+    // Let go while it was on its way (its URL is revoked): again, for a view that still shows the design.
+    if (tries > 0 && (this.holds.get(designId)?.count ?? 0) > 0) return this.get(scope, designId, ref, kitVersion, tries - 1);
+    return undefined;
   }
 
   /** A view shows this design's files until the function it answers is called. */
@@ -498,7 +464,9 @@ export class DesignFileCache {
       if (h.count > 0) return;
       const gen = ++h.gen;
       this.deps.later(() => {
-        if (h.count === 0 && h.gen === gen) this.release(designId, () => false);
+        if (h.count !== 0 || h.gen !== gen) return;
+        this.release(designId, () => false);
+        this.holds.delete(designId);
       }, this.graceMs);
     };
   }
@@ -519,6 +487,11 @@ export class DesignFileCache {
   /** Files held right now (for tests). */
   get size(): number {
     return this.entries.size;
+  }
+
+  /** Names and misses remembered (for tests). */
+  get remembered(): { names: number; misses: number; holds: number } {
+    return { names: this.names.size, misses: this.misses.size, holds: this.holds.size };
   }
 }
 

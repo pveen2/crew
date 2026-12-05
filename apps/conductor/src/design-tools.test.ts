@@ -30,7 +30,7 @@ function setupDesigns() {
   return { root, designs, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-function setup(opts: { canReadDrafts?: boolean; render?: DesignToolDeps['render'] } = {}) {
+function setup(opts: { canReadDrafts?: boolean; render?: DesignToolDeps['render']; webAccess?: boolean } = {}) {
   const base = setupDesigns();
   const workdir = join(base.root, 'work');
   mkdirSync(join(workdir, 'drafts'), { recursive: true });
@@ -45,7 +45,8 @@ function setup(opts: { canReadDrafts?: boolean; render?: DesignToolDeps['render'
       saved.set(name, data);
       return `attachments/${name}`;
     },
-    render: opts.render ?? (async (jobs) => jobs.map(() => PNG)),
+    render: opts.render ?? (async (jobs) => ({ shots: jobs.map(() => PNG), pages: jobs.map(() => ({ leftOut: [], failed: [] })) })),
+    webAccess: opts.webAccess ?? true,
     announce: (design, frames) => announced.push({ design, frames }),
   };
   const ctx = { threadId: THREAD, workdir, canReadDrafts: opts.canReadDrafts ?? true };
@@ -178,6 +179,56 @@ describe('Design tools', () => {
     }
   });
 
+  it('reads a page with one tokenising pass: "<body>" in a CSS string, a body\'s own class and style, a title with "&quot;" in it', async () => {
+    const s = setup();
+    try {
+      mkdirSync(join(s.workdir, 'drafts', 'q'), { recursive: true });
+      writeFileSync(join(s.workdir, 'drafts', 'q', 'hero.png'), PNG);
+      const page =
+        `<!doctype html><html><head><title>Say &amp;quot;hi&amp;quot; &amp; go</title><style>.x::before{content:"<body>"}</style><!-- <body class="no"> --></head>` +
+        `<body class="dark" style="background:#000;display:flex" onload="x()"><p class="x">Hi</p><img srcset="hero.png 2x"></body></html>`;
+      writeFileSync(join(s.workdir, 'drafts', 'q', 'a.html'), page);
+      assert.equal(pageMeta(page).title, 'Say &quot;hi&quot; & go');
+      const put = await s.run('put_design_frames', { title: 'Q', frames: [{ key: 'a', row: 'r', width: 200, height: 200, file: 'drafts/q/a.html' }] });
+      const design = s.designs.get(put.json.design.id)!;
+      const f = design.frames[0]!;
+      // The title as written, decoded once; the CSS with "<body>" in it kept whole; the body's class and style on a wrapper.
+      assert.equal(f.title, 'Say &quot;hi&quot; & go');
+      assert.match(f.html, /^<style>\.x::before\{content:"<body>"\}<\/style>\n<div data-crew-body class="dark" style="background:#000;display:flex">\n<p class="x">Hi<\/p>/);
+      assert.doesNotMatch(f.html, /onload|class="no"/);
+      // A srcset-only local image is stored with the design too.
+      assert.match(f.html, /srcset="assets\/hero-[0-9a-f]{12}\.png 2x"/);
+      // And round-trips: saved as a page and put again, nothing changes (title included).
+      await s.run('get_design', { design: design.id, saveTo: 'drafts/q2' });
+      const saved = readFileSync(join(s.workdir, 'drafts', 'q2', 'a.html'), 'utf8');
+      assert.equal(pageMeta(saved).title, f.title);
+      await s.run('put_design_frames', { design: design.id, frames: [{ file: 'drafts/q2/a.html' }] });
+      const back = s.designs.get(design.id)!.frames[0]!;
+      assert.equal(back.html, f.html);
+      assert.equal(back.title, f.title);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('stores local images wherever a browser would load one: SrC=, srcset candidates, svg hrefs, posters, image-set()', async () => {
+    const s = setup();
+    try {
+      mkdirSync(join(s.workdir, 'drafts', 'm'), { recursive: true });
+      for (const n of ['a', 'b', 'c', 'd', 'e', 'f']) writeFileSync(join(s.workdir, 'drafts', 'm', `${n}.png`), PNG);
+      const html =
+        '<img SrC=a.png><img srcset="b.png 1x, c.png 2x"><svg><image xlink:href="d.png"/></svg><video poster="e.png"></video>' +
+        '<div style="background:image-set(&quot;f.png&quot; 1x)"></div><a href="a.png">a link is not an image</a>';
+      writeFileSync(join(s.workdir, 'drafts', 'm', 'p.html'), `<body>${html}</body>`);
+      const put = await s.run('put_design_frames', { title: 'M', frames: [{ key: 'p', row: 'r', title: 't', width: 100, height: 100, file: 'drafts/m/p.html' }] });
+      const out = s.designs.get(put.json.design.id)!.frames[0]!.html;
+      assert.equal(designRefs(out).length, 6);
+      assert.match(out, /<a href="a\.png">/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   it('refuses images that lead nowhere or outside, and leaves no empty design behind', async () => {
     const s = setup();
     try {
@@ -246,7 +297,7 @@ describe('Design tools', () => {
     const s = setup({
       render: async (jobs) => {
         jobsSeen.push(...jobs.map((j) => ({ scale: j.scale, format: j.format })));
-        return jobs.map(() => PNG);
+        return { shots: jobs.map(() => PNG), pages: jobs.map(() => ({ leftOut: [], failed: [] })) };
       },
     });
     try {
@@ -263,6 +314,27 @@ describe('Design tools', () => {
       assert.equal(s.saved.size, 2);
       assert.match(out.json.frames[0].file, /^attachments\/design-small-[0-9a-f]{10}\.png$/);
       await assert.rejects(s.run('render_design', { design: d.id, keys: ['nope'] }), /No frame nope/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('tells an agent without web access which images from the web its render left out, and why; and which failed', async () => {
+    const s = setup({
+      webAccess: false,
+      render: async (jobs) => ({
+        shots: jobs.map(() => PNG),
+        pages: jobs.map(() => ({ leftOut: ['https://cdn.example/a.png'], failed: [{ url: 'https://cdn.example/b.png', why: 'It did not come in time.' }] })),
+      }),
+    });
+    try {
+      const d = s.designs.create('D', THREAD);
+      s.designs.putFrames(d.id, [{ key: 'a', row: 'r', title: 't', width: 400, height: 400, html: '<img src="https://cdn.example/a.png">' }]);
+      const out = await s.run('render_design', { design: d.id });
+      const web = out.json.frames[0].imagesFromTheWeb;
+      assert.deepEqual(web.leftOut, ['https://cdn.example/a.png']);
+      assert.match(web.why, /no web access/);
+      assert.deepEqual(web.failed, [{ url: 'https://cdn.example/b.png', why: 'It did not come in time.' }]);
     } finally {
       s.cleanup();
     }

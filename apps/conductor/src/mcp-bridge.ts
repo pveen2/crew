@@ -423,7 +423,9 @@ if (HAS_DESIGNS) {
         design: designRef,
         keys: z.array(frameKey).min(1).max(8).optional().describe('Default: every frame (at most 8).'),
       },
-      annotations: local,
+      // Not read-only: it saves PNGs in attachments/. Open world: with web access it fetches the
+      // frames' images from the web. Saving the same render again writes the same file.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     forward('render_design'),
   );

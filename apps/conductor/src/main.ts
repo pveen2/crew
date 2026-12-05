@@ -12,9 +12,15 @@ import { costOf, loadPrices, onPrices } from './pricing.ts';
 import { startServer } from './server.ts';
 import { accessEnabled } from './access.ts';
 import { startTeamSync } from './team-sync.ts';
+import { renderSafetyNet } from './design-render.ts';
 
 // The team may sit in another repo without Crew's packages installed.
 resolveTeamImportsFrom(import.meta.url);
+
+// A promise rejection nobody handled still ends the conductor, as Node does by default: a bug that
+// leaves turns or the database in a state no one checked should not run on. The exception is a
+// design render, whose failures belong to the request that asked for it (design-render.ts).
+process.on('unhandledRejection', renderSafetyNet);
 
 ensureDirs();
 

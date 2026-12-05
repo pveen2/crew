@@ -15,9 +15,9 @@
 // Without a design/ folder Crew's plain default kit is used: system fonts, a few neutral colours.
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { extname, join, sep } from 'node:path';
-import { DESIGN_FILE, type DesignKit, type DesignKitChoice } from '@crew/protocol';
+import { DESIGN_FILE, designRefs, type DesignKit, type DesignKitChoice } from '@crew/protocol';
 
 /** What a kit file may be, by extension: fonts, images and the stylesheet. */
 export const KIT_FILE_TYPES: Record<string, string> = {
@@ -66,12 +66,17 @@ export interface LoadedDesignKit {
 
 const cache = new Map<string, { key: string; loaded: LoadedDesignKit }>();
 
-/** The kit of the team at `teamRoot` (cached until one of its files changes). */
+/**
+ * The kit of the team at `teamRoot` (cached until one of its files changes). The design/ folder,
+ * kit.css, kit.json and every file they name must really be inside the team folder: a link that
+ * leads out of it (to another folder of this machine) is not followed.
+ */
 export function loadDesignKit(teamRoot: string): LoadedDesignKit {
   let dir: string | null = null;
   try {
-    const candidate = join(realpathSync(teamRoot), 'design');
-    if (existsSync(join(candidate, 'kit.css'))) dir = realpathSync(candidate);
+    const root = realpathSync(teamRoot);
+    const real = realpathSync(join(root, 'design'));
+    if (real.startsWith(root + sep) && containedFile(real, 'kit.css')) dir = real;
   } catch {
     dir = null;
   }
@@ -114,57 +119,91 @@ function statKey(dir: string, refs: string[]): string {
 
 /** The `kit/<file>` names in rewritten kit css, without the `kit/`. */
 function kitRefs(css: string): string[] {
-  return [...new Set([...css.matchAll(/url\(\s*["']?kit\/([^"')\s]+)["']?\s*\)/g)].map((m) => m[1]!))];
+  return designRefs(css, 'css')
+    .filter((r) => r.startsWith('kit/'))
+    .map((r) => r.slice('kit/'.length));
 }
 
 function hash(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-/** A file inside dir by a DESIGN_FILE name: a real file there (links followed must stay inside), or undefined. */
-function kitPath(dir: string, name: string): string | undefined {
-  if (!DESIGN_FILE.test(name) || name.split('/').some((p) => p === '.' || p === '..')) return undefined;
-  if (!KIT_FILE_TYPES[extname(name).toLowerCase()]) return undefined;
+/** A plain file inside dir (links followed must stay inside), by its real path, or undefined. */
+function containedFile(dir: string, name: string): string | undefined {
   try {
     const real = realpathSync(join(dir, name));
-    if (!real.startsWith(dir + sep)) return undefined;
-    const st = lstatSync(real);
-    if (!st.isFile() || st.size > MAX_KIT_FILE) return undefined;
+    if (!real.startsWith(dir + sep) || !statSync(real).isFile()) return undefined;
     return real;
   } catch {
     return undefined;
   }
 }
 
-function readText(file: string, warnings: string[]): string {
+/** A file inside dir by a DESIGN_FILE name: a real file there (links followed must stay inside), or undefined. */
+function kitPath(dir: string, name: string): string | undefined {
+  if (!DESIGN_FILE.test(name) || name.split('/').some((p) => p === '.' || p === '..')) return undefined;
+  if (!KIT_FILE_TYPES[extname(name).toLowerCase()]) return undefined;
+  return containedFile(dir, name);
+}
+
+/**
+ * At most `max` bytes of a file found by its real path: opened without following a link (one put
+ * there since it was checked is refused), and read no further than the cap even if it grew.
+ */
+function readCapped(real: string, max: number): Buffer | undefined {
+  let fd: number;
   try {
-    const st = statSync(file);
-    if (st.size > MAX_KIT_TEXT) {
-      warnings.push(`${file} is larger than ${MAX_KIT_TEXT} bytes and was left out.`);
-      return '';
-    }
-    return readFileSync(file, 'utf8');
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
+    return undefined;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > max) return undefined;
+    const buf = Buffer.alloc(st.size);
+    let off = 0;
+    while (off < buf.length) {
+      const n = readSync(fd, buf, off, buf.length - off, off);
+      if (!n) break;
+      off += n;
+    }
+    return buf.subarray(0, off);
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** kit.css or kit.json, if it is a plain file inside design/ within the size cap. */
+function readText(dir: string, name: string, warnings: string[]): string {
+  const real = containedFile(dir, name);
+  if (!real) return '';
+  const data = readCapped(real, MAX_KIT_TEXT);
+  if (!data) {
+    warnings.push(`design/${name} is larger than ${MAX_KIT_TEXT} bytes (or could not be read) and was left out.`);
     return '';
   }
+  return data.toString('utf8');
 }
 
 function readKit(dir: string): LoadedDesignKit {
   const warnings: string[] = [];
-  const rawCss = readText(join(dir, 'kit.css'), warnings);
+  const rawCss = readText(dir, 'kit.css', warnings);
   const css = rewriteKitUrls(rawCss, warnings);
-  const jsonText = existsSync(join(dir, 'kit.json')) ? readText(join(dir, 'kit.json'), warnings) : '';
+  const jsonText = readText(dir, 'kit.json', warnings);
   const given = parseKitJson(jsonText, warnings);
   const derived = deriveChoices(css);
   // The version covers everything that changes how a frame looks: the css, the toolbar and the files.
   const h = createHash('sha256').update(css).update('\0').update(jsonText);
   for (const ref of kitRefs(css)) {
     const p = kitPath(dir, ref);
-    if (!p) {
+    const data = p ? readCapped(p, MAX_KIT_FILE) : undefined;
+    if (!data) {
       warnings.push(`design/kit.css names ${ref}, which is not a font or image file in design/.`);
       continue;
     }
-    h.update('\0').update(ref).update('\0').update(readFileSync(p));
+    h.update('\0').update(ref).update('\0').update(data);
   }
   for (const w of warnings) console.warn(`[design kit] ${w}`);
   return {
@@ -179,8 +218,8 @@ function readKit(dir: string): LoadedDesignKit {
     warnings,
     file(name) {
       const p = kitPath(dir, name);
-      if (!p) return undefined;
-      return { mime: KIT_FILE_TYPES[extname(name).toLowerCase()]!, data: readFileSync(p) };
+      const data = p ? readCapped(p, MAX_KIT_FILE) : undefined;
+      return data ? { mime: KIT_FILE_TYPES[extname(name).toLowerCase()]!, data } : undefined;
     },
   };
 }

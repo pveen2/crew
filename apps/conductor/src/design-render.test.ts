@@ -6,15 +6,28 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { inflateSync } from 'node:zlib';
 import { defaultKit } from '@crew/sdk/design-kit';
-import { chromePath, fetchImage, pageServer, privateAddress, privateHost, renderFrames } from './design-render.ts';
+import {
+  RenderBusyError,
+  RenderError,
+  chromePath,
+  fetchImage,
+  pageServer,
+  privateAddress,
+  privateHost,
+  renderFrames,
+  renderQueued,
+  renderableHtml,
+  sniffWebImage,
+  type FetchedImage,
+} from './design-render.ts';
 
 const RED = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
 
@@ -53,6 +66,37 @@ function decodePng(buf: Buffer): { width: number; height: number; at(x: number, 
     }
   }
   return { width, height, at: (x, y) => [...out.subarray((y * width + x) * bpp, (y * width + x) * bpp + 3)] as [number, number, number] };
+}
+
+const RENDER_MODULE = JSON.stringify(new URL('./design-render.ts', import.meta.url).href);
+
+/** Runs a script as a stand-in conductor; answers its exit code and output. */
+function runScript(script: string, env: NodeJS.ProcessEnv = process.env): Promise<{ code: number | null; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => (out += c));
+    child.stderr.on('data', (c) => (err += c));
+    child.on('exit', (code) => resolve({ code, out, err }));
+  });
+}
+
+/** A program standing in for Chrome: `body` is a shell script. */
+function fakeChrome(dir: string, body: string): string {
+  const file = join(dir, 'chrome');
+  writeFileSync(file, `#!/bin/sh\n${body}\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+async function processes(): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const p = spawn('ps', ['-axww', '-o', 'command='], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    p.stdout.on('data', (c) => (out += c));
+    p.on('exit', () => resolve(out));
+  });
 }
 
 async function listen(server: Server): Promise<number> {
@@ -148,6 +192,156 @@ describe('Images from the web', () => {
   });
 });
 
+describe('Images from the web: what comes in', () => {
+  it('takes only bytes that are an image, whatever the server says they are', async () => {
+    const web = createServer((req, res) => {
+      if (req.url === '/page.png') return res.writeHead(200, { 'content-type': 'image/png' }).end('<html><script>x</script></html>');
+      if (req.url === '/svg.png') return res.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg"/>');
+      res.writeHead(200, { 'content-type': 'image/jpeg' }).end(RED);
+    });
+    const port = await listen(web);
+    const opts = { plainHttp: true, lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowAddress: () => true };
+    try {
+      await assert.rejects(fetchImage(`http://public.example:${port}/page.png`, opts), /Not an image/);
+      await assert.rejects(fetchImage(`http://public.example:${port}/svg.png`, opts), /Not an image/);
+      // Said to be a JPEG, is a PNG: it goes on as what its bytes are.
+      assert.equal((await fetchImage(`http://public.example:${port}/red`, opts)).mime, 'image/png');
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
+    const avif = Buffer.concat([Buffer.from([0, 0, 0, 0x1c]), Buffer.from('ftypmif1\0\0\0\0mif1avifmiaf', 'ascii')]);
+    assert.equal(sniffWebImage(avif), 'image/avif');
+    assert.equal(sniffWebImage(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')), undefined);
+  });
+
+  it('opens a connection of its own for every request, so an address checked for one is never reused for another', async () => {
+    let connections = 0;
+    const web = createServer({ keepAlive: true }, (_req, res) => res.writeHead(200, { 'content-type': 'image/png' }).end(RED));
+    web.on('connection', () => (connections += 1));
+    const port = await listen(web);
+    const opts = { plainHttp: true, lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowAddress: () => true };
+    try {
+      await fetchImage(`http://public.example:${port}/a.png`, opts);
+      await fetchImage(`http://public.example:${port}/b.png`, opts);
+      assert.equal(connections, 2);
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
+  });
+
+  it('stops taking bytes when the render has had its share', async () => {
+    const web = createServer((_req, res) => res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.concat([RED, Buffer.alloc(5000)])));
+    const port = await listen(web);
+    const opts = { plainHttp: true, lookup: async () => [{ address: '127.0.0.1', family: 4 }], allowAddress: () => true };
+    try {
+      const budget = { left: 8000 };
+      await fetchImage(`http://public.example:${port}/a.png`, { ...opts, budget });
+      await assert.rejects(fetchImage(`http://public.example:${port}/b.png`, { ...opts, budget }), /too large/);
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
+  });
+});
+
+describe('Pages as Chrome gets them', () => {
+  it('drop links that open connections on their own, and nested pages of every kind', () => {
+    const html =
+      '<link rel="preconnect" href="http://10.0.0.1"><LINK REL="DNS-Prefetch" href="//x.example"><link rel=preload href=a.png as=image><link rel="prefetch next" href="b">' +
+      '<iframe srcdoc="<p>in</p>"><p>fallback</p></iframe><object data="x.html"><p>fb</p></object><embed src="x.svg"><frame src="y"><p>kept</p><link rel="icon" href="i.png">';
+    assert.equal(renderableHtml(html), '<p>fb</p><p>kept</p><link rel="icon" href="i.png">');
+    // Inside a style or a comment it is not a link.
+    assert.equal(renderableHtml('<style>a{content:"<iframe>"}</style><!-- <iframe> -->'), '<style>a{content:"<iframe>"}</style><!-- <iframe> -->');
+  });
+});
+
+describe('A render never takes the conductor down', () => {
+  it('a navigation that fails leaves no wait behind to fail on its own (a stand-in Chrome whose Page.navigate fails)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-render-cdp-'));
+    try {
+      // A DevTools endpoint that answers everything but refuses to navigate, then closes when the tab goes.
+      const cdp = join(dir, 'cdp.mjs');
+      writeFileSync(
+        cdp,
+        `import { WebSocketServer } from ${JSON.stringify(import.meta.resolve('ws'))};
+        const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 }, () => {
+          process.stderr.write('DevTools listening on ws://127.0.0.1:' + wss.address().port + '/devtools/browser/x\\n');
+        });
+        wss.on('connection', (ws) => {
+          ws.on('message', (m) => {
+            const { id, method } = JSON.parse(String(m));
+            if (method === 'Page.navigate') return ws.send(JSON.stringify({ id, error: { code: -32000, message: 'Cannot navigate to invalid URL' } }));
+            ws.send(JSON.stringify({ id, result: method === 'Target.createTarget' ? { targetId: 't' } : method === 'Target.attachToTarget' ? { sessionId: 's' } : {} }));
+          });
+          ws.on('close', () => setTimeout(() => process.exit(0), 50));
+        });`,
+      );
+      const chrome = fakeChrome(dir, `exec "${process.execPath}" "${cdp}"`);
+      const { code, out, err } = await runScript(
+        `import { renderFrames } from ${RENDER_MODULE};
+        try {
+          await renderFrames([{ frame: { width: 100, height: 100, html: '<p>x</p>' } }], { kit: { css: '' }, chrome: ${JSON.stringify(chrome)}, file: () => undefined });
+        } catch (e) { console.log('failed: ' + e.message); }
+        await new Promise((r) => setTimeout(r, 500));
+        console.log('still here');`,
+      );
+      assert.equal(code, 0, err);
+      assert.match(out, /failed: .*Page\.navigate: Cannot navigate/);
+      assert.match(out, /still here/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("main.ts's safety net logs a render's stray failure and still ends the process on any other", async () => {
+    const net = `import { RenderError, renderSafetyNet } from ${RENDER_MODULE}; process.on('unhandledRejection', renderSafetyNet);`;
+    const render = await runScript(`${net} Promise.reject(new RenderError('a stray wait')); await new Promise((r) => setTimeout(r, 200)); console.log('alive');`);
+    assert.equal(render.code, 0, render.err);
+    assert.match(render.out, /alive/);
+    assert.match(render.err, /\[design render\] a stray wait/);
+    const other = await runScript(`${net} Promise.reject(new Error('a real bug')); await new Promise((r) => setTimeout(r, 200)); console.log('alive');`);
+    assert.notEqual(other.code, 0);
+    assert.doesNotMatch(other.out, /alive/);
+    assert.match(other.err, /a real bug/);
+    assert.ok(new RenderBusyError('x') instanceof RenderError);
+  });
+
+  it("kills Chrome's helpers even when Chrome itself exited first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-render-group-'));
+    const marker = `crew-render-helper-${process.pid}-${Date.now()}`;
+    try {
+      // A launcher that starts a helper in its group and exits before DevTools ever listens.
+      const chrome = fakeChrome(dir, `"${process.execPath}" -e "setInterval(() => {}, 1000)" ${marker} </dev/null >/dev/null 2>&1 &\nsleep 0.3\nexit 3`);
+      await assert.rejects(renderFrames([{ frame: { width: 100, height: 100, html: '<p>x</p>' } }], { kit: { css: '' }, chrome, file: () => undefined }), /Chrome (?:exited|quit)/);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(!(await processes()).includes(marker), 'the helper is still running');
+    } finally {
+      spawn('pkill', ['-f', marker]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses more renders than may wait, as busy, and stops the waiting ones with the signal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-render-queue-'));
+    const stop = new AbortController();
+    try {
+      // A Chrome that never gets going: the first render holds the queue.
+      const chrome = fakeChrome(dir, 'exec sleep 30');
+      const runs = Array.from({ length: 8 }, (_, i) =>
+        renderQueued([{ frame: { width: 100, height: 100, html: `<p>${i}-${Date.now()}</p>` } }], { kit: { css: '' }, chrome, file: () => undefined, signal: stop.signal }),
+      );
+      const settled = Promise.allSettled(runs);
+      await assert.rejects(runs[7]!, RenderBusyError);
+      stop.abort();
+      for (const r of await settled) assert.equal(r.status, 'rejected');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Rendering with Chrome', () => {
   let chrome: string | undefined;
   try {
@@ -159,7 +353,9 @@ describe('Rendering with Chrome', () => {
   const kit = defaultKit().kit;
 
   it('renders a frame at its size with its images, and no script or local file gets in', { skip }, async () => {
-    const [png, objectPng] = await renderFrames(
+    const {
+      shots: [png, objectPng],
+    } = await renderFrames(
       [
         {
           frame: {
@@ -195,7 +391,9 @@ describe('Rendering with Chrome', () => {
   });
 
   it('survives image paths with malformed escapes', { skip }, async () => {
-    const [png] = await renderFrames([{ frame: { width: 100, height: 100, html: '<img src="/%ff"><img src="/img/50%-off.png"><div style="background:url(/%zz)">x</div>' } }], { kit, chrome, file: () => undefined });
+    const {
+      shots: [png],
+    } = await renderFrames([{ frame: { width: 100, height: 100, html: '<img src="/%ff"><img src="/img/50%-off.png"><div style="background:url(/%zz)">x</div>' } }], { kit, chrome, file: () => undefined });
     assert.equal(decodePng(png!).width, 100);
   });
 
@@ -204,7 +402,10 @@ describe('Rendering with Chrome', () => {
     const port = await listen(hang);
     try {
       const t = Date.now();
-      const [png] = await renderFrames(
+      const {
+        shots: [png],
+        pages: [report],
+      } = await renderFrames(
         [
           {
             frame: {
@@ -230,6 +431,8 @@ describe('Rendering with Chrome', () => {
       const shot = decodePng(png!);
       assert.deepEqual(shot.at(50, 50), [255, 0, 0]);
       assert.deepEqual(shot.at(150, 50), [0, 0, 255]);
+      // The image that never came is reported, so the asker knows the shot has a hole.
+      assert.deepEqual(report!.failed.map((f) => f.url), ['https://slow.example/x.png']);
     } finally {
       hang.closeAllConnections();
       hang.close();
@@ -289,5 +492,107 @@ describe('Rendering with Chrome', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reaches nothing but its own server: hints, prefetches, imports, fonts, media, pings and sockets open no connection', { skip }, async () => {
+    let connections = 0;
+    const listener = createTcpServer((socket) => {
+      connections += 1;
+      socket.on('error', () => undefined);
+      socket.destroy();
+    });
+    await new Promise<void>((r) => listener.listen(0, '127.0.0.1', () => r()));
+    const at = `127.0.0.1:${(listener.address() as AddressInfo).port}`;
+    const h = `http://${at}`;
+    try {
+      const html =
+        `<link rel="preconnect" href="${h}"><link rel="preconnect" href="http://localhost:${at.split(':')[1]}"><link rel="dns-prefetch" href="//${at}">` +
+        `<link rel="preload" as="image" href="${h}/pl.png"><link rel="prefetch" href="${h}/pf"><link rel="stylesheet" href="${h}/s.css">` +
+        `<style>@import url("${h}/imp.css");@font-face{font-family:X;src:url(${h}/f.woff2)}p{font-family:X;background:url(ws://${at}/ws)}div{background:url(wss://${at}/wss)}</style>` +
+        `<video src="${h}/v.mp4" autoplay muted></video><audio src="${h}/a.mp3" autoplay></audio><a href="${h}/a" ping="${h}/ping">a</a><p>x</p><div>y</div>` +
+        `<img src="${h}/i.png"><img src="https://${at}/i.png"><iframe src="${h}/f"></iframe><object data="${h}/o"></object><embed src="${h}/e">`;
+      await renderFrames([{ frame: { width: 200, height: 100, html } }], { kit, chrome, file: () => undefined, imageWaitMs: 1500 });
+      await new Promise((r) => setTimeout(r, 500));
+      assert.equal(connections, 0);
+    } finally {
+      listener.close();
+    }
+  });
+
+  it('shows no nested page of any kind: src, srcdoc, object or embed', { skip }, async () => {
+    const blue = '<body style=&quot;margin:0;background:#00f;width:400px;height:400px&quot;></body>';
+    const cover = 'position:absolute;inset:0;width:200px;height:100px;border:0';
+    const kinds = [
+      `<iframe srcdoc="${blue}" style="${cover}"></iframe>`,
+      `<iframe src="data:text/html,${encodeURIComponent('<body style="background:#00f"></body>')}" style="${cover}"></iframe>`,
+      `<object data="data:text/html,${encodeURIComponent('<body style="background:#00f"></body>')}" style="${cover}"></object>`,
+      `<embed src="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#00f"/></svg>')}" style="${cover}">`,
+    ];
+    const { shots } = await renderFrames(
+      kinds.map((k) => ({ frame: { width: 200, height: 100, html: `<style>body{background:#f00}</style>${k}` } })),
+      { kit, chrome, file: () => undefined },
+    );
+    shots.forEach((png, i) => {
+      const shot = decodePng(png);
+      for (let y = 5; y < 100; y += 15) for (let x = 5; x < 200; x += 15) assert.deepEqual(shot.at(x, y), [255, 0, 0], `${kinds[i]} at ${x},${y}`);
+    });
+  });
+
+  it('fetches nothing from the web for an asker without web access, says what it left out, and keeps that apart from renders with the web', { skip }, async () => {
+    const asked: string[] = [];
+    const fake = async (url: string): Promise<FetchedImage> => {
+      asked.push(url);
+      return { mime: 'image/png', data: RED };
+    };
+    const frame = { width: 100, height: 100, html: `<style>body{background:#00f}img{width:100px;height:100px}</style><img src="https://cdn.example/web-only-${Date.now()}.png">` };
+    const withWeb = await renderQueued([{ frame }], { kit, chrome, file: () => undefined, fetchImage: fake });
+    assert.deepEqual(decodePng(withWeb.shots[0]!).at(50, 50), [255, 0, 0]);
+    assert.equal(asked.length, 1);
+    // The same frame without the web: not the kept shot with the web's image in it, and no fetch.
+    const without = await renderQueued([{ frame }], { kit, chrome, file: () => undefined, fetchImage: fake, web: false });
+    assert.deepEqual(decodePng(without.shots[0]!).at(50, 50), [0, 0, 255]);
+    assert.deepEqual(without.pages[0]!.leftOut, [frame.html.match(/https:[^"]+/)![0]]);
+    assert.equal(asked.length, 1);
+    // With the web again: kept, so no second fetch.
+    await renderQueued([{ frame }], { kit, chrome, file: () => undefined, fetchImage: fake });
+    assert.equal(asked.length, 1);
+  });
+
+  it('does not keep a render whose image from the web failed, so asking again tries again', { skip }, async () => {
+    let tries = 0;
+    const frame = { width: 100, height: 100, html: `<img src="https://cdn.example/flaky-${Date.now()}.png">` };
+    const opts = {
+      kit,
+      chrome,
+      file: () => undefined,
+      fetchImage: async (): Promise<FetchedImage> => {
+        tries += 1;
+        throw new Error('the host is down');
+      },
+    };
+    const first = await renderQueued([{ frame }], opts);
+    assert.deepEqual(first.pages[0]!.failed, [{ url: frame.html.match(/https:[^"]+/)![0], why: 'the host is down' }]);
+    await renderQueued([{ frame }], opts);
+    assert.equal(tries, 2);
+  });
+
+  it('fetches a few images at once, and only so many per page', { skip }, async () => {
+    let running = 0;
+    let most = 0;
+    const html = Array.from({ length: 45 }, (_, i) => `<img src="https://cdn.example/many-${i}.png" style="width:2px;height:2px">`).join('');
+    const { pages } = await renderFrames([{ frame: { width: 100, height: 100, html } }], {
+      kit,
+      chrome,
+      file: () => undefined,
+      fetchImage: async () => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((r) => setTimeout(r, 30));
+        running -= 1;
+        return { mime: 'image/png', data: RED };
+      },
+    });
+    assert.ok(most <= 4, `${most} at once`);
+    assert.equal(pages[0]!.leftOut.length, 5);
   });
 });

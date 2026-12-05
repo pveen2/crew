@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
-import { designRefs, resolveDesignRefs, type DesignFrame, type ServerMessage } from '@crew/protocol';
+import { DESIGN_LIMITS, designRefs, resolveDesignRefs, type DesignFrame, type ServerMessage } from '@crew/protocol';
 import { defaultKit, deriveChoices, loadDesignKit, parseKitJson, rewriteKitUrls } from '@crew/sdk/design-kit';
 import { Store } from './db.ts';
 import { DesignConflictError, DesignInputError, Designs, FRAME_GAP, ROW_GAP, placeFrame } from './designs.ts';
@@ -317,6 +317,7 @@ describe('Design routes', () => {
         ['GET', `/api/designs/${hidden.id}/frames/h.png`],
         ['POST', `/api/designs/${hidden.id}/assets?name=b.png`, PNG],
         ['GET', `/api/designs/${hidden.id}/kit/kit.css`],
+        ['GET', `/api/designs/${hidden.id}/image?url=${encodeURIComponent('https://cdn.example/a.png')}`],
       ] as const) {
         const r = await fetch(`${base}${path}`, { method, headers: json, body });
         assert.equal(r.status, 404, `${method} ${path}`);
@@ -339,9 +340,161 @@ describe('Design routes', () => {
       });
       assert.equal(stale.status, 409);
       assert.equal(((await stale.json()) as { frame: DesignFrame }).frame.key, 'a');
+      // A body that is not a JSON object is the caller's mistake on every design route that reads one.
+      for (const [method, path] of [
+        ['PATCH', `/api/designs/${mine.id}`],
+        ['PATCH', `/api/designs/${mine.id}/frames`],
+        ['POST', '/api/designs'],
+      ] as const) {
+        for (const body of ['null', '[]', '3', '"x"']) {
+          const r = await fetch(`${base}${path}`, { method, headers: json, body });
+          assert.equal(r.status, 400, `${method} ${path} ${body}`);
+        }
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       cleanup();
     }
+  });
+});
+
+describe('Second review', () => {
+  it("refuses to take off a frame someone wrote since the owner's copy (409, with the frame)", () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('D', 't_1');
+      const a = designs.putFrames(d.id, [frame('a')]).design.frames[0]!;
+      const copy = designs.duplicateFrame(d.id, 'a');
+      const made = copy.design.frames.find((f) => f.key === copy.key)!;
+      // A teammate edits the copy: undoing the duplicate with the stamp it was made with must not delete it.
+      designs.ownerEdit(d.id, { frames: [{ key: copy.key, html: '<p>theirs</p>' }] });
+      assert.throws(() => designs.ownerEdit(d.id, { frames: [{ key: copy.key, deleted: true, baseUpdatedAt: made.updatedAt }] }), (err: unknown) => err instanceof DesignConflictError && err.frame.html === '<p>theirs</p>');
+      assert.ok(designs.frame(d.id, copy.key));
+      // With the stamp as it stands it goes; without a stamp as before.
+      designs.ownerEdit(d.id, { frames: [{ key: copy.key, deleted: true, baseUpdatedAt: designs.frame(d.id, copy.key)!.updatedAt }] });
+      designs.ownerEdit(d.id, { frames: [{ key: 'a', deleted: true }] });
+      assert.equal(designs.get(d.id)!.frames.length, 0);
+      assert.ok(a);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps every place in one range: moved, put back, duplicated and placed', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('D', 't_1');
+      designs.putFrames(d.id, [frame('a')]);
+      const far = DESIGN_LIMITS.coord;
+      // At the edge: allowed; past it: refused, for a move and a restore alike.
+      designs.ownerEdit(d.id, { frames: [{ key: 'a', x: far }] });
+      assert.throws(() => designs.ownerEdit(d.id, { frames: [{ key: 'a', x: far + 1 }] }), /from -2000000 to 2000000/);
+      // A copy would land past the edge: refused, not made where Undo could never put it back.
+      assert.throws(() => designs.duplicateFrame(d.id, 'a'), /no room left/);
+      // Moved back in: the copy is made, taken off and put back (Undo) at the same place.
+      designs.ownerEdit(d.id, { frames: [{ key: 'a', x: far - 5000 }] });
+      const { key } = designs.duplicateFrame(d.id, 'a');
+      const copy = designs.frame(d.id, key)!;
+      designs.ownerEdit(d.id, { frames: [{ key, deleted: true }] });
+      const { updatedBy: _b, updatedAt: _a, ...restore } = copy;
+      designs.ownerEdit(d.id, { frames: [{ key, restore }] });
+      assert.equal(designs.frame(d.id, key)!.x, copy.x);
+      assert.throws(() => designs.ownerEdit(d.id, { frames: [{ key: 'b', restore: { ...restore, key: 'b', x: -far - 1 } }] }), /from -2000000/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("reads only a cover's frames from the database", () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('D', 't_1');
+      designs.putFrames(d.id, [frame('a'), frame('b'), frame('c')]);
+      const db = (designs as unknown as { db: { prepare(sql: string): unknown } }).db;
+      const prepare = db.prepare.bind(db);
+      const asked: string[] = [];
+      db.prepare = (sql: string) => (asked.push(sql), prepare(sql));
+      try {
+        assert.deepEqual(designs.get(d.id, { keys: ['c', 'a', 'nope'] })!.frames.map((f) => f.key), ['a', 'c']);
+        assert.deepEqual(designs.get(d.id, { keys: [] })!.frames, []);
+      } finally {
+        db.prepare = prepare;
+      }
+      const frameReads = asked.filter((q) => /FROM design_frames/.test(q) && /SELECT \*/.test(q));
+      assert.ok(frameReads.length && frameReads.every((q) => /key IN/.test(q)), frameReads.join('\n'));
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("never follows a link out of a design's folder, for a stored image or the folder itself", () => {
+    const { root, designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('D', 't_1');
+      const { file } = designs.saveAsset(d.id, 'a.png', PNG);
+      const outside = join(root, 'outside.png');
+      writeFileSync(outside, PNG);
+      symlinkSync(outside, join(root, 'designs', d.id, 'link-0123456789ab.png'));
+      assert.ok(designs.assetFile(d.id, file));
+      assert.equal(designs.assetFile(d.id, 'link-0123456789ab.png'), undefined);
+      assert.throws(() => designs.putFrames(d.id, [frame('x', 'r', { html: '<img src="assets/link-0123456789ab.png">' })]), /not stored/);
+      // The whole folder a link: nothing in it is served, nothing is written through it.
+      const e = designs.create('E', 't_1');
+      mkdirSync(join(root, 'elsewhere'));
+      writeFileSync(join(root, 'elsewhere', 'b-0123456789ab.png'), PNG);
+      symlinkSync(join(root, 'elsewhere'), join(root, 'designs', e.id));
+      assert.equal(designs.assetFile(e.id, 'b-0123456789ab.png'), undefined);
+      assert.throws(() => designs.saveAsset(e.id, 'c.png', PNG), /no folder/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("never reads a kit that leads out of the team's folder, and caps kit.css and kit.json", () => {
+    const root = mkdtempSync(join(tmpdir(), 'crew-kit-links-'));
+    try {
+      const secret = join(root, 'secret');
+      mkdirSync(secret);
+      writeFileSync(join(secret, 'kit.css'), ':root{--color-secret:#123456}');
+      writeFileSync(join(secret, 'kit.json'), '{"colors":[{"label":"Secret","value":"#654321"}]}');
+      // kit.css a link to outside: the default kit, not the secret.
+      const a = join(root, 'team-a');
+      mkdirSync(join(a, 'design'), { recursive: true });
+      symlinkSync(join(secret, 'kit.css'), join(a, 'design', 'kit.css'));
+      assert.doesNotMatch(loadDesignKit(a).kit.css, /secret/);
+      // design/ itself a link to outside.
+      const b = join(root, 'team-b');
+      mkdirSync(b);
+      symlinkSync(secret, join(b, 'design'));
+      assert.doesNotMatch(loadDesignKit(b).kit.css, /secret/);
+      // kit.json a link to outside: left out, the toolbar comes from kit.css.
+      const c = join(root, 'team-c');
+      mkdirSync(join(c, 'design'), { recursive: true });
+      writeFileSync(join(c, 'design', 'kit.css'), ':root{--color-ink:#111111}');
+      symlinkSync(join(secret, 'kit.json'), join(c, 'design', 'kit.json'));
+      assert.deepEqual(loadDesignKit(c).kit.colors.map((x) => x.label), ['Ink']);
+      // Too large: left out with a warning.
+      const big = join(root, 'team-d');
+      mkdirSync(join(big, 'design'), { recursive: true });
+      writeFileSync(join(big, 'design', 'kit.css'), `:root{--color-ink:#111111}/*${'x'.repeat(600_000)}*/`);
+      const loaded = loadDesignKit(big);
+      assert.equal(loaded.kit.css, '');
+      assert.ok(loaded.warnings.some((w) => /larger than/.test(w)));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('names every file a frame loads: any case, every srcset candidate, svg hrefs, posters and image-set()', () => {
+    const html =
+      '<img SrC=assets/a.png><img srcset="assets/b.png 1x, assets/c.png 2x"><svg><image href="assets/d.png"/><image xlink:href="assets/e.png"/></svg>' +
+      '<video POSTER="assets/f.png"></video><div style="background-image:image-set(&quot;assets/g.png&quot; 1x, url(assets/h.png) 2x)"></div>' +
+      '<!-- <img src="assets/no.png"> --><p>assets/no2.png</p><a href="https://x.example/?next=assets/no3.png">x</a>';
+    assert.deepEqual(designRefs(html).sort(), ['assets/a.png', 'assets/b.png', 'assets/c.png', 'assets/d.png', 'assets/e.png', 'assets/f.png', 'assets/g.png', 'assets/h.png']);
+    const out = resolveDesignRefs(html, (r) => `blob:x/${r.slice(7, 8)}`);
+    assert.match(out, /SrC=blob:x\/a>/);
+    assert.match(out, /srcset="blob:x\/b 1x, blob:x\/c 2x"/);
+    assert.match(out, /image-set\(&quot;blob:x\/g&quot; 1x, url\(blob:x\/h\) 2x\)/);
+    assert.match(out, /<!-- <img src="assets\/no.png"> -->/);
   });
 });

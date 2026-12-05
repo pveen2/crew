@@ -43,7 +43,7 @@ import type {
   TurnStatus,
   Usage,
 } from '@crew/protocol';
-import { namePeople } from '@crew/protocol';
+import { designOutsideImages, namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
 import { connections } from './connections.ts';
 import { codexDenyPathsProblem } from './engines/codex.ts';
@@ -56,7 +56,7 @@ import { Media } from './media.ts';
 import { CREATE_TOOLS, createToolClashes, runCreateTool, type ToolResult } from './create-tools.ts';
 import { Designs, DesignNotFoundError, parseDesignTitle } from './designs.ts';
 import { DESIGN_TOOLS, designGuide, designToolClashes, runDesignTool } from './design-tools.ts';
-import { renderQueued } from './design-render.ts';
+import { fetchImage, renderQueued } from './design-render.ts';
 import { loadDesignKit, type LoadedDesignKit } from '@crew/sdk/design-kit';
 import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
@@ -2939,7 +2939,10 @@ export class Runtime {
           if (session.workdir) syncAttachments(threadId, session.workdir);
           return `attachments/${name}`;
         },
-        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal }),
+        // An agent without web access gets no images from the web in its renders either: a link in a
+        // frame would otherwise have the conductor fetch it for the agent (and say what was asked).
+        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal, web: agent.webAccess }),
+        webAccess: agent.webAccess,
         announce: (design, frames) => {
           this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'design', designId: design.id, title: design.title, frames });
         },
@@ -2970,20 +2973,39 @@ export class Runtime {
     return this.designs.create(name, newThread);
   }
 
-  /** One frame of a design as a full-size PNG (headless Chrome). `signal`: whoever asked went away. */
+  /**
+   * One frame of a design as a full-size PNG (headless Chrome), for the owner: with its images from
+   * the web (the owner is not the one an agent's webAccess restricts; the app shows those images on
+   * the artboard too). `signal`: whoever asked went away.
+   */
   async designFramePng(designId: string, key: string, signal?: AbortSignal): Promise<Buffer | undefined> {
     const frame = this.designs.frame(designId, key);
     if (!frame) return undefined;
     const loaded = this.designKit();
-    const [png] = await renderQueued([{ frame }], {
+    const { shots } = await renderQueued([{ frame }], {
       kit: loaded.kit,
       signal,
+      web: true,
       file: (ref) => {
         const [top, ...rest] = ref.split('/');
         return top === 'assets' ? this.designs.assetFile(designId, rest.join('/')) : loaded.file(rest.join('/'));
       },
     });
-    return png;
+    return shots[0];
+  }
+
+  /**
+   * An image from the web that a design's frames (or the kit) draw, fetched here with the renderer's
+   * checks (public address, pinned, really an image, capped): what the app's export puts inside the
+   * page, so an export shows what the artboard shows without its window reaching the network.
+   * Undefined for a url the design does not name.
+   */
+  async designOutsideImage(designId: string, url: string, signal?: AbortSignal): Promise<{ mime: string; data: Buffer } | undefined> {
+    const design = this.designs.get(designId);
+    if (!design) return undefined;
+    const named = new Set([...design.frames.flatMap((f) => designOutsideImages(f.html)), ...designOutsideImages(design.kit.css, 'css')]);
+    if (!named.has(url)) return undefined;
+    return fetchImage(url, { signal });
   }
 
   // -------------------------------------------------------------------------

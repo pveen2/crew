@@ -207,7 +207,7 @@ export function useDesignFiles(designId: string, texts: string[], kit: DesignKit
   useEffect(() => {
     if (!kit) return;
     let live = true;
-    void resolveDesignFiles(designId, [...texts, kit.css], kit.version).then((m) => {
+    void resolveDesignFiles(designId, texts, kit).then((m) => {
       if (live) setFiles(m);
     });
     return () => {

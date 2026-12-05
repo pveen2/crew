@@ -10,6 +10,8 @@ import {
   CANVAS_FRAME_CSP,
   boundsOf,
   canvasFrameDocument,
+  clampCoord,
+  isArtboardKeyTarget,
   colorChoice,
   designFilePath,
   designsBeforeThreads,
@@ -297,4 +299,81 @@ test('a design reopens where it was left, after a restart too, saved over what a
   assert.equal(new DesignViews(storage, 'v').has('g_9'), false);
   data.set('v', 'not json');
   assert.equal(new DesignViews(storage, 'v').has('g_1'), false);
+});
+
+test('a file let go while it was on its way is never handed out revoked: fetched again for a view that holds the design', async () => {
+  const revoked = new Set<string>();
+  const waiting: Array<() => void> = [];
+  let n = 0;
+  const cache = new DesignFileCache({
+    // Each fetch answers when the test says so.
+    fetch: (path) => new Promise((resolve) => waiting.push(() => resolve(new Blob([path])))),
+    createUrl: () => `blob:u${++n}`,
+    revokeUrl: (url) => revoked.add(url),
+    later: () => undefined,
+  });
+  const release = cache.hold('g_1');
+  const asked = cache.get('s', 'g_1', 'assets/new.png', 'k1');
+  // Pruned while on its way (no frame names the new photo yet), then the answer comes.
+  cache.prune('g_1', new Set(), 'k1');
+  waiting.shift()!();
+  await new Promise((r) => setTimeout(r, 0));
+  // A second fetch for the view that still holds the design.
+  assert.equal(waiting.length, 1);
+  waiting.shift()!();
+  const got = await asked;
+  assert.ok(got && !revoked.has(got.url), 'a revoked URL was handed out');
+  // No view holds it: nothing is handed out rather than a revoked URL.
+  release();
+  const lone = cache.get('s', 'g_2', 'assets/x.png', 'k1');
+  cache.prune('g_2', new Set(), 'k1');
+  waiting.shift()!();
+  assert.equal(await lone, undefined);
+});
+
+test('the file cache remembers names and misses only up to a bound', async () => {
+  let n = 0;
+  const cache = new DesignFileCache({
+    fetch: async (path) => {
+      if (path.includes('missing')) throw new Error('HTTP 404');
+      return new Blob([path]);
+    },
+    createUrl: () => `blob:u${++n}`,
+    revokeUrl: () => undefined,
+    later: () => undefined,
+  });
+  for (let i = 0; i < 2100; i++) {
+    await cache.get('s', 'g_1', `assets/a${i}.png`, 'k1');
+    cache.prune('g_1', new Set(), 'k1');
+  }
+  for (let i = 0; i < 600; i++) await cache.get('s', 'g_1', `assets/missing${i}.png`, 'k1');
+  assert.ok(cache.remembered.names <= 2000, `${cache.remembered.names} names`);
+  assert.ok(cache.remembered.misses <= 500, `${cache.remembered.misses} misses`);
+});
+
+test('places on the artboard stay in the range the conductor takes', () => {
+  assert.equal(clampCoord(1e9), 2_000_000);
+  assert.equal(clampCoord(-1e9), -2_000_000);
+  assert.equal(clampCoord(12.6), 13);
+});
+
+test('artboard shortcuts act only with the focus in the design (or nowhere), never from the sidebar, a menu or the chat', () => {
+  const doc = { body: { tag: 'body' }, documentElement: { tag: 'html' } } as unknown as Document;
+  const el = (...inside: string[]) => ({ closest: (sel: string) => (sel.split(',').some((s) => inside.includes(s.trim())) ? {} : null) }) as unknown as Element;
+  assert.equal(isArtboardKeyTarget(doc.body, doc), true);
+  assert.equal(isArtboardKeyTarget(null, doc), true);
+  assert.equal(isArtboardKeyTarget(el('.pane-design'), doc), true);
+  assert.equal(isArtboardKeyTarget(el(), doc), false, 'a sidebar row');
+  assert.equal(isArtboardKeyTarget(el('.pane-design', '.pane-chat-beside'), doc), false, 'the chat beside the design');
+});
+
+test('the artboard draws no nested page of any kind', () => {
+  const doc = canvasFrameDocument(
+    { width: 100, height: 100, html: '<p>a</p><iframe srcdoc="<p>x</p>"></iframe><object data="x"><p>fb</p></object><embed src="y"><frame src="z">' },
+    { css: '' },
+    () => undefined,
+  );
+  assert.doesNotMatch(doc, /<iframe|<object|<embed|<frame/);
+  assert.match(doc, /<p>a<\/p><p>fb<\/p>/);
+  assert.match(doc, /child-src 'none'/);
 });

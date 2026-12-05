@@ -14,6 +14,7 @@ import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
 import { PUBLIC_WEB_FILES, serveWeb } from './web.ts';
 import { DesignConflictError, DesignInputError, DesignNotFoundError } from './designs.ts';
+import { RenderBusyError } from './design-render.ts';
 
 /** A conductor on a (Linux) server rather than someone's Mac. */
 const onServer = process.platform !== 'darwin';
@@ -35,6 +36,13 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
     if (data.length > 60_000_000) throw new Error('Request too large');
   }
   return (data ? JSON.parse(data) : {}) as T;
+}
+
+/** A JSON object from the body, for the design routes: anything else (null, a list, a number) is the caller's mistake (400). */
+async function readDesignJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readJson<unknown>(req);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DesignInputError('Send a JSON object.');
+  return body as Record<string, unknown>;
 }
 
 async function readBinary(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -649,6 +657,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       //   POST   /api/designs/<id>/assets?name=<file>         DesignAssetResponse (the image as the body)
       //   GET    /api/designs/<id>/assets/<file>              an image stored with the design
       //   GET    /api/designs/<id>/kit/<file…>                a file of the team's kit (also /api/design-kit/<file…>)
+      //   GET    /api/designs/<id>/image?url=<https url>      an image from the web the design draws (for an export)
       if (a === 'designs' || a === 'design-kit') {
         try {
           const designs = runtime.designs;
@@ -678,7 +687,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
               return send(res, 200, { designs: designs.list({ archived }).filter((d) => runtime.canSee(d.threadId, email)) });
             }
             if (req.method === 'POST') {
-              const body = await readJson<{ title?: unknown; threadId?: unknown }>(req);
+              const body = await readDesignJson(req);
               const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
               return send(res, 200, await runtime.createDesign(body.title, threadId, email));
             }
@@ -692,14 +701,14 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
               const keys = url.searchParams.get('frames');
               return send(res, 200, designs.get(id, keys === null ? {} : { keys: keys.split(',').filter(Boolean) }));
             }
-            if (req.method === 'PATCH') return send(res, 200, designs.update(id, await readJson<Record<string, unknown>>(req)));
+            if (req.method === 'PATCH') return send(res, 200, designs.update(id, await readDesignJson(req)));
             if (req.method === 'DELETE') {
               designs.remove(id);
               return send(res, 200, { ok: true });
             }
           }
           if (rest0 === 'frames') {
-            if (req.method === 'PATCH' && !rest1) return send(res, 200, designs.ownerEdit(id, await readJson<unknown>(req)));
+            if (req.method === 'PATCH' && !rest1) return send(res, 200, designs.ownerEdit(id, await readDesignJson(req)));
             if (req.method === 'DELETE' && rest1 && !rest2) return send(res, 200, designs.deleteFrames(id, [rest1]));
             if (req.method === 'POST' && rest1 && rest2 === 'duplicate' && tail.length === 4) {
               const { design, key } = designs.duplicateFrame(id, rest1);
@@ -734,9 +743,29 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
             }
           }
           if (rest0 === 'kit' && req.method === 'GET' && tail.length > 2) return kitFile(tail.slice(2).join('/'));
+          // An image from the web that the design draws, fetched by the conductor with the renderer's
+          // checks: the app's export puts it inside the page instead of its window reaching the web.
+          if (rest0 === 'image' && req.method === 'GET' && tail.length === 2) {
+            const imageUrl = url.searchParams.get('url') ?? '';
+            const gone = new AbortController();
+            res.on('close', () => {
+              if (!res.writableEnded) gone.abort();
+            });
+            let image: { mime: string; data: Buffer } | undefined;
+            try {
+              image = await runtime.designOutsideImage(id, imageUrl, gone.signal);
+            } catch (err) {
+              return send(res, 502, { error: `Could not get ${imageUrl}: ${(err as Error).message}` });
+            }
+            if (!image) return send(res, 404, { error: 'The design draws no such image.' });
+            res.writeHead(200, { 'content-type': image.mime, 'content-length': String(image.data.length), 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' });
+            res.end(image.data);
+            return;
+          }
           return send(res, 404, { error: 'Not found' });
         } catch (err) {
           if (err instanceof DesignConflictError) return send(res, 409, { error: err.message, frame: err.frame });
+          if (err instanceof RenderBusyError) return send(res, 503, { error: err.message });
           if (err instanceof DesignNotFoundError) return send(res, 404, { error: err.message });
           if (err instanceof DesignInputError || err instanceof SyntaxError || err instanceof URIError) return send(res, 400, { error: err.message });
           throw err;
