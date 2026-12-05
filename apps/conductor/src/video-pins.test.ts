@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import type { PinResponse, Thread } from '@crew/protocol';
 import { inputOf } from './engines/codex.ts';
 import { attachedText, attachmentNote, normalizeMediaMime, PIN_TYPES, type Runtime } from './runtime.ts';
+import { stillNames } from './video-frames.ts';
 import { startServer } from './server.ts';
 
 describe('video media normalization and prompts', () => {
@@ -30,6 +31,23 @@ describe('video media normalization and prompts', () => {
     assert.equal(attachedText([vid, img]), 'See the attached files.');
     assert.match(attachmentNote([vid]), /attached a video: attachments\/abc123-demo\.mov \(video\)/);
     assert.match(attachmentNote([vid, img]), /attached 2 files: attachments\/abc123-demo\.mov \(video\), attachments\/def456-shot\.png/);
+    // Without stills the agent is told it cannot see the video, rather than to "look at" it.
+    assert.match(attachmentNote([vid]), /no stills of it, so you cannot see what it shows/);
+  });
+
+  it('names video stills so the agent looks at those instead of the video', () => {
+    const vid = { file: 'abc123-demo.mov', name: 'demo.mov', mime: 'video/quicktime', size: 1234 };
+    const other = { ...vid, file: 'def456-clip.mp4', mime: 'video/mp4' };
+    assert.deepEqual(stillNames('abc123-demo.mov').slice(0, 2), ['abc123-demo-still-1.jpg', 'abc123-demo-still-2.jpg']);
+    const stills = { [vid.file]: stillNames(vid.file) };
+    const note = attachmentNote([vid], stills);
+    assert.match(note, /attachments\/abc123-demo\.mov \(video; stills: attachments\/abc123-demo-still-1\.jpg, /);
+    assert.match(note, /You cannot play a video: its stills are frames spread evenly over it, in order\./);
+    assert.doesNotMatch(note, /ask the owner/);
+    // One with stills, one without: both are explained.
+    const mixed = attachmentNote([vid, other], stills);
+    assert.match(mixed, /attachments\/def456-clip\.mp4 \(video\)/);
+    assert.match(mixed, /A video without stills cannot be seen/);
   });
 
   it('excludes videos and PDFs from Codex localImage inputs while keeping images', () => {
