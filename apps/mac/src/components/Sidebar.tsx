@@ -12,6 +12,7 @@ import {
   openDoc,
   personName,
   startConductor,
+  threadUnread,
   togglePreview,
   useApp,
   useIsPhone,
@@ -331,6 +332,12 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   );
   // Not re-sorted under the pointer: a status change elsewhere would move another thread into the row you click.
   const { list: rest, holdProps } = useHeldOrder(sorted);
+  // Finished since I last looked: bold with a dot. The one on screen is being read (it is marked as it changes).
+  const threadSeen = useApp((s) => s.threadSeen);
+  const unreadIds = useMemo(
+    () => new Set(sorted.filter((t) => threadUnread(t, threadSeen, me) && !(view.name === 'thread' && view.threadId === t.id)).map((t) => t.id)),
+    [sorted, threadSeen, me, view],
+  );
   const dmList = useDmList();
 
   /** Earliest start of running work per thread, for the "↻ 40s" meta. */
@@ -483,6 +490,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       title={t.title}
       thread={t}
       status={threadStatus(t, labels)}
+      unread={unreadIds.has(t.id)}
       since={runningSince.get(t.id)}
       now={now}
       me={me}
@@ -562,7 +570,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         <Tip content="Threads" side="right" disabled={collapsed}>
           <button
             type="button"
-            aria-label={waiting.length ? `Threads, ${waiting.length} waiting on you` : 'Threads'}
+            aria-label={waiting.length ? `Threads, ${waiting.length} waiting on you` : unreadIds.size ? `Threads, ${unreadIds.size} unread` : 'Threads'}
             aria-current={activePlace === 'threads' ? 'page' : undefined}
             className={railTabClass('threads')}
             {...railTabProps('threads')}
@@ -572,6 +580,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
               <span className="sidebar-rail-count numeric" aria-hidden>
                 {waiting.length > 9 ? '9+' : waiting.length}
               </span>
+            ) : unreadIds.size ? (
+              <span className="cr-dot cr-dot--notification" aria-hidden />
             ) : null}
           </button>
         </Tip>
@@ -729,7 +739,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                 {/* The panel is called Threads and Mark done takes a thread out of it: no "Open" heading. One is
                     only there to set them apart from Needs you, and only then can the group fold. */}
                 {waiting.length > 0 && (
-                  <SectionHeader label="Other threads" folded={Boolean(folded.threads)} onToggle={() => toggleFolded('threads')} />
+                  <SectionHeader label="Other threads" folded={Boolean(folded.threads)} unread={threadsFolded && unreadIds.size > 0} onToggle={() => toggleFolded('threads')} />
                 )}
                 {!threadsFolded && rest.length === 0 && (
                   <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">

@@ -49,6 +49,7 @@ import {
   sendMessage,
   forgetPreview,
   getState,
+  markThreadSeen,
   waitingByThread,
   setChatBeside,
   setPreviewWidth,
@@ -1839,6 +1840,21 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
   const starter = usePersonName(me && thread?.createdBy && !sameEmail(thread.createdBy, me) ? thread.createdBy : null);
+
+  // Looking at a thread reads it, including a turn that finishes while it is open; not while another
+  // app is in front (visible but not focused counts as away, as for DMs and notifications).
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) markThreadSeen(threadId);
+    };
+    look();
+    document.addEventListener('visibilitychange', look);
+    window.addEventListener('focus', look);
+    return () => {
+      document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('focus', look);
+    };
+  }, [threadId, thread?.updatedAt]);
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];

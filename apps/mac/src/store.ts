@@ -335,6 +335,8 @@ export interface AppState {
   dmHasMore: Record<string, boolean>;
   /** DMs: when each was last looked at on this device. */
   dmSeen: Record<string, number>;
+  /** Threads: up to which change (its updatedAt) each was looked at on this device. See threadUnread. */
+  threadSeen: ThreadSeen;
   /** Team server: who has Crew open right now. */
   online: string[];
   /** Team server: who has each thread open right now, and who is typing in it. */
@@ -565,6 +567,31 @@ function loadDmSeen(): Record<string, number> {
   }
 }
 
+/**
+ * Threads looked at on this device: for each, the thread's updatedAt (server time) when it was last
+ * on screen. `since` is when this device started counting, so what changed before then is not news.
+ */
+export interface ThreadSeen {
+  since: number;
+  at: Record<string, number>;
+}
+const THREAD_SEEN_KEY = 'crew.threads.seen';
+function loadThreadSeen(): ThreadSeen {
+  try {
+    const v = JSON.parse(localStorage.getItem(THREAD_SEEN_KEY) ?? 'null') as ThreadSeen | null;
+    if (v && typeof v.since === 'number' && v.at && typeof v.at === 'object') return v;
+  } catch {
+    /* unreadable: start over */
+  }
+  const fresh: ThreadSeen = { since: Date.now(), at: {} };
+  try {
+    localStorage.setItem(THREAD_SEEN_KEY, JSON.stringify(fresh));
+  } catch {
+    /* storage unavailable: counted from now, for this session */
+  }
+  return fresh;
+}
+
 /** Mine: I started it, wrote in it or was tagged, and did not leave it. Without people (a Mac) everything is mine. */
 /** The row selected (focused) in All threads or Done, for ⌘K to act on, like the open thread. Null when none. */
 let selectedListRow: string | null = null;
@@ -752,6 +779,7 @@ let state: AppState = {
   dmMessages: {},
   dmHasMore: {},
   dmSeen: loadDmSeen(),
+  threadSeen: loadThreadSeen(),
   online: [],
   presence: {},
   drafts: {},
@@ -2012,6 +2040,35 @@ export function markDmSeen(dmId: string): void {
   set({ dmSeen });
   try {
     localStorage.setItem(DM_SEEN_KEY, JSON.stringify(dmSeen));
+  } catch {
+    /* storage unavailable: unread lasts for this session */
+  }
+}
+
+/**
+ * Unread: a thread of mine whose agents finished (idle again) after I last looked at it, or where
+ * something else happened since (someone wrote in it). Bold with a dot in the sidebar, on the badge.
+ * Not while it is running (the spinner says so) or waits on me (Needs you says so).
+ */
+export function threadUnread(t: Thread, seen: ThreadSeen = state.threadSeen, me: string | null = state.me): boolean {
+  if (t.board || t.archived || t.status !== 'idle' || !isMine(t, me)) return false;
+  return t.updatedAt > Math.max(seen.since, seen.at[t.id] ?? 0);
+}
+
+/** A thread was looked at: its unread dot goes. Counted in the server's time, as updatedAt is. */
+export function markThreadSeen(threadId: string): void {
+  const t = state.threads[threadId] ?? state.done[threadId] ?? state.details[threadId]?.thread;
+  if (!t) return;
+  const seen = state.threadSeen;
+  if ((seen.at[threadId] ?? 0) >= t.updatedAt) return;
+  const at = { ...seen.at, [threadId]: t.updatedAt };
+  // Kept short: past a few hundred, the threads not open any more go (a done thread does not show as unread).
+  const ids = Object.keys(at);
+  if (ids.length > 300) for (const id of ids) if (id !== threadId && !state.threads[id]) delete at[id];
+  const threadSeen = { since: seen.since, at };
+  set({ threadSeen });
+  try {
+    localStorage.setItem(THREAD_SEEN_KEY, JSON.stringify(threadSeen));
   } catch {
     /* storage unavailable: unread lasts for this session */
   }

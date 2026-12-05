@@ -1,12 +1,14 @@
-// Notifications and the badge: what waits on you reaches you when Crew is not in front.
+// Notifications and the badge: what waits on you, or finished, reaches you when you are not looking at it.
 //
 // A notification for: an approval, a question, a tag, a failed agent (the sidebar's "Needs you"),
-// a DM from someone, and a thread of yours whose lead finished a turn. Only while the window is not in
-// front: with Crew in front, the sidebar already shows it. The badge (Dock, or the tab title and
-// the home-screen icon on the web) counts the "Needs you" threads plus unread DMs.
+// a DM from someone, and a thread of yours whose lead finished a turn. Not for the thread or DM you
+// are looking at (Crew in front, it on screen): you see it happen. Anything else notifies, also with
+// Crew in front, as you may be busy in another thread. The badge (Dock, or the tab title and the
+// home-screen icon on the web) counts the "Needs you" threads, finished threads you have not looked
+// at since, and unread DMs.
 
 import type { CrewEvent, InboxItem } from '@crew/protocol';
-import { dmName, dmUnread, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, waitingByThread, waitingLine, type AppState } from './store';
+import { dmName, dmUnread, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, threadUnread, waitingByThread, waitingLine, type AppState } from './store';
 
 /** What a notification opens: `thread:<id>` or `dm:<id>`. */
 type Tag = `thread:${string}` | `dm:${string}`;
@@ -23,9 +25,17 @@ const dmLast = new Map<string, number>();
 let lastBadge = -1;
 let lastTitle = '';
 
-/** Crew is in front: the owner sees the sidebar, no need to interrupt. */
+/** Crew is in front: the window is shown and focused. */
 function inFront(): boolean {
   return !document.hidden && document.hasFocus();
+}
+
+/** What a notification is about is on screen, with Crew in front: no need to interrupt. */
+function lookingAt(tag: Tag, s: AppState = getState()): boolean {
+  if (!inFront()) return false;
+  const v = s.view;
+  if (tag.startsWith('thread:')) return v.name === 'thread' && v.threadId === tag.slice(7);
+  return v.name === 'dm' && v.dmId === tag.slice(3);
 }
 
 function labels(s: AppState): Record<string, string> {
@@ -56,13 +66,16 @@ function show(title: string, body: string, tag: Tag): void {
   }
 }
 
-/** The count on the badge: threads that wait on me, and DMs I have not read. */
+/** The count on the badge: threads that wait on me, finished threads I have not looked at, and DMs I have not read. */
 export function badgeCount(s: AppState = getState()): number {
-  const waiting = waitingByThread(s).waiting.length;
+  const waiting = waitingByThread(s).waiting;
+  const waitingIds = new Set(waiting.map((w) => w.threadId));
+  // The thread on screen is read only while Crew is in front.
+  const finished = Object.values(s.threads).filter((t) => !waitingIds.has(t.id) && !s.closing[t.id] && threadUnread(t, s.threadSeen, s.me) && !lookingAt(`thread:${t.id}`, s)).length;
   // The DM on screen is read only while Crew is in front.
   const onScreen = (id: string) => inFront() && s.view.name === 'dm' && s.view.dmId === id;
   const dms = Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !onScreen(d.id)).length;
-  return waiting + dms;
+  return waiting.length + finished + dms;
 }
 
 function updateBadge(s: AppState): void {
@@ -96,7 +109,7 @@ let wasOnline = false;
 
 function check(): void {
   const s = getState();
-  const watched = [s.connection, s.inbox, s.threads, s.done, s.details, s.dms, s.dmSeen, s.inboxRead, s.view, s.notify, s.teamName, s.me];
+  const watched = [s.connection, s.inbox, s.threads, s.done, s.details, s.dms, s.dmSeen, s.threadSeen, s.inboxRead, s.view, s.notify, s.teamName, s.me];
   if (watched.length === lastSeen.length && watched.every((v, i) => v === lastSeen[i])) return;
   lastSeen = watched;
   updateBadge(s);
@@ -151,13 +164,14 @@ function check(): void {
     workingWhenOffline = null;
   }
 
-  if (!notes.length || !s.notify || inFront()) return;
-  if (notes.length > AT_ONCE) {
-    const first = notes[0]!;
-    show('Crew', `${notes.length} things for you, starting with “${first.title}”`, first.tag);
+  const fresh = notes.filter((n) => !lookingAt(n.tag, s));
+  if (!fresh.length || !s.notify) return;
+  if (fresh.length > AT_ONCE) {
+    const first = fresh[0]!;
+    show('Crew', `${fresh.length} things for you, starting with “${first.title}”`, first.tag);
     return;
   }
-  for (const n of notes) show(n.title, n.body, n.tag);
+  for (const n of fresh) show(n.title, n.body, n.tag);
 }
 
 /**
@@ -171,7 +185,7 @@ function onEvent(e: CrewEvent): void {
   if (!t || t.rootSessionId !== e.sessionId || !isMine(t, s.me) || s.closing[t.id]) return;
   // Something new there notifies me on its own (a question, an approval): no second one.
   if (waitsOnMe(s, t.id, e.ts - 5000)) return;
-  if (!s.notify || inFront()) return;
+  if (!s.notify || lookingAt(`thread:${t.id}`, s)) return;
   show(t.title, `${leadOf(s, t)} finished`, `thread:${t.id}`);
 }
 
