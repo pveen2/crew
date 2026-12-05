@@ -817,11 +817,16 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const full = useFull(item.status === 'ready' ? item.id : undefined);
   const [making, setMaking] = useState<'video' | 'change' | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const expandBtn = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState('');
   const back = () => navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }) });
   const go = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }), item: to.id });
   const ready = list.filter((i) => i.status === 'ready');
   const at = ready.findIndex((i) => i.id === item.id);
+  const closeFullscreen = () => {
+    setFullscreen(false);
+    requestAnimationFrame(() => expandBtn.current?.focus());
+  };
 
   // Close fullscreen if stepping onto a video or non-ready item.
   useEffect(() => {
@@ -953,6 +958,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
             className="create-detail__stage"
             keyboard={!fullscreen}
             onExpand={() => setFullscreen(true)}
+            expandRef={expandBtn}
           />
         ) : (
           <div className="create-detail__stage">
@@ -973,12 +979,12 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
             )}
           </div>
         )}
-        {fullscreen && !video && full ? (
+        {fullscreen && !video ? (
           <ImageLightbox
-            src={full}
+            src={full || undefined}
             alt={mediaTitle(item)}
             resetKey={item.id}
-            onClose={() => setFullscreen(false)}
+            onClose={closeFullscreen}
             onPrev={at > 0 ? () => go(ready[at - 1]) : undefined}
             onNext={at >= 0 && at < ready.length - 1 ? () => go(ready[at + 1]) : undefined}
           />
@@ -1381,8 +1387,13 @@ function BoardGenTile({
   const [busy, setBusy] = useState(false);
   const [viewing, setViewing] = useState(false);
   const full = useFull(ready && viewing ? item.id : undefined);
+  const previewBtn = useRef<HTMLButtonElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
   const pinned = Boolean(pin);
+  const dismissPreview = () => {
+    setViewing(false);
+    requestAnimationFrame(() => previewBtn.current?.focus());
+  };
 
   const togglePin = async () => {
     if (!canPin || busy || !ready) return;
@@ -1407,7 +1418,7 @@ function BoardGenTile({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setViewing(false);
+        dismissPreview();
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -1447,6 +1458,7 @@ function BoardGenTile({
       ) : (
         <>
           <button
+            ref={previewBtn}
             type="button"
             className="board-gen-tile__preview cr-focusable"
             aria-label={`Preview ${mediaTitle(item)}`}
@@ -1497,13 +1509,13 @@ function BoardGenTile({
             </div>
           ) : null}
 
-          {viewing && !video && (full || thumb) ? (
+          {viewing && !video ? (
             <ImageLightbox
-              src={full || thumb}
+              src={full || thumb || undefined}
               alt={mediaTitle(item)}
               resetKey={item.id}
               className="board-gen-lightbox"
-              onClose={() => setViewing(false)}
+              onClose={dismissPreview}
               footer={
                 <div className="board-gen-lightbox__actions">
                   {canPin ? (
@@ -1557,7 +1569,7 @@ function BoardGenTile({
             />
           ) : viewing
             ? createPortal(
-                <div className="image-lightbox board-gen-lightbox" role="dialog" aria-modal="true" aria-label={mediaTitle(item)} onClick={() => setViewing(false)}>
+                <div className="image-lightbox board-gen-lightbox" role="dialog" aria-modal="true" aria-label={mediaTitle(item)} onClick={dismissPreview}>
                   <IconButton
                     ref={closeBtn}
                     icon="close"
@@ -1565,7 +1577,7 @@ function BoardGenTile({
                     className="image-lightbox__close"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setViewing(false);
+                      dismissPreview();
                     }}
                   />
                   <div className="board-gen-lightbox__stage" onClick={(e) => e.stopPropagation()}>

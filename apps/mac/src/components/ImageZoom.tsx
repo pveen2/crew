@@ -6,9 +6,10 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { IconButton, Tip, cx } from '@crew/ui';
+import { IconButton, Spinner, Tip, cx } from '@crew/ui';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -55,15 +56,37 @@ function useImageZoom(resetKey: string) {
     const img = imgRef.current;
     if (!stage || !img) return { scale: s, x, y };
     const pad = 24;
-    const maxX = Math.max(0, (img.offsetWidth * s - (stage.clientWidth - pad * 2)) / 2);
-    const maxY = Math.max(0, (img.offsetHeight * s - (stage.clientHeight - pad * 2)) / 2);
-    return { scale: s, x: clampNum(x, -maxX, maxX), y: clampNum(y, -maxY, maxY) };
+    const midX = img.offsetLeft + img.offsetWidth / 2;
+    const midY = img.offsetTop + img.offsetHeight / 2;
+    const hw = (img.offsetWidth * s) / 2;
+    const hh = (img.offsetHeight * s) / 2;
+    const minX = stage.clientWidth - pad - midX - hw;
+    const maxX = pad - midX + hw;
+    const minY = stage.clientHeight - pad - midY - hh;
+    const maxY = pad - midY + hh;
+    return {
+      scale: s,
+      x: minX > maxX ? 0 : clampNum(x, minX, maxX),
+      y: minY > maxY ? 0 : clampNum(y, minY, maxY),
+    };
   }, []);
 
   const commit = useCallback((next: Transform, smooth: boolean) => {
     tRef.current = next;
     setAnimate(smooth);
     setTransform(next);
+  }, []);
+
+  const restCenter = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const rect = stage.getBoundingClientRect();
+    const img = imgRef.current;
+    if (!img) return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    return {
+      x: rect.left + img.offsetLeft + img.offsetWidth / 2,
+      y: rect.top + img.offsetTop + img.offsetHeight / 2,
+    };
   }, []);
 
   const zoomTo = useCallback(
@@ -77,17 +100,16 @@ function useImageZoom(resetKey: string) {
       const ratio = target / cur.scale;
       let nx = cur.x * ratio;
       let ny = cur.y * ratio;
-      const stage = stageRef.current;
-      if (stage && clientX !== undefined && clientY !== undefined) {
-        const rect = stage.getBoundingClientRect();
-        const px = clientX - (rect.left + rect.width / 2);
-        const py = clientY - (rect.top + rect.height / 2);
+      const center = restCenter();
+      if (center && clientX !== undefined && clientY !== undefined) {
+        const px = clientX - center.x;
+        const py = clientY - center.y;
         nx = px - (px - cur.x) * ratio;
         ny = py - (py - cur.y) * ratio;
       }
       commit(clamp(target, nx, ny), smooth);
     },
-    [clamp, commit],
+    [clamp, commit, restCenter],
   );
 
   const zoomIn = useCallback(() => {
@@ -106,6 +128,30 @@ function useImageZoom(resetKey: string) {
     commit(IDENTITY, true);
   }, [commit]);
 
+  const releasePointer = useCallback((pointerId: number) => {
+    if (!pointers.current.has(pointerId)) return;
+    pointers.current.delete(pointerId);
+    if (pointers.current.size === 1 && pinchStart.current) {
+      // One finger lifted from a pinch: continue panning smoothly with the remaining finger.
+      const remaining = pointers.current.values().next().value;
+      if (remaining) {
+        const cur = tRef.current;
+        dragStart.current = { x: remaining.x, y: remaining.y, tx: cur.x, ty: cur.y, moved: true };
+        didDrag.current = true;
+      }
+    }
+    if (pointers.current.size < 2) pinchStart.current = null;
+    if (pointers.current.size === 0) {
+      dragStart.current = null;
+      setDragging(false);
+      if (didDrag.current) {
+        requestAnimationFrame(() => {
+          didDrag.current = false;
+        });
+      }
+    }
+  }, []);
+
   // Reset zoom when switching to a different image.
   useEffect(() => {
     pointers.current.clear();
@@ -115,6 +161,27 @@ function useImageZoom(resetKey: string) {
     setDragging(false);
     commit(IDENTITY, false);
   }, [resetKey, commit]);
+
+  // Clean up pointers even if released outside the stage before drag capture started.
+  useEffect(() => {
+    const onGlobalEnd = (e: PointerEvent) => releasePointer(e.pointerId);
+    const onBlur = () => {
+      if (!pointers.current.size) return;
+      pointers.current.clear();
+      dragStart.current = null;
+      pinchStart.current = null;
+      didDrag.current = false;
+      setDragging(false);
+    };
+    window.addEventListener('pointerup', onGlobalEnd);
+    window.addEventListener('pointercancel', onGlobalEnd);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalEnd);
+      window.removeEventListener('pointercancel', onGlobalEnd);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [releasePointer]);
 
   // Keep pan within bounds if the window or sidebar resizes while zoomed.
   useEffect(() => {
@@ -138,6 +205,7 @@ function useImageZoom(resetKey: string) {
     if (!stage) return;
 
     const onWheel = (e: WheelEvent) => {
+      if (!imgRef.current) return;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const raw = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
@@ -159,10 +227,12 @@ function useImageZoom(resetKey: string) {
     // Safari trackpad pinch fires gesture* events instead of ctrlKey wheel.
     let gestureBase = 1;
     const onGestureStart = (e: Event) => {
+      if (!imgRef.current) return;
       e.preventDefault();
       gestureBase = tRef.current.scale;
     };
     const onGestureChange = (e: Event) => {
+      if (!imgRef.current) return;
       e.preventDefault();
       const ge = e as GestureEventLike;
       const next = gestureBase * ge.scale;
@@ -180,6 +250,7 @@ function useImageZoom(resetKey: string) {
   }, [clamp, commit, zoomTo]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!imgRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if ((e.target as HTMLElement | null)?.closest?.('[data-zoom-control], button, a')) return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -212,6 +283,10 @@ function useImageZoom(resetKey: string) {
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(e.pointerId)) return;
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+      releasePointer(e.pointerId);
+      return;
+    }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointers.current.size === 2 && pinchStart.current) {
@@ -221,13 +296,12 @@ function useImageZoom(resetKey: string) {
       const midY = (a!.y + b!.y) / 2;
       const start = pinchStart.current;
       const nextScale = clampNum(start.t.scale * (dist / start.dist), MIN_ZOOM, MAX_ZOOM);
-      const stage = stageRef.current;
-      if (stage) {
-        const rect = stage.getBoundingClientRect();
-        const startPx = start.midX - (rect.left + rect.width / 2);
-        const startPy = start.midY - (rect.top + rect.height / 2);
-        const curPx = midX - (rect.left + rect.width / 2);
-        const curPy = midY - (rect.top + rect.height / 2);
+      const center = restCenter();
+      if (center) {
+        const startPx = start.midX - center.x;
+        const startPy = start.midY - center.y;
+        const curPx = midX - center.x;
+        const curPy = midY - center.y;
         const ratio = nextScale / start.t.scale;
         const nx = curPx - (startPx - start.t.x) * ratio;
         const ny = curPy - (startPy - start.t.y) * ratio;
@@ -237,38 +311,28 @@ function useImageZoom(resetKey: string) {
     }
 
     const down = dragStart.current;
-    const cur = tRef.current;
-    if (!down || cur.scale <= 1) return;
+    if (!down) return;
     const dx = e.clientX - down.x;
     const dy = e.clientY - down.y;
     if (!down.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD) {
       down.moved = true;
       didDrag.current = true;
-      setDragging(true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer cannot be captured.
+      if (tRef.current.scale > 1) {
+        setDragging(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer cannot be captured.
+        }
       }
     }
-    if (down.moved) {
+    const cur = tRef.current;
+    if (down.moved && cur.scale > 1) {
       commit(clamp(cur.scale, down.tx + dx, down.ty + dy), false);
     }
   };
 
-  const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pointers.current.delete(e.pointerId);
-    if (pointers.current.size < 2) pinchStart.current = null;
-    if (pointers.current.size === 0) {
-      dragStart.current = null;
-      setDragging(false);
-      if (didDrag.current) {
-        requestAnimationFrame(() => {
-          didDrag.current = false;
-        });
-      }
-    }
-  };
+  const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => releasePointer(e.pointerId);
 
   const onImageClick = (e: React.MouseEvent<HTMLImageElement>) => {
     e.stopPropagation();
@@ -311,17 +375,21 @@ function useImageZoom(resetKey: string) {
 
 function ZoomControls({
   scale,
+  disabled,
   onZoomOut,
   onZoomIn,
   onToggleZoom,
   onExpand,
+  expandRef,
   className,
 }: {
   scale: number;
+  disabled?: boolean;
   onZoomOut: () => void;
   onZoomIn: () => void;
   onToggleZoom: () => void;
   onExpand?: () => void;
+  expandRef?: RefObject<HTMLButtonElement | null>;
   className?: string;
 }) {
   const pct = `${Math.round(scale * 100)}%`;
@@ -335,22 +403,23 @@ function ZoomControls({
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <IconButton icon="minus" size="sm" iconSize={13} label="Zoom out" shortcut="-" tipSide="top" disabled={scale <= MIN_ZOOM} onClick={onZoomOut} />
+      <IconButton icon="minus" size="sm" iconSize={13} label="Zoom out" shortcut="-" tipSide="top" disabled={disabled || scale <= MIN_ZOOM} onClick={onZoomOut} />
       <Tip content={zoomed ? 'Reset zoom' : 'Zoom in'} shortcut={zoomed ? '0' : undefined} side="top">
         <button
           type="button"
           className="image-zoom-bar__pct cr-focusable numeric"
+          disabled={disabled}
           aria-label={zoomed ? `Zoom ${pct}, press to reset` : 'Zoom in'}
           onClick={onToggleZoom}
         >
           {pct}
         </button>
       </Tip>
-      <IconButton icon="plus" size="sm" iconSize={13} label="Zoom in" shortcut="+" tipSide="top" disabled={scale >= MAX_ZOOM} onClick={onZoomIn} />
+      <IconButton icon="plus" size="sm" iconSize={13} label="Zoom in" shortcut="+" tipSide="top" disabled={disabled || scale >= MAX_ZOOM} onClick={onZoomIn} />
       {onExpand ? (
         <>
           <span className="image-zoom-bar__sep" aria-hidden />
-          <IconButton icon="expand" size="sm" iconSize={13} label="Full screen" tipSide="top" onClick={onExpand} />
+          <IconButton ref={expandRef} icon="expand" size="sm" iconSize={13} label="Full screen" tipSide="top" disabled={disabled} onClick={onExpand} />
         </>
       ) : null}
     </div>
@@ -370,6 +439,7 @@ export function ZoomableImageStage({
   className,
   keyboard = true,
   onExpand,
+  expandRef,
 }: {
   src: string;
   alt: string;
@@ -378,6 +448,7 @@ export function ZoomableImageStage({
   className?: string;
   keyboard?: boolean;
   onExpand?: () => void;
+  expandRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const z = useImageZoom(resetKey ?? src);
 
@@ -385,7 +456,7 @@ export function ZoomableImageStage({
     if (!keyboard) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
       if ((e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable], [role="menu"], [role="listbox"]')) return;
       if (e.key === 'Escape' && z.tRef.current.scale > 1) {
         e.preventDefault();
@@ -430,13 +501,30 @@ export function ZoomableImageStage({
         onZoomIn={z.zoomIn}
         onToggleZoom={() => (z.zoomed ? z.reset() : z.zoomTo(CLICK_ZOOM, undefined, undefined, true))}
         onExpand={onExpand}
+        expandRef={expandRef}
       />
     </div>
   );
 }
 
+const OVERLAY = 'dialog[open], [role="dialog"], [role="alertdialog"]';
+
+/**
+ * True when keys belong to something other than this lightbox: focus sits in a field, menu or dialog
+ * outside it, or another dialog (e.g. the Cmd/Ctrl+K search) was opened on top of it.
+ */
+function coveredBy(root: HTMLElement, target: EventTarget | null): boolean {
+  if (target instanceof Element && !root.contains(target) && target.closest(`${OVERLAY}, [role="menu"], [role="listbox"], input, textarea, [contenteditable]`)) {
+    return true;
+  }
+  return [...document.querySelectorAll(OVERLAY)].some(
+    (el) => !root.contains(el) && !el.contains(root) && Boolean(root.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+}
+
 /**
  * Full-window zoomable image lightbox. Escape resets zoom first, then closes.
+ * Accepts an optional `src` so stepping to an uncached image keeps the dialog mounted while loading.
  */
 export function ImageLightbox({
   src,
@@ -448,7 +536,7 @@ export function ImageLightbox({
   footer,
   className,
 }: {
-  src: string;
+  src?: string;
   alt: string;
   resetKey?: string;
   onClose: () => void;
@@ -457,15 +545,18 @@ export function ImageLightbox({
   footer?: ReactNode;
   className?: string;
 }) {
-  const z = useImageZoom(resetKey ?? src);
+  const z = useImageZoom(resetKey ?? src ?? '');
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
-  const callbacks = useRef({ onClose, onPrev, onNext });
-  callbacks.current = { onClose, onPrev, onNext };
+  const callbacks = useRef({ onClose, onPrev, onNext, hasSrc: Boolean(src) });
+  callbacks.current = { onClose, onPrev, onNext, hasSrc: Boolean(src) };
 
   useEffect(() => {
     closeBtn.current?.focus();
     const onKey = (e: KeyboardEvent) => {
+      const root = dialogRef.current;
+      if (!root || coveredBy(root, e.target)) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -474,10 +565,7 @@ export function ImageLightbox({
         return;
       }
       if (e.key === 'Tab') {
-        const root = dialogRef.current;
-        const focusable = root
-          ? [...root.querySelectorAll<HTMLElement>('button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')]
-          : [];
+        const focusable = [...root.querySelectorAll<HTMLElement>('button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')];
         if (!focusable.length) return;
         e.preventDefault();
         const i = focusable.indexOf(document.activeElement as HTMLElement);
@@ -497,7 +585,7 @@ export function ImageLightbox({
         callbacks.current.onNext();
         return;
       }
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!callbacks.current.hasSrc || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         e.stopPropagation();
@@ -519,7 +607,7 @@ export function ImageLightbox({
   return createPortal(
     <div
       ref={dialogRef}
-      className={cx('image-lightbox', className, z.zoomed && 'is-zoomed', z.dragging && 'is-dragging')}
+      className={cx('image-lightbox image-lightbox--zoom', className, z.zoomed && 'is-zoomed', z.dragging && 'is-dragging')}
       role="dialog"
       aria-modal="true"
       aria-label={alt}
@@ -539,42 +627,47 @@ export function ImageLightbox({
           onClose();
         }}
       />
-      {onPrev ? (
-        <IconButton
-          icon="chevronLeft"
-          label="Previous image"
-          className="image-lightbox__nav image-lightbox__nav--prev"
-          onClick={(e) => {
-            e.stopPropagation();
-            onPrev();
-          }}
-        />
-      ) : null}
-      {onNext ? (
-        <IconButton
-          icon="chevronRight"
-          label="Next image"
-          className="image-lightbox__nav image-lightbox__nav--next"
-          onClick={(e) => {
-            e.stopPropagation();
-            onNext();
-          }}
-        />
-      ) : null}
       <div ref={z.stageRef} className="image-lightbox__viewport" {...z.stageProps}>
-        <img
-          ref={z.imgRef}
-          src={src}
-          alt={alt}
-          draggable={false}
-          className="image-zoom-stage__img"
-          style={z.imgStyle}
-          onClick={z.onImageClick}
-        />
+        {onPrev ? (
+          <IconButton
+            icon="chevronLeft"
+            label="Previous image"
+            className="image-lightbox__nav image-lightbox__nav--prev"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPrev();
+            }}
+          />
+        ) : null}
+        {onNext ? (
+          <IconButton
+            icon="chevronRight"
+            label="Next image"
+            className="image-lightbox__nav image-lightbox__nav--next"
+            onClick={(e) => {
+              e.stopPropagation();
+              onNext();
+            }}
+          />
+        ) : null}
+        {src ? (
+          <img
+            ref={z.imgRef}
+            src={src}
+            alt={alt}
+            draggable={false}
+            className="image-zoom-stage__img"
+            style={z.imgStyle}
+            onClick={z.onImageClick}
+          />
+        ) : (
+          <Spinner size={14} label="Loading" />
+        )}
       </div>
       <div className="image-lightbox__dock" data-zoom-control="" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
         <ZoomControls
           scale={z.scale}
+          disabled={!src}
           onZoomOut={z.zoomOut}
           onZoomIn={z.zoomIn}
           onToggleZoom={() => (z.zoomed ? z.reset() : z.zoomTo(CLICK_ZOOM, undefined, undefined, true))}
