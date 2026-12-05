@@ -254,7 +254,9 @@ export type CrewEventBody =
   /** An image pinned to this board. */
   | { type: 'pin'; pin: Pin }
   /** A pin taken off this board (its file stays, for messages that showed it). */
-  | { type: 'unpin'; file: string };
+  | { type: 'unpin'; file: string }
+  /** An agent made a design, or put frames on one: a card in the chat that opens it. `frames` are the keys it wrote. */
+  | { type: 'design'; designId: string; title: string; frames: string[] };
 
 export type CrewEvent = EventBase & CrewEventBody;
 export type CrewEventType = CrewEventBody['type'];
@@ -696,6 +698,198 @@ export interface CreateModelReferenceRequest {
 }
 
 // ---------------------------------------------------------------------------
+// Designs: boards of fixed-size HTML frames (ads, posters, page mockups) that agents draw and the
+// owner arranges, edits and exports in the app.
+//
+// A frame's html is the body content of one page of exactly width x height pixels: a <style>
+// block, then the markup. Never a whole document, and scripts never run. Every frame is drawn
+// with the team's design kit (its fonts, colours and type sizes as CSS) in front of it.
+// Files are named relative to the design: `assets/<file>` is an image stored with the design,
+// `kit/<file>` a file of the team's kit (a font, a logo). Whoever draws the frame resolves those
+// to real addresses (designFrameDocument).
+
+export const DESIGN_LIMITS = {
+  title: 120,
+  key: 80,
+  row: 80,
+  /** Frames on one design. */
+  frames: 120,
+  /** Frames an agent writes in one call. */
+  framesPerPush: 30,
+  /** Characters of one frame's html. */
+  html: 200_000,
+  minSide: 64,
+  maxSide: 4096,
+  /** A website mockup is one long frame. */
+  maxHeight: 10_000,
+  /** Bytes of one image stored with a design. */
+  asset: 20 * 1024 * 1024,
+} as const;
+
+/** A frame's id inside its design, e.g. "smile-story". */
+export const DESIGN_FRAME_KEY = /^[a-z0-9][a-z0-9-]*$/;
+/** A file stored with a design or in the kit, e.g. "hero.jpg" or "fonts/brand-regular.woff2". */
+export const DESIGN_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+
+export type DesignAuthor = 'agent' | 'owner';
+
+export interface DesignFrame {
+  key: string;
+  /** The group it was made in, e.g. "Story 1080×1920". New frames line up with their row; the owner may drag them anywhere after. */
+  row: string;
+  title: string;
+  width: number;
+  height: number;
+  /** Top-left corner on the artboard, in frame pixels. Set by the conductor for a new frame, then by whoever drags it. */
+  x: number;
+  y: number;
+  html: string;
+  /** Who last changed the html (moving or renaming a frame does not count). */
+  updatedBy: DesignAuthor;
+  /** When the html last changed. */
+  updatedAt: number;
+}
+
+export type DesignFrameSummary = Omit<DesignFrame, 'html'>;
+
+/** A design in a list (the Designs tab, the socket). */
+export interface DesignSummary {
+  id: string;
+  title: string;
+  /** The thread it belongs to: its chat sits beside the design, and whoever sees the thread sees the design. */
+  threadId: string;
+  threadTitle: string;
+  frameCount: number;
+  /** The first few frames (no html), for a cover. */
+  cover: Pick<DesignFrame, 'key' | 'width' | 'height' | 'updatedAt'>[];
+  createdAt: number;
+  /** Any change: frames, places, title. */
+  updatedAt: number;
+  /** The last time an agent wrote frames. */
+  pushedAt: number;
+  /** Closed by the owner: out of the list, can be brought back. Null while open. */
+  archivedAt: number | null;
+  /** Who started the design's thread, and who else is in it (team server), for Mine / Team. */
+  threadCreatedBy?: string | null;
+  threadPeople?: string[];
+  threadLeft?: string[];
+}
+
+/** One choice in the text toolbar. `value` is what goes in the CSS, e.g. "var(--type-48)". */
+export interface DesignKitChoice {
+  label: string;
+  value: string;
+  /** Colours: the hex it stands for, to show a swatch and to recognise the colour of a text. */
+  hex?: string;
+}
+
+/**
+ * The team's design kit: the CSS every frame starts with (its @font-face rules, custom properties
+ * and base styles, with files named `kit/<file>`), and what the text toolbar offers. From the
+ * team folder's design/ folder; Crew's plain default when the team has none.
+ */
+export interface DesignKit {
+  /** Changes when the kit does, so frames and caches refresh. */
+  version: string;
+  css: string;
+  fonts: DesignKitChoice[];
+  sizes: DesignKitChoice[];
+  colors: DesignKitChoice[];
+}
+
+/** GET /api/designs: the designs this person can see, newest first. `archived=1` lists the closed ones. */
+export interface DesignListResponse {
+  designs: DesignSummary[];
+}
+
+/** GET /api/designs/<id>: the design, every frame with its html, and the kit to draw them with. */
+export interface DesignResponse extends DesignSummary {
+  frames: DesignFrame[];
+  kit: DesignKit;
+}
+
+/** POST /api/designs: a new, empty design. Without a thread it gets a new one of its own. Answers DesignSummary. */
+export interface CreateDesignRequest {
+  title: string;
+  threadId?: string;
+}
+
+/** PATCH /api/designs/<id>: rename, close (archived: true) or bring back. Answers DesignSummary. */
+export interface UpdateDesignRequest {
+  title?: string;
+  archived?: boolean;
+}
+
+/**
+ * PATCH /api/designs/<id>/frames: the owner's changes to frames, all or nothing. Answers DesignResponse.
+ * A change with `html` is refused (409, with the frame as it stands) when `baseUpdatedAt` is given and
+ * is not the frame's updatedAt: an agent wrote it meanwhile.
+ */
+export interface UpdateDesignFramesRequest {
+  frames: {
+    key: string;
+    html?: string;
+    title?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    baseUpdatedAt?: number;
+  }[];
+}
+
+/** POST /api/designs/<id>/frames/<key>/duplicate: a copy beside it. Answers DesignResponse. */
+export interface DuplicateDesignFrameResponse extends DesignResponse {
+  /** The copy's key. */
+  key: string;
+}
+
+/** POST /api/designs/<id>/assets?name=<file name> (the image as the body): store an image with the design. */
+export interface DesignAssetResponse {
+  /** How frames name it: `assets/<file>`. */
+  ref: string;
+  file: string;
+}
+
+const DESIGN_BASE_CSS = `*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{position:relative;overflow:hidden;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
+img{display:block;max-width:none}`;
+
+/** `assets/<file>` and `kit/<file>` names in html or css, after a quote, a bracket, a comma or a space. */
+const DESIGN_REF = /(["'(,\s])((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
+
+/** Every `assets/…` and `kit/…` file a piece of html or css names. */
+export function designRefs(text: string): string[] {
+  return [...new Set([...text.matchAll(DESIGN_REF)].map((m) => m[2]!))];
+}
+
+/** Swap each `assets/…` and `kit/…` name for the address `resolve` gives it (unchanged when it gives none). */
+export function resolveDesignRefs(text: string, resolve: (ref: string) => string | undefined): string {
+  return text.replace(DESIGN_REF, (match, before: string, ref: string) => {
+    const url = resolve(ref);
+    return url ? `${before}${url}` : match;
+  });
+}
+
+/**
+ * The whole page a frame is drawn as, the same in the app, in an export and for an agent's check:
+ * the kit's CSS, Crew's base rules, the frame's size, then its own html. `resolve` turns the
+ * `assets/…` and `kit/…` names into addresses that load where the page is shown.
+ */
+export function designFrameDocument(
+  frame: Pick<DesignFrame, 'width' | 'height' | 'html'>,
+  kit: Pick<DesignKit, 'css'>,
+  resolve: (ref: string) => string | undefined = () => undefined,
+): string {
+  const css = resolveDesignRefs(kit.css, resolve);
+  const html = resolveDesignRefs(frame.html, resolve);
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${DESIGN_BASE_CSS}
+${css}
+html,body{width:${frame.width}px;height:${frame.height}px}</style></head><body>${html}</body></html>`;
+}
+
+// ---------------------------------------------------------------------------
 // WebSocket messages from the conductor to clients.
 
 export type ServerMessage =
@@ -710,6 +904,8 @@ export type ServerMessage =
   | { kind: 'model_ref'; model: ModelReference; deleted?: boolean }
   | { kind: 'inbox'; item: InboxItem }
   | { kind: 'doc'; doc: DocSummary }
+  /** A design changed (made, renamed, frames put, moved, edited or deleted). `frames`: the keys whose html an agent just wrote. */
+  | { kind: 'design'; design: DesignSummary; deleted?: boolean; frames?: string[] }
   /** Team server: who has a thread open right now, and who is typing in it (emails). */
   | { kind: 'presence'; threadId: string; viewing: string[]; typing: string[] }
   /**
