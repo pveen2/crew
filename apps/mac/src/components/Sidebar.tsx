@@ -467,7 +467,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         thread={thread}
         status={items.length > 1 ? `${line} · +${items.length - 1} more` : line}
         strong
-        unread={items.some((i) => !inboxRead[i.id])}
+        unread={items.some((i) => !inboxRead[i.id]) || (thread ? threadUnread(thread, threadSeen, me) : false)}
         since={runningSince.get(threadId)}
         now={now}
         me={me}

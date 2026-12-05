@@ -8,7 +8,7 @@
 // at since, and unread DMs.
 
 import type { CrewEvent, InboxItem } from '@crew/protocol';
-import { dmName, dmUnread, dmWith, forMe, getState, isMine, navigate, onLiveEvent, personName, subscribe, threadUnread, waitingByThread, waitingLine, type AppState } from './store';
+import { dmName, dmUnread, forMe, getState, isMine, navigate, onLiveEvent, personName, shownPreviewDm, subscribe, threadUnread, waitingByThread, waitingLine, type AppState } from './store';
 
 /** What a notification opens: `thread:<id>` or `dm:<id>`. */
 type Tag = `thread:${string}` | `dm:${string}`;
@@ -35,8 +35,8 @@ function lookingAt(tag: Tag, s: AppState = getState()): boolean {
   if (!inFront()) return false;
   const v = s.view;
   if (tag.startsWith('thread:')) return v.name === 'thread' && v.threadId === tag.slice(7);
-  // New message with someone picked shows your conversation with them.
-  if (v.name === 'message') return Boolean(v.to) && dmWith([v.to!], s.dms, s.me)?.id === tag.slice(3);
+  // New message with people picked shows your conversation with them.
+  if (v.name === 'message') return shownPreviewDm() === tag.slice(3);
   return v.name === 'dm' && v.dmId === tag.slice(3);
 }
 
@@ -109,17 +109,17 @@ let lastSeen: unknown[] = [];
 let workingWhenOffline: Set<string> | null = null;
 let wasOnline = false;
 /**
- * When each thread's "finished" was last notified. A turn_done replayed on reconnect and the
- * back-online check above can both see the same finish: within a few seconds it notifies once.
+ * A turn_done replayed on reconnect and the back-online check above can both see the same finish.
+ * The check skips a thread whose turn_done came since the drop; a turn_done skips a finish the check
+ * already told (the thread as it was then: a later turn changes it).
  */
-const finishNotified = new Map<string, number>();
-const FINISH_ONCE_MS = 15_000;
-function finishOnce(threadId: string): boolean {
-  const now = Date.now();
-  if (now - (finishNotified.get(threadId) ?? 0) < FINISH_ONCE_MS) return false;
-  finishNotified.set(threadId, now);
-  return true;
-}
+const finishedSinceDrop = new Set<string>();
+const toldOnReturn = new Map<string, number>();
+/**
+ * My threads whose turn_done came but whose idle state has not yet: a drop right then must not count
+ * them as working, or back online their same finish is told again.
+ */
+const doneNotIdle = new Set<string>();
 
 function check(): void {
   const s = getState();
@@ -127,8 +127,13 @@ function check(): void {
   if (watched.length === lastSeen.length && watched.every((v, i) => v === lastSeen[i])) return;
   lastSeen = watched;
   updateBadge(s);
+  for (const id of doneNotIdle) if (s.threads[id]?.status !== 'running') doneNotIdle.delete(id);
   if (s.connection !== 'online') {
-    if (wasOnline && primed) workingWhenOffline = new Set(Object.values(s.threads).filter((t) => t.status === 'running' && isMine(t, s.me)).map((t) => t.id));
+    if (wasOnline && primed) {
+      workingWhenOffline = new Set(Object.values(s.threads).filter((t) => t.status === 'running' && isMine(t, s.me) && !doneNotIdle.has(t.id)).map((t) => t.id));
+      finishedSinceDrop.clear();
+      toldOnReturn.clear();
+    }
     wasOnline = false;
     return;
   }
@@ -173,7 +178,8 @@ function check(): void {
   if (backOnline && workingWhenOffline) {
     for (const id of workingWhenOffline) {
       const t = s.threads[id];
-      if (t?.status === 'idle' && isMine(t, s.me) && !s.closing[id] && !waitsOnMe(s, id) && finishOnce(id)) {
+      if (t?.status === 'idle' && isMine(t, s.me) && !s.closing[id] && !waitsOnMe(s, id) && !finishedSinceDrop.has(id)) {
+        toldOnReturn.set(id, t.updatedAt);
         notes.push({ title: t.title, body: `${leadOf(s, t)} finished`, tag: `thread:${id}` });
       }
     }
@@ -199,10 +205,15 @@ function onEvent(e: CrewEvent): void {
   const s = getState();
   const t = s.threads[e.threadId];
   if (!t || t.rootSessionId !== e.sessionId || !isMine(t, s.me) || s.closing[t.id]) return;
+  finishedSinceDrop.add(t.id);
+  if (t.status === 'running') doneNotIdle.add(t.id);
+  // The back-online check told this finish already (the thread is as it was then).
+  const told = toldOnReturn.get(t.id);
+  toldOnReturn.delete(t.id);
+  if (told !== undefined && told === t.updatedAt) return;
   // Something new there notifies me on its own (a question, an approval): no second one.
   if (waitsOnMe(s, t.id, e.ts - 5000)) return;
   if (!s.notify || lookingAt(`thread:${t.id}`, s)) return;
-  if (!finishOnce(t.id)) return;
   show(t.title, `${leadOf(s, t)} finished`, `thread:${t.id}`);
 }
 

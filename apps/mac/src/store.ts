@@ -573,6 +573,8 @@ function loadDmSeen(): Record<string, number> {
  * first snapshot), so what changed before then is not news; -1 until that first snapshot.
  */
 export interface ThreadSeen {
+  /** Whose and which team's: another team or sign-in starts over. Unset until the first snapshot. */
+  owner?: string;
   since: number;
   at: Record<string, number>;
 }
@@ -587,21 +589,50 @@ function loadThreadSeen(): ThreadSeen {
   return { since: -1, at: {} };
 }
 
+/** Both say the same: one wins per thread (the later look); the earlier start counts. */
+function mergeThreadSeen(a: ThreadSeen, b: ThreadSeen | null): ThreadSeen {
+  if (!b || b.owner !== a.owner || typeof b.since !== 'number' || b.since < 0 || !b.at || typeof b.at !== 'object') return a;
+  const at = { ...b.at };
+  for (const [id, ts] of Object.entries(a.at)) at[id] = Math.max(at[id] ?? 0, ts);
+  return { owner: a.owner, since: Math.min(a.since, b.since), at };
+}
+
 /** Kept, merged with what another window of Crew kept meanwhile (the later look wins). */
 function saveThreadSeen(seen: ThreadSeen): ThreadSeen {
   let merged = seen;
   try {
-    const kept = JSON.parse(localStorage.getItem(THREAD_SEEN_KEY) ?? 'null') as ThreadSeen | null;
-    if (kept && typeof kept.since === 'number' && kept.since >= 0 && kept.at && typeof kept.at === 'object') {
-      const at = { ...kept.at };
-      for (const [id, ts] of Object.entries(seen.at)) at[id] = Math.max(at[id] ?? 0, ts);
-      merged = { since: seen.since >= 0 ? Math.min(seen.since, kept.since) : kept.since, at };
-    }
+    merged = mergeThreadSeen(seen, JSON.parse(localStorage.getItem(THREAD_SEEN_KEY) ?? 'null') as ThreadSeen | null);
     localStorage.setItem(THREAD_SEEN_KEY, JSON.stringify(merged));
   } catch {
     /* storage unavailable: unread lasts for this session */
   }
   return merged;
+}
+
+/** Read in another window (a second tab): read here too. */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== THREAD_SEEN_KEY || state.threadSeen.since < 0) return;
+    try {
+      const merged = mergeThreadSeen(state.threadSeen, JSON.parse(e.newValue ?? 'null') as ThreadSeen | null);
+      if (merged !== state.threadSeen) set({ threadSeen: merged });
+    } catch {
+      /* unreadable: keep ours */
+    }
+  });
+}
+
+/** Threads reopened from Done, until the server's word on them arrives: that touch (a new updatedAt) is not news. */
+const readOnReopen = new Map<string, number>();
+const REOPEN_WAIT_MS = 10_000;
+
+/** A reopened thread's server copy arrived: mark it read. */
+function readReopened(seen: ThreadSeen, t: Thread): ThreadSeen {
+  const until = readOnReopen.get(t.id);
+  if (until === undefined || t.archived) return seen;
+  readOnReopen.delete(t.id);
+  if (Date.now() > until || seen.since < 0 || (seen.at[t.id] ?? 0) >= t.updatedAt) return seen;
+  return saveThreadSeen({ ...seen, at: { ...seen.at, [t.id]: t.updatedAt } });
 }
 
 /** Mine: I started it, wrote in it or was tagged, and did not leave it. Without people (a Mac) everything is mine. */
@@ -980,11 +1011,16 @@ async function refreshState(): Promise<void> {
   set((st) => {
     const dms: Record<string, Dm> = {};
     for (const d of s.dms ?? []) dms[d.id] = newerDm(st.dms[d.id], d);
+    // The first snapshot on this device (or for another team or sign-in): what is there now is not
+    // news. In the server's time, as updatedAt is.
+    const owner = `${s.team.name}|${(s.me ?? '').toLowerCase()}`;
+    let threadSeen =
+      st.threadSeen.since < 0 || st.threadSeen.owner !== owner
+        ? saveThreadSeen({ owner, since: Math.max(0, ...s.threads.map((t) => t.updatedAt), ...s.done.map((t) => t.updatedAt)), at: {} })
+        : st.threadSeen;
+    for (const t of s.threads) threadSeen = readReopened(threadSeen, t);
     return {
-      // The first snapshot on this device: what is there now is not news. In the server's time, as updatedAt is.
-      ...(st.threadSeen.since < 0
-        ? { threadSeen: saveThreadSeen({ since: Math.max(0, ...s.threads.map((t) => t.updatedAt), ...s.done.map((t) => t.updatedAt)), at: st.threadSeen.at }) }
-        : {}),
+      threadSeen,
       threads: Object.fromEntries(s.threads.filter((t) => !closing(t)).map((t) => [t.id, t])),
       done: Object.fromEntries([...s.done, ...s.threads.filter(closing).map((t) => ({ ...t, archived: true }))].map((t) => [t.id, t])),
       inbox: Object.fromEntries(s.inbox.map((i) => [i.id, i])),
@@ -1007,13 +1043,10 @@ function onMessage(msg: ServerMessage): void {
   }
   switch (msg.kind) {
     case 'thread':
-      // Reopened from Done: the server's touch is not news (it was read before).
-      if (readOnReopen.has(msg.thread.id) && !msg.thread.archived) {
-        readOnReopen.delete(msg.thread.id);
-        const seen = state.threadSeen;
-        if (seen.since >= 0 && (seen.at[msg.thread.id] ?? 0) < msg.thread.updatedAt) {
-          set({ threadSeen: saveThreadSeen({ since: seen.since, at: { ...seen.at, [msg.thread.id]: msg.thread.updatedAt } }) });
-        }
+      // Reopened from Done: the server's touch is not news.
+      if (readOnReopen.has(msg.thread.id)) {
+        const threadSeen = readReopened(state.threadSeen, msg.thread);
+        if (threadSeen !== state.threadSeen) set({ threadSeen });
       }
       set((s) => {
         const threads = { ...s.threads };
@@ -2089,7 +2122,7 @@ export function markThreadSeen(threadId: string): void {
   // Kept short: past a few hundred, the threads not open any more go (a done thread does not show as unread).
   const ids = Object.keys(at);
   if (ids.length > 300) for (const id of ids) if (id !== threadId && !state.threads[id]) delete at[id];
-  set({ threadSeen: saveThreadSeen({ since: seen.since, at }) });
+  set({ threadSeen: saveThreadSeen({ ...seen, at }) });
 }
 
 /** Tells the conductor which thread or DM I have open (none while the app is in the background). Team server only. */
@@ -2108,6 +2141,10 @@ export function setPreviewDm(dmId: string | null): void {
   if (previewDm === dmId) return;
   previewDm = dmId;
   sendPresence();
+}
+/** The DM New message shows now (the people picked there), if any. */
+export function shownPreviewDm(): string | null {
+  return state.view.name === 'message' ? previewDm : null;
 }
 
 let lastTyping = 0;
@@ -2398,14 +2435,12 @@ function nextThreadAfter(threadId: string): string | undefined {
 const sendingCloses = new Map<string, Promise<unknown>>();
 
 /** Take a done thread back: it rejoins the list at once, and goes back to Done if the server says no. */
-/** Threads reopened from Done while read: their reopen (which touches updatedAt) is marked read too. */
-const readOnReopen = new Set<string>();
-
 export async function reopenThread(threadId: string): Promise<void> {
   const thread = state.done[threadId] ?? state.details[threadId]?.thread;
   if (!thread || state.closing[threadId]) return;
   const open = { ...thread, archived: false };
-  if (!threadUnread(open)) readOnReopen.add(threadId);
+  // Reopening is a look at it: what it says now is read (a done thread shows nothing unread).
+  readOnReopen.set(threadId, Date.now() + REOPEN_WAIT_MS);
   // Its loaded details too: the header falls back to them for a thread past the Done list.
   const withDetails = (s: AppState, t: Thread) => (s.details[threadId] ? { details: { ...s.details, [threadId]: { ...s.details[threadId], thread: t } } } : {});
   set((s) => ({ threads: { ...s.threads, [threadId]: open }, done: omit(s.done, threadId), ...withDetails(s, open) }));
