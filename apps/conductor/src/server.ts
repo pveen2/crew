@@ -626,11 +626,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         }
       }
 
-      // A queued owner message, before the agent has it: /api/messages/<eventId>/edit or /remove
+      // A queued or steered owner message, before the agent has it: /api/messages/<eventId>/edit or /remove
       if (a === 'messages' && id && req.method === 'POST') {
         if (action === 'edit') {
           const body = await readJson<{ text?: string }>(req);
-          runtime.editQueuedMessage(Number(id), String(body.text ?? ''));
+          await runtime.editQueuedMessage(Number(id), String(body.text ?? ''));
           return send(res, 200, { ok: true });
         }
         if (action === 'remove') {

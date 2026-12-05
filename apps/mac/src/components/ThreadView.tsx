@@ -886,7 +886,7 @@ function OwnerMessage({ threadId, event, dropped }: { threadId: string; event: E
   );
 }
 
-/** Messages waiting for the agent, above the composer. Queued ones can still be edited or taken back. */
+/** Messages waiting for the agent, above the composer. Until it has one, it can still be edited or taken back. */
 function WaitingMessages({ threadId, session }: { threadId: string; session: Session }) {
   const label = useRoleLabel(session.role);
   const events = useApp((s) => s.details[threadId]?.events);
@@ -927,7 +927,8 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
       : info.state === 'queued'
         ? `Queued · ${label} gets this when the current turn ends`
         : `Waiting · ${label} gets this on Resume`;
-  const canChange = info.state === 'queued' && online;
+  // Sending: the agent has not read it yet, so a change still goes in before it does.
+  const canChange = (info.state === 'queued' || info.state === 'steering') && online;
   return (
     <div className="waiting-chip">
       <Icon name="clock" size={13} />

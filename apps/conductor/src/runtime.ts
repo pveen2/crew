@@ -109,6 +109,20 @@ interface QueuedMessage {
   held?: number[];
 }
 
+/**
+ * An owner message written into a running turn that the agent has not read yet.
+ * The engine has it and cannot give it back, so a change goes in after it as a
+ * correction the agent reads together with it, at its next step.
+ */
+interface SteeredMessage extends QueuedMessage {
+  threadId: string;
+  /** The turn it was written into. */
+  turnId: string;
+  /** Who wrote it, as the agent is told ("The owner", or a name). */
+  who: string;
+  read: boolean;
+}
+
 /** Normalize media MIME types (including .mov/.m4v and extension fallback when MIME is missing or octet-stream). */
 export function normalizeMediaMime(mime: string, name?: string): string {
   const clean = String(mime ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
@@ -480,6 +494,8 @@ export class Runtime {
   private readonly titleJobs = new Map<string, AbortController>();
   /** Owner messages still waiting for their turn, by message event id. */
   private readonly queuedMessages = new Map<number, QueuedMessage>();
+  /** Owner messages written into a running turn and not read yet, by message event id. */
+  private readonly steeredMessages = new Map<number, SteeredMessage>();
   /** Exact submitted reference IDs for held messages, by event id, so Go ahead uses the chosen model/product IDs. */
   private readonly heldRefIds = new Map<number, { products?: string[]; models?: string[] }>();
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -1493,6 +1509,13 @@ export class Runtime {
       ...(answers ? { replyTo: answers } : {}),
     } as const;
     if (by && mentions.length) this.notifyMentions(session, by, mentions, text);
+    // An edited message waiting for the agent: its @ references are looked up again.
+    const resolveEdited = async (editedText: string) => {
+      const editedRefs = await this.references.resolveFromText(editedText, await this.mentionExclusions(threadId));
+      const merged = mergeResolvedReferences(editedRefs, activeHeldRefs);
+      const editedContext = saveReferenceContext(threadId, merged);
+      return { prompt: buildPrompt(editedText, editedContext.note), images: [...baseImages, ...editedContext.files] };
+    };
 
     // Steer: the agent is working and its engine can take the message into the
     // running turn, so it reads it at its next step. Not when other messages
@@ -1507,15 +1530,39 @@ export class Runtime {
       if (images.length || thread.board) syncAttachments(threadId, session.workdir);
       const read = run.steer(prompt, images.map((f) => join(session.workdir, 'attachments', f)));
       const event = this.emit(session, run.turnId, { ...message, delivery: 'steer' });
+      const steered: SteeredMessage = {
+        eventId: event.id,
+        sessionId: session.id,
+        threadId,
+        turnId: run.turnId,
+        who: sender,
+        prompt: promptOf,
+        resolveEdited,
+        text,
+        removed: false,
+        read: false,
+        replyTo: answers,
+        held: held.map((h) => h.id),
+      };
+      this.steeredMessages.set(event.id, steered);
       read.then(
-        () => this.emit(session, run.turnId, { type: 'message_delivery', messageId: event.id, state: 'read' }),
         () => {
+          steered.read = true;
+          this.steeredMessages.delete(event.id);
+          if (!steered.removed) this.emit(session, run.turnId, { type: 'message_delivery', messageId: event.id, state: 'read' });
+        },
+        () => {
+          this.steeredMessages.delete(event.id);
           // The turn ended before the agent read it. Stopped: the message is
-          // dropped with the rest of the work. Otherwise it becomes the next turn.
-          if ((run.controller.signal.reason as AbortReason | undefined) === 'stop') return;
+          // dropped with the rest of the work. Taken back: nothing to deliver.
+          // Otherwise it becomes the next turn, and can still be changed until it starts.
+          if ((run.controller.signal.reason as AbortReason | undefined) === 'stop' || steered.removed) return;
           const turnId = newId('u');
           this.emit(session, run.turnId, { type: 'message_delivery', messageId: event.id, state: 'requeued', nextTurnId: turnId });
-          void this.enqueueTurn(session.id, prompt, { turnId, images });
+          const { eventId, sessionId, prompt: rebuild, text: latest, edited, replyTo, held: carried } = steered;
+          const queuedMessage: QueuedMessage = { eventId, sessionId, prompt: rebuild, resolveEdited, text: latest, edited, removed: false, replyTo, held: carried };
+          this.queuedMessages.set(event.id, queuedMessage);
+          void this.enqueueTurn(session.id, prompt, { turnId, images, queuedMessage });
         },
       );
       return { sessionId: session.id };
@@ -1532,12 +1579,7 @@ export class Runtime {
           eventId: event.id,
           sessionId: session.id,
           prompt: promptOf,
-          resolveEdited: async (editedText: string) => {
-            const editedRefs = await this.references.resolveFromText(editedText, await this.mentionExclusions(threadId));
-            const merged = mergeResolvedReferences(editedRefs, activeHeldRefs);
-            const editedContext = saveReferenceContext(threadId, merged);
-            return { prompt: buildPrompt(editedText, editedContext.note), images: [...baseImages, ...editedContext.files] };
-          },
+          resolveEdited,
           text,
           removed: false,
           replyTo: answers,
@@ -1671,23 +1713,32 @@ export class Runtime {
     );
   }
 
-  /** Change a queued owner message before the agent has it. */
-  editQueuedMessage(eventId: number, text: string): void {
-    const q = this.takeQueued(eventId);
+  /** Change a queued or steered owner message before the agent has it. */
+  async editQueuedMessage(eventId: number, text: string): Promise<void> {
     text = text.trim();
     if (!text) throw new Error('The message is empty.');
+    const steered = this.steeredMessages.get(eventId);
+    if (steered && !this.queuedMessages.has(eventId)) return this.editSteered(steered, text);
+    const q = this.takeQueued(eventId);
     q.text = text;
     q.edited = true;
     this.emit(this.store.session(q.sessionId)!, null, { type: 'message_delivery', messageId: eventId, state: 'edited', text });
   }
 
-  /** Take back a queued owner message before the agent has it. */
+  /** Take back a queued or steered owner message before the agent has it. */
   removeQueuedMessage(eventId: number): void {
+    const steered = this.steeredMessages.get(eventId);
+    if (steered && !this.queuedMessages.has(eventId)) return this.removeSteered(steered);
     const q = this.takeQueued(eventId);
     q.removed = true;
     this.queuedMessages.delete(eventId);
+    this.takenBack(q);
+  }
+
+  /** A message taken back before the agent had it: what it carried goes back to how it was. */
+  private takenBack(q: QueuedMessage): void {
     const session = this.store.session(q.sessionId)!;
-    this.emit(session, null, { type: 'message_delivery', messageId: eventId, state: 'removed' });
+    this.emit(session, null, { type: 'message_delivery', messageId: q.eventId, state: 'removed' });
     // It carried held messages to the agent: they wait again.
     for (const id of q.held ?? []) this.emit(session, null, { type: 'message_delivery', messageId: id, state: 'rehold' });
     if (q.held?.length) this.refreshThread(session.threadId);
@@ -1703,6 +1754,60 @@ export class Runtime {
         this.refreshThread(item.threadId);
       }
     }
+  }
+
+  /** The steering function of the turn a steered message went into, while the agent can still be written to. */
+  private steerOf(s: SteeredMessage): Steer {
+    const run = this.running.get(s.sessionId);
+    if (s.read || s.removed || !this.steeredMessages.has(s.eventId)) throw new Error('The agent already has this message.');
+    if (!run?.steer || run.turnId !== s.turnId) throw new Error('Too late to change: the agent is picking this message up now.');
+    return run.steer;
+  }
+
+  /**
+   * Writes a correction after a steered message. Both wait for the agent's next
+   * step, so it reads them together. Should the turn end with only the original
+   * read, the correction becomes a turn of its own.
+   */
+  private correctSteered(s: SteeredMessage, steer: Steer, correction: string, images: string[] = []): void {
+    const session = this.store.session(s.sessionId)!;
+    if (images.length) syncAttachments(s.threadId, session.workdir);
+    const run = this.running.get(s.sessionId);
+    steer(correction, images.map((f) => join(session.workdir, 'attachments', f))).catch(() => {
+      if ((run?.controller.signal.reason as AbortReason | undefined) === 'stop' || !s.read) return;
+      void this.enqueueTurn(s.sessionId, correction, { images });
+    });
+  }
+
+  private async editSteered(s: SteeredMessage, text: string): Promise<void> {
+    this.steerOf(s);
+    let prompt: string;
+    let images: string[] = [];
+    try {
+      ({ prompt, images } = s.resolveEdited ? await s.resolveEdited(text) : { prompt: s.prompt(text), images: [] });
+    } catch (err) {
+      prompt = s.prompt(text) + `\n\n[Note: could not update tagged references for this edited message (${err instanceof Error ? err.message : String(err)}).]`;
+    }
+    // Looked up again: the agent may have read it while the references were resolved.
+    const steer = this.steerOf(s);
+    s.text = text;
+    s.edited = true;
+    this.emit(this.store.session(s.sessionId)!, null, { type: 'message_delivery', messageId: s.eventId, state: 'edited', text });
+    const who = s.who.charAt(0).toLowerCase() + s.who.slice(1);
+    this.correctSteered(
+      s,
+      steer,
+      `[${s.who} changed the previous message before you read it. Ignore that version: this is what ${who === 'the owner' ? 'they' : who} meant instead.]\n\n${prompt}`,
+      images,
+    );
+  }
+
+  private removeSteered(s: SteeredMessage): void {
+    const steer = this.steerOf(s);
+    s.removed = true;
+    this.steeredMessages.delete(s.eventId);
+    this.takenBack(s);
+    this.correctSteered(s, steer, `[${s.who} took back the previous message ("${snippet(s.text)}") before you read it. Ignore it and carry on with what you were doing.]`);
   }
 
   private takeQueued(eventId: number): QueuedMessage {

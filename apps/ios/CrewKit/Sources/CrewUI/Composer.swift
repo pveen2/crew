@@ -270,7 +270,7 @@ private struct TypingLine: View {
   }
 }
 
-/// A message the agent does not have yet. Queued ones can still be changed or taken back.
+/// A message the agent does not have yet: it can still be changed or taken back.
 private struct WaitingChip: View {
   @Environment(AppModel.self) private var model
   var event: CrewEvent
@@ -288,7 +288,7 @@ private struct WaitingChip: View {
         Text(status).font(.caption).foregroundStyle(.secondary)
       }
       Spacer(minLength: 0)
-      if info.state == .queued {
+      if info.state == .queued || info.state == .steering {
         Menu("Change", systemImage: "ellipsis.circle") {
           Button("Edit", systemImage: "pencil") {
             draft = info.text
