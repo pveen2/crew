@@ -6,6 +6,7 @@ import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
 import { onMediaMessage, reloadMedia, type MediaFilter } from './media';
 import { onModelRefMessage, reloadReferences } from './references';
+import { onDesignMessage, reloadDesigns } from './designs';
 import type {
   SearchHit,
   AgentActivity,
@@ -91,6 +92,8 @@ declare global {
       platform: string;
       startConductor?: () => Promise<void>;
       conductorInfo: () => Promise<{ url: string; token: string } | null>;
+      /** Draws a design frame's self-contained page offscreen at a scale of 1: its PNG bytes (design-export.ts). */
+      renderDesignFrame?: (html: string, width: number, height: number) => Promise<Uint8Array>;
       /**
        * The server turned the Access login away (it ran out): forget it and sign in
        * again in the browser. The conductor's address and token, or null when that failed.
@@ -267,6 +270,10 @@ export type View =
   | { name: 'docs' }
   /** Boards: every open board, newest first. */
   | { name: 'boards' }
+  /** Designs: every open design, newest first. */
+  | { name: 'designs' }
+  /** One design's artboard, with its thread's chat beside it when asked. */
+  | { name: 'design'; designId: string }
   /** Create: images and videos made here (or References: Products / Models). */
   | { name: 'create'; filter?: CreateTab; item?: string }
   /** Every thread on the server, the team's too, open and done. */
@@ -412,7 +419,8 @@ function viewFromHash(): View {
   if (name === 'dm' && a) return { name: 'dm', dmId: a };
   if (name === 'message') return { name };
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
-  if ((name === 'docs' || name === 'boards') && !a) return { name };
+  if ((name === 'docs' || name === 'boards' || name === 'designs') && !a) return { name };
+  if (name === 'design' && a) return { name, designId: a };
   if (name === 'create') {
     const filter = a === 'saved' || a === 'videos' || a === 'products' || a === 'models' ? a : undefined;
     return { name, ...(filter ? { filter } : {}), ...(b && filter !== 'products' && filter !== 'models' ? { item: b } : {}) };
@@ -428,6 +436,8 @@ function hashOf(view: View): string {
       return `#thread/${view.threadId}${view.sessionId ? `/${view.sessionId}` : ''}`;
     case 'dm':
       return `#dm/${encodeURIComponent(view.dmId)}`;
+    case 'design':
+      return `#design/${encodeURIComponent(view.designId)}`;
     case 'new':
       return view.role ? `#new/${encodeURIComponent(view.role)}` : '#new';
     case 'create':
@@ -976,6 +986,32 @@ export function apiCall<T>(method: string, path: string, body?: unknown): Promis
   return api<T>(method, path, body);
 }
 
+/**
+ * A call that answers with its status instead of throwing on an error, for the callers that act on
+ * one (a 409 with the frame as it stands). `body` may be raw bytes (a Blob), sent as they are.
+ */
+export async function apiRaw<T>(method: string, path: string, body?: unknown, retried = false): Promise<{ status: number; json: T & { error?: string } }> {
+  if (!conn) throw new Error('Not connected to the conductor');
+  const target = conn;
+  const raw = body instanceof Blob;
+  const res = await fetch(target.url + path, {
+    method,
+    headers: {
+      ...(target.token && { authorization: `Bearer ${target.token}` }),
+      'content-type': raw ? (body as Blob).type || 'application/octet-stream' : 'application/json',
+    },
+    body: body === undefined ? undefined : raw ? (body as Blob) : JSON.stringify(body),
+    redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
+  });
+  if (res.type === 'opaqueredirect' || (res.status === 403 && !isJson(res))) {
+    const next = retried ? null : await reauth();
+    if (next && next.url === target.url && conn?.url === target.url) return apiRaw<T>(method, path, body, true);
+    throw new Error(SIGNED_OUT);
+  }
+  if (!isJson(res)) throw new Error(`The server did not answer (HTTP ${res.status}). Try again in a moment.`);
+  return { status: res.status, json: (await res.json()) as T & { error?: string } };
+}
+
 /** Bytes from the conductor (an image or video), signed in, as attachmentBlob fetches them. Not cached. */
 export async function fetchBlob(path: string, retried = false): Promise<Blob> {
   if (!conn) throw new Error('Not connected to Crew');
@@ -1112,6 +1148,9 @@ function onMessage(msg: ServerMessage): void {
       break;
     case 'media':
       onMediaMessage(msg.item, msg.deleted === true);
+      break;
+    case 'design':
+      onDesignMessage(msg.design, msg.deleted === true, msg.frames ?? []);
       break;
     case 'model_ref':
       onModelRefMessage(msg.model, msg.deleted === true);
@@ -1380,6 +1419,8 @@ export async function connect(): Promise<void> {
     void loadDocs().catch(() => undefined);
     // Create, if it was open: what finished while offline.
     void reloadMedia().catch(() => undefined);
+    // Designs: the list, and the open one (agents may have pushed frames while offline).
+    void reloadDesigns().catch(() => undefined);
     void reloadReferences().catch(() => undefined);
     if (currentThread) await loadThread(currentThread);
     if (currentDm) await loadDm(currentDm);

@@ -1,0 +1,280 @@
+// node --test: the designs store (designs.ts): checking frames, where new frames go, the owner's
+// edits and moves, the refusal to overwrite an owner's edit an agent has not read, images stored with
+// a design, the kit loader (design/ folder) and the HTTP routes' scoping.
+
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import type { AddressInfo } from 'node:net';
+import type { DesignFrame, ServerMessage } from '@crew/protocol';
+import { defaultKit, deriveChoices, loadDesignKit, parseKitJson, rewriteKitUrls } from '@crew/sdk/design-kit';
+import { Store } from './db.ts';
+import { DesignConflictError, DesignInputError, Designs, FRAME_GAP, ROW_GAP, placeFrame } from './designs.ts';
+import type { Runtime } from './runtime.ts';
+import { startServer } from './server.ts';
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+function setupDesigns() {
+  const root = mkdtempSync(join(tmpdir(), 'crew-designs-'));
+  const store = new Store(':memory:');
+  const messages: ServerMessage[] = [];
+  const designs = new Designs(store.db, {
+    broadcast: (m) => messages.push(m),
+    thread: (id) => ({ title: `Thread ${id}`, createdBy: null, people: [], left: [] }),
+    kit: () => defaultKit().kit,
+    dir: join(root, 'designs'),
+  });
+  return { root, designs, messages, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+const frame = (key: string, row = 'Story 1080×1920', extra: Partial<DesignFrame> = {}) => ({ key, row, title: key, width: 1080, height: 1920, html: `<p>${key}</p>`, ...extra });
+
+describe('Frames: checks and places', () => {
+  it('refuses whole documents, bad keys, sizes and duplicate keys', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      assert.throws(() => designs.putFrames(d.id, [frame('a', 'r', { html: '<html><body>x</body></html>' })]), /body content only/);
+      assert.throws(() => designs.putFrames(d.id, [frame('Bad Key')]), /lowercase/);
+      assert.throws(() => designs.putFrames(d.id, [frame('a', 'r', { width: 10 })]), /width/);
+      assert.throws(() => designs.putFrames(d.id, [frame('a', 'r', { height: 20_000 })]), /height/);
+      assert.throws(() => designs.putFrames(d.id, [frame('a'), frame('a')]), /unique/);
+      assert.throws(() => designs.putFrames(d.id, []), /at least one/);
+      assert.throws(() => designs.create('  ', 't_1'), DesignInputError);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('places a new frame after the right-most of its row, else on a new row under everything', () => {
+    assert.deepEqual(placeFrame([], 'A'), { x: 0, y: 0 });
+    const frames = [
+      { row: 'A', x: 0, y: 0, width: 100, height: 200 },
+      { row: 'A', x: 500, y: 40, width: 100, height: 200 },
+      { row: 'B', x: 0, y: 900, width: 300, height: 300 },
+    ];
+    assert.deepEqual(placeFrame(frames, 'A'), { x: 600 + FRAME_GAP, y: 40 });
+    assert.deepEqual(placeFrame(frames, 'C'), { x: 0, y: 1200 + ROW_GAP });
+  });
+
+  it('lines frames up by row, keeps a replaced frame where the owner moved it, and only html edits count', () => {
+    const { designs, messages, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      const first = designs.putFrames(d.id, [frame('a-story'), frame('b-story'), frame('a-feed', 'Feed', { height: 1350 })]).design;
+      const at = Object.fromEntries(first.frames.map((f) => [f.key, [f.x, f.y]]));
+      assert.deepEqual(at['a-story'], [0, 0]);
+      assert.deepEqual(at['b-story'], [1080 + FRAME_GAP, 0]);
+      assert.deepEqual(at['a-feed'], [0, 1920 + ROW_GAP]);
+      const before = first.frames.find((f) => f.key === 'a-story')!;
+      // The owner moves it: not an edit.
+      const moved = designs.ownerEdit(d.id, { frames: [{ key: 'a-story', x: 5000, y: 7 }] }).frames.find((f) => f.key === 'a-story')!;
+      assert.equal(moved.updatedBy, 'agent');
+      assert.equal(moved.updatedAt, before.updatedAt);
+      // The agent replaces it: it stays where the owner put it.
+      const again = designs.putFrames(d.id, [frame('a-story', 'Story 1080×1920', { html: '<p>v2</p>' })]).design.frames.find((f) => f.key === 'a-story')!;
+      assert.deepEqual([again.x, again.y, again.html], [5000, 7, '<p>v2</p>']);
+      const last = messages.at(-1);
+      assert.equal(last?.kind, 'design');
+      assert.deepEqual(last?.kind === 'design' && last.frames, ['a-story']);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("The owner's edits", () => {
+  it('refuses a stale html edit with the frame as it stands, and applies all or nothing', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      const f = designs.putFrames(d.id, [frame('a'), frame('b')]).design.frames[0]!;
+      const ok = designs.ownerEdit(d.id, { frames: [{ key: 'a', html: '<p>mine</p>', baseUpdatedAt: f.updatedAt }] }).frames.find((x) => x.key === 'a')!;
+      assert.equal(ok.updatedBy, 'owner');
+      assert.ok(ok.updatedAt > f.updatedAt);
+      assert.throws(
+        () => designs.ownerEdit(d.id, { frames: [{ key: 'b', title: 'Renamed' }, { key: 'a', html: '<p>late</p>', baseUpdatedAt: f.updatedAt }] }),
+        (err: unknown) => err instanceof DesignConflictError && err.frame.html === '<p>mine</p>',
+      );
+      // Nothing of the refused request landed.
+      assert.equal(designs.get(d.id)!.frames.find((x) => x.key === 'b')!.title, 'b');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('takes frames off and puts them back (Undo), only for a key the design does not have', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      const a = designs.putFrames(d.id, [frame('a')]).design.frames[0]!;
+      assert.equal(designs.ownerEdit(d.id, { frames: [{ key: 'a', deleted: true }] }).frameCount, 0);
+      const { updatedBy: _b, updatedAt: _t, ...restore } = a;
+      const back = designs.ownerEdit(d.id, { frames: [{ key: 'a', restore }] }).frames[0]!;
+      assert.deepEqual([back.key, back.x, back.y, back.html, back.updatedBy], ['a', a.x, a.y, a.html, 'owner']);
+      assert.throws(() => designs.ownerEdit(d.id, { frames: [{ key: 'a', restore }] }), /still on the design/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('duplicates a frame under a new key at the end of its row', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      designs.putFrames(d.id, [frame('a')]);
+      const one = designs.duplicateFrame(d.id, 'a');
+      const two = designs.duplicateFrame(d.id, 'a');
+      assert.equal(one.key, 'a-copy');
+      assert.equal(two.key, 'a-copy-2');
+      assert.equal(two.design.frames.find((f) => f.key === 'a-copy')!.x, 1080 + FRAME_GAP);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("An agent and the owner's edits", () => {
+  it('will not overwrite an owner edit its thread has not read; after reading it may', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      designs.putFrames(d.id, [frame('a'), frame('b')], { threadId: 't_1' });
+      const a = designs.get(d.id)!.frames[0]!;
+      designs.ownerEdit(d.id, { frames: [{ key: 'a', html: '<p>owner</p>', baseUpdatedAt: a.updatedAt }] });
+      assert.throws(() => designs.putFrames(d.id, [frame('a')], { threadId: 't_1' }), /owner edited a .*get_design/);
+      assert.throws(() => designs.deleteFrames(d.id, ['a'], { threadId: 't_1' }), /owner edited a/);
+      // Other frames are free to change.
+      designs.putFrames(d.id, [frame('b', 'Story 1080×1920', { html: '<p>b2</p>' })], { threadId: 't_1' });
+      // Another thread has not read it either.
+      designs.markSeen(d.id, 't_1');
+      assert.throws(() => designs.putFrames(d.id, [frame('a')], { threadId: 't_2' }), /owner edited/);
+      designs.putFrames(d.id, [frame('a', 'Story 1080×1920', { html: '<p>built on it</p>' })], { threadId: 't_1' });
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe('Images stored with a design', () => {
+  it('sniffs the bytes, names them by content, and never leaves the design folder', () => {
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      const a = designs.saveAsset(d.id, '../../Hero Shot.PNG', PNG);
+      assert.match(a.file, /^hero-shot-[0-9a-f]{12}\.png$/);
+      assert.equal(a.ref, `assets/${a.file}`);
+      assert.equal(designs.saveAsset(d.id, 'hero shot.png', PNG).file, a.file);
+      assert.throws(() => designs.saveAsset(d.id, 'x.png', Buffer.from('<svg/>')), /Only PNG/);
+      assert.equal(designs.assetFile(d.id, a.file)?.mime, 'image/png');
+      for (const bad of ['../crew.db', '.hidden', 'a/../../b.png', '']) assert.equal(designs.assetFile(d.id, bad), undefined);
+      // A frame may only name images the design has.
+      assert.throws(() => designs.putFrames(d.id, [frame('x', 'r', { html: '<img src="assets/nope.png">' })]), /not stored/);
+      designs.putFrames(d.id, [frame('x', 'r', { html: `<img src="${a.ref}">` })]);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe('The design kit', () => {
+  it('rewrites relative urls to kit/ and drops those that leave design/', () => {
+    const w: string[] = [];
+    const css = rewriteKitUrls(`@font-face{src:url(fonts/a.woff2) format("woff2"),url('./b.woff')}.l{background:url("logo.svg")}.x{background:url(../secret.png)}.y{background:url(https://example.com/a.png)}.z{background:url(data:image/png;base64,AA)}`, w);
+    assert.match(css, /url\("kit\/fonts\/a\.woff2"\)/);
+    assert.match(css, /url\("kit\/b\.woff"\)/);
+    assert.match(css, /url\("kit\/logo\.svg"\)/);
+    assert.match(css, /url\(""\)/);
+    assert.match(css, /url\(https:\/\/example\.com\/a\.png\)/);
+    assert.match(css, /url\(data:image\/png;base64,AA\)/);
+    assert.equal(w.length, 1);
+  });
+
+  it('derives the toolbar from custom properties, and kit.json wins where it says something', () => {
+    const c = deriveChoices(':root{--font-display:"Acme Sans",sans-serif;--color-soft-orange:#F80;--color-bad:red;--type-48:48px;--type-12:12px;--type-hero:1px}');
+    assert.deepEqual(c.fonts, [{ label: 'Acme Sans', value: 'var(--font-display)' }]);
+    assert.deepEqual(c.colors, [{ label: 'Soft orange', value: 'var(--color-soft-orange)', hex: '#ff8800' }]);
+    assert.deepEqual(c.sizes.map((s) => s.label), ['12', '48']);
+    // Without --font-* properties, the families of the @font-face rules.
+    assert.deepEqual(deriveChoices('@font-face{font-family:"Acme Serif";src:url(kit/a.woff2)}').fonts, [{ label: 'Acme Serif', value: '"Acme Serif", sans-serif' }]);
+    assert.deepEqual(parseKitJson('{"colors":[{"label":"Ink","value":"var(--ink)","hex":"#000000"},{"label":"x","value":"a;b"}]}').colors, [
+      { label: 'Ink', value: 'var(--ink)', hex: '#000000' },
+    ]);
+    assert.deepEqual(parseKitJson('not json'), {});
+  });
+
+  it('loads a team design/ folder, serves only its files, and changes version with them', () => {
+    const root = mkdtempSync(join(tmpdir(), 'crew-kit-'));
+    try {
+      assert.equal(loadDesignKit(root).dir, null);
+      assert.ok(loadDesignKit(root).kit.sizes.length > 3);
+      mkdirSync(join(root, 'design', 'fonts'), { recursive: true });
+      writeFileSync(join(root, 'secret.txt'), 'no');
+      writeFileSync(join(root, 'design', 'fonts', 'a.woff2'), 'font-1');
+      writeFileSync(join(root, 'design', 'kit.css'), '@font-face{font-family:A;src:url(fonts/a.woff2)}:root{--color-ink:#111}');
+      writeFileSync(join(root, 'design', 'kit.json'), '{"sizes":[{"label":"Big","value":"72px"}]}');
+      symlinkSync(join(root, 'secret.txt'), join(root, 'design', 'leak.png'));
+      const one = loadDesignKit(root);
+      assert.match(one.kit.css, /kit\/fonts\/a\.woff2/);
+      assert.deepEqual(one.kit.sizes, [{ label: 'Big', value: '72px' }]);
+      assert.deepEqual(one.kit.fonts, [{ label: 'A', value: '"A", sans-serif' }]);
+      assert.equal(one.file('fonts/a.woff2')?.mime, 'font/woff2');
+      for (const bad of ['leak.png', '../secret.txt', 'kit.json', 'fonts/../kit.css', 'nope.woff2']) assert.equal(one.file(bad), undefined, bad);
+      writeFileSync(join(root, 'design', 'fonts', 'a.woff2'), 'font-two');
+      assert.notEqual(loadDesignKit(root).kit.version, one.kit.version);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Design routes', () => {
+  it('only show and serve designs of threads the person may see', async () => {
+    const { designs, cleanup } = setupDesigns();
+    const mine = designs.create('Mine', 't_mine');
+    const hidden = designs.create('Hidden', 't_dm');
+    const asset = designs.saveAsset(hidden.id, 'a.png', PNG);
+    const stub = {
+      designs,
+      canSee: (threadId: string) => threadId !== 't_dm',
+      designKit: () => defaultKit(),
+      createDesign: async (title: unknown, threadId: string | undefined) => {
+        if (threadId === 't_dm') throw new (await import('./designs.ts')).DesignNotFoundError('No such thread');
+        return designs.create(title, threadId ?? 't_new');
+      },
+      subscribe: () => () => undefined,
+      claimUnownedThreads: () => 0,
+    } as unknown as Runtime;
+    const token = 'test-token';
+    const server = await startServer(stub, { port: 0, token });
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const auth = { authorization: `Bearer ${token}` };
+    try {
+      const list = (await (await fetch(`${base}/api/designs`, { headers: auth })).json()) as { designs: Array<{ id: string }> };
+      assert.deepEqual(list.designs.map((d) => d.id), [mine.id]);
+      assert.equal((await fetch(`${base}/api/designs/${hidden.id}`, { headers: auth })).status, 404);
+      assert.equal((await fetch(`${base}/api/designs/${hidden.id}/assets/${asset.file}`, { headers: auth })).status, 404);
+      assert.equal((await fetch(`${base}/api/designs/${mine.id}`)).status, 401);
+      const made = await fetch(`${base}/api/designs`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ title: 'X', threadId: 't_dm' }) });
+      assert.equal(made.status, 404);
+      const patch = await fetch(`${base}/api/designs/${mine.id}`, { method: 'PATCH', headers: auth, body: JSON.stringify({ archived: true }) });
+      assert.equal(((await patch.json()) as { archivedAt: number | null }).archivedAt !== null, true);
+      const bad = await fetch(`${base}/api/designs/${mine.id}/frames`, { method: 'PATCH', headers: auth, body: JSON.stringify({ frames: [{ key: 'nope', x: 1 }] }) });
+      assert.equal(bad.status, 404);
+      const conflict = designs.putFrames(mine.id, [frame('a')]).design.frames[0]!;
+      const stale = await fetch(`${base}/api/designs/${mine.id}/frames`, {
+        method: 'PATCH',
+        headers: auth,
+        body: JSON.stringify({ frames: [{ key: 'a', html: '<p>x</p>', baseUpdatedAt: conflict.updatedAt - 1 }] }),
+      });
+      assert.equal(stale.status, 409);
+      assert.equal(((await stale.json()) as { frame: DesignFrame }).frame.key, 'a');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+});

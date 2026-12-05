@@ -44,6 +44,8 @@ const paths = {
       <rect x="14" y="3" width="7" height="11" rx="1.5" />
     </>
   ),
+  /** An artboard frame, its edges running past the corners: a design, and the Designs list. */
+  frame: <path d="M8 3v18M16 3v18M3 8h18M3 16h18" />,
   /** A push pin: pin an image to a board, and the Boards list. */
   pin: (
     <>

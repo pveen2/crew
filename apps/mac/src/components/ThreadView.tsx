@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { CrewEvent, InboxItem, MediaItem, Session, TurnStatus, Usage } from '@crew/protocol';
+import type { CrewEvent, DesignResponse, InboxItem, MediaItem, Session, TurnStatus, Usage } from '@crew/protocol';
 import {
   BlockStack,
   Button,
@@ -94,6 +94,8 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
+import { DesignCanvas } from './DesignCanvas';
+import { DesignCard } from './Designs';
 import { BoardModeSwitch, GenerateComposer, GenerationBatch } from './Create';
 import { editInBoardComposer, loadThreadMedia, mediaFile, setBoardMode, threadMediaBatches, useMedia, type MediaBatch } from '../media';
 import { mentionedReferences, startsWithReference, useReferences } from '../references';
@@ -1029,6 +1031,8 @@ const EventRow = memo(function EventRow({
         </StatusLine>
       );
     }
+    case 'design':
+      return <DesignCard event={event} />;
     case 'preview':
       return event.inline && event.format === 'html' ? (
         <InlineVisual threadId={threadId} previewId={event.previewId} title={event.title} content={event.content} />
@@ -1821,7 +1825,7 @@ function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
   return kids[p.index];
 }
 
-export function ThreadView({ threadId, sessionId }: { threadId: string; sessionId?: string }) {
+export function ThreadView({ threadId, sessionId, design }: { threadId: string; sessionId?: string; /** Open on this design (its artboard), the chat beside it when asked. */ design?: DesignResponse }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   /** Marked done, its Undo moment still running. */
   const closing = useApp((s) => Boolean(s.closing[threadId]));
@@ -1910,11 +1914,39 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const draft = useVisibleDraft(session, events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
-  const reading = previewOpen && docs.length > 0;
+  const reading = !design && previewOpen && docs.length > 0;
   // A board (its lead's chat): the grid of pins. A board opens full width; its chat slides in beside
   // it only when asked (Chat, ⌘J), and stays open while the board does (clicking it again keeps it).
   // A board that waits on you opens with its chat: that is where its question is.
-  const boardMode = Boolean(thread?.board) && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
+  const boardMode = Boolean(thread?.board) && !design && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
+  // A design: its artboard full size, its thread's chat beside it when asked (Chat, ⌘J), opened
+  // the way it was left on this device.
+  const designMode = Boolean(design) && Boolean(data);
+  const [designChat, setDesignChatState] = useState(() => (design ? designChatWas(design.id) : false));
+  const setDesignChat = useCallback(
+    (open: boolean) => {
+      setDesignChatState(open);
+      if (design) rememberDesignChat(design.id, open);
+    },
+    [design],
+  );
+  const [designChatMounted, setDesignChatMounted] = useState(designChat);
+  if (designChat && !designChatMounted) setDesignChatMounted(true);
+  useEffect(() => {
+    if (designChat || !designChatMounted) return;
+    const t = setTimeout(() => setDesignChatMounted(false), 180);
+    return () => clearTimeout(t);
+  }, [designChat, designChatMounted]);
+  useEffect(() => {
+    if (!designMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
+      e.preventDefault();
+      if (!e.repeat) setDesignChatState((c) => (design && rememberDesignChat(design.id, !c), !c));
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [designMode, design]);
   const [boardChat, setBoardChat] = useState(() => waitingByThread(getState()).waiting.some((w) => w.threadId === threadId));
   // The board's chat opened by hand (⌘J, Chat): its message box takes focus. Until then the board
   // has it, so an image pasted there goes on the board.
@@ -1928,7 +1960,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     return () => clearTimeout(t);
   }, [boardChat, boardChatMounted]);
   const chatBeside = useApp((s) => s.chatBeside);
-  const chatShown = boardMode ? boardChat : !reading || chatBeside;
+  const chatShown = designMode ? designChat : boardMode ? boardChat : !reading || chatBeside;
 
   // The chat slides out from the left; on hide it stays mounted while it slides back.
   const [chatMounted, setChatMounted] = useState(false);
@@ -2033,13 +2065,13 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
     const opened = !wasShown.current && chatShown;
     wasShown.current = chatShown;
     const el = scroller.current;
-    if (!opened || (!reading && !boardMode) || !el) return;
+    if (!opened || (!reading && !boardMode && !designMode) || !el) return;
     const p = chatPlaces.get(placeKey);
     const kid = p && !p.stick ? placeRow(el, p) : undefined;
     stick.current = !kid;
     if (kid) el.scrollTop += kid.getBoundingClientRect().top - el.getBoundingClientRect().top - p!.offset;
     else el.scrollTop = el.scrollHeight;
-  }, [chatShown, reading, boardMode, placeKey]);
+  }, [chatShown, reading, boardMode, designMode, placeKey]);
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -2206,12 +2238,30 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
             sessions={data.sessions}
             rootId={rootId}
             onSending={onSending}
-            focusOnOpen={!boardMode || boardChatAsked}
+            focusOnOpen={designMode ? designChat : !boardMode || boardChatAsked}
           />
         </div>
       </div>
     </>
   );
+
+  if (designMode && design) {
+    return (
+      <>
+        {designChat || designChatMounted ? (
+          <>
+            <ChatBeside title={thread.title} leaving={!designChat} onClose={() => setDesignChat(false)}>
+              {conversation}
+            </ChatBeside>
+            {designChat ? (
+              <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
+            ) : null}
+          </>
+        ) : null}
+        <DesignCanvas design={design} chatShown={designChat} threadTitle={thread.title} onToggleChat={() => setDesignChat(!designChat)} />
+      </>
+    );
+  }
 
   if (boardMode) {
     return (
@@ -2331,4 +2381,24 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
       {conversation}
     </Panel>
   );
+}
+
+/** Designs whose chat was left open beside them, on this device. */
+const DESIGN_CHAT_KEY = 'crew.designs.chat';
+function designChatWas(id: string): boolean {
+  try {
+    return Boolean((JSON.parse(localStorage.getItem(DESIGN_CHAT_KEY) ?? '{}') as Record<string, true>)[id]);
+  } catch {
+    return false;
+  }
+}
+function rememberDesignChat(id: string, open: boolean): void {
+  try {
+    const kept = JSON.parse(localStorage.getItem(DESIGN_CHAT_KEY) ?? '{}') as Record<string, true>;
+    if (open) kept[id] = true;
+    else delete kept[id];
+    localStorage.setItem(DESIGN_CHAT_KEY, JSON.stringify(kept));
+  } catch {
+    /* remembered for this session only */
+  }
 }

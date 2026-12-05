@@ -115,6 +115,8 @@ export function BoardNamePopover({
   action = 'Create',
   suggest = '',
   title = 'New board',
+  placeholder = 'Board name',
+  creating = title === 'New board',
 }: {
   open: boolean;
   /** With a `trigger`: it was pressed. */
@@ -129,6 +131,10 @@ export function BoardNamePopover({
   suggest?: string;
   /** For screen readers: "New board", "Rename board". */
   title?: string;
+  /** The field's placeholder and label ("Board name", "Design name"). */
+  placeholder?: string;
+  /** Making one, not renaming: an unchanged name is still saved. */
+  creating?: boolean;
 }) {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -145,7 +151,7 @@ export function BoardNamePopover({
   const submit = async () => {
     if (!name.trim() || busy) return;
     // Renaming, and the name is as it was shown: nothing to save.
-    if (title !== 'New board' && name.trim() === shown.current) return onClose();
+    if (!creating && name.trim() === shown.current) return onClose();
     setBusy(true);
     setError('');
     try {
@@ -192,7 +198,7 @@ export function BoardNamePopover({
           }}
         >
           <Field invalid={error ? true : undefined}>
-            <FieldLabel className="cr-visually-hidden">Board name</FieldLabel>
+            <FieldLabel className="cr-visually-hidden">{placeholder}</FieldLabel>
             <InputGroup className="cr-text-field">
               <Input
                 value={name}
@@ -201,7 +207,7 @@ export function BoardNamePopover({
                   setName(Array.from(v).slice(0, TITLE_MAX).join(''));
                   if (error) setError('');
                 }}
-                placeholder="Board name"
+                placeholder={placeholder}
                 autoFocus
                 autoComplete="off"
                 readOnly={busy}

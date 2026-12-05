@@ -1,0 +1,1271 @@
+// A design's page: its frames on an endless artboard, placed
+// free-form. Frames can be dragged anywhere (several at once, snapping to each other), nudged,
+// duplicated, deleted and tidied back into rows; their text and photos are edited inside them.
+//
+// What a press on a frame does (as in Figma):
+// - Pressed and dragged (3px or more): the frame moves, with every other selected frame.
+// - Pressed and let go on a frame that was not selected: it is selected (Shift adds or removes it).
+// - Pressed and let go on the one selected frame: the text block or photo under the pointer is
+//   selected inside it (the toolbar shows). Double-click goes straight to editing the text, or to
+//   replacing the photo.
+// - On the empty artboard: a drag draws a marquee; a click clears the selection. Space, the middle
+//   button, or two fingers pan; pinch or ⌘ + scroll zoom.
+
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import type { DesignFrame, DesignKit, DesignKitChoice, DesignResponse, MediaItem, Pin } from '@crew/protocol';
+import { designFrameDocument, designRefs } from '@crew/protocol';
+import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Spinner, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
+import { navigate, pinFile, useApp } from '../store';
+import { mediaBlob } from '../media';
+import {
+  changeFrames,
+  closeDesign,
+  designFileUrl,
+  duplicateFrame,
+  fileUrls,
+  frameCount,
+  historyOf,
+  renameDesign,
+  uploadDesignAsset,
+  useDesigns,
+  type FrameChange,
+} from '../designs';
+import {
+  SNAP_PX,
+  ZOOM_STEP,
+  boundsOf,
+  colorChoice,
+  fitView,
+  frameAt,
+  frameHtml,
+  isNearView,
+  isPhoto,
+  marqueeHits,
+  nearestChoice,
+  normalizeBox,
+  selectableAt,
+  snapMove,
+  tidyLayout,
+  toWorld,
+  zoomAt,
+  type Box,
+  type FrameState,
+  type Guide,
+  type HistoryStep,
+  type View,
+} from '../design-canvas';
+import { exportFrames } from '../design-export';
+import { BoardNamePopover } from './Boards';
+import { AttachMediaPicker } from './MediaPicker';
+import { useDesignFiles } from './Designs';
+import { isModKey } from './common';
+
+/** Inside a frame: the text block or photo picked, and whether its text is being typed in. */
+interface Inner {
+  key: string;
+  element: HTMLElement;
+  editing: boolean;
+}
+
+type Drag =
+  | { kind: 'pan'; x: number; y: number; moved: boolean }
+  | {
+      kind: 'move';
+      start: { x: number; y: number };
+      origins: Map<string, { x: number; y: number }>;
+      box: Box;
+      others: Box[];
+      moved: boolean;
+      /** The frame pressed, and whether it was the only one selected before (a click then goes inside). */
+      key: string;
+      wasAlone: boolean;
+      client: { x: number; y: number };
+    }
+  | { kind: 'marquee'; start: { x: number; y: number }; additive: Set<string> };
+
+/** Where each design was left on screen, for this session. */
+const views = new Map<string, View>();
+
+/** Fields a frame took and gives back, for the history. */
+const pick = (f: DesignFrame, fields: (keyof FrameState)[]): FrameState => {
+  const out: FrameState = { key: f.key };
+  for (const k of fields) if (k !== 'key' && k !== 'frame') (out as unknown as Record<string, unknown>)[k] = f[k as keyof DesignFrame];
+  return out;
+};
+
+/** A history side as the changes that bring the design to it. */
+function changesFor(states: FrameState[]): FrameChange[] {
+  return states.map((s) => {
+    if (s.frame === null) return { key: s.key, deleted: true };
+    if (s.frame) {
+      const { updatedAt: _a, updatedBy: _b, ...restore } = s.frame;
+      return { key: s.key, restore };
+    }
+    const c: FrameChange = { key: s.key };
+    if (s.x !== undefined) c.x = s.x;
+    if (s.y !== undefined) c.y = s.y;
+    if (s.title !== undefined) c.title = s.title;
+    if (s.html !== undefined) c.html = s.html;
+    return c;
+  });
+}
+
+/** Keeps the pointer's moves coming while it is held, also outside the artboard. */
+function capture(e: ReactPointerEvent<HTMLElement>): void {
+  try {
+    e.currentTarget.setPointerCapture(e.pointerId);
+  } catch {
+    /* a pointer the browser no longer knows (it was let go): nothing to keep */
+  }
+}
+
+/** Typing goes there: keys are for that field, not for the artboard. */
+const isField = (t: EventTarget | null) => Boolean((t as Element | null)?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+/** A dialog, menu or popover handles its own keys. */
+const overlayOpen = () =>
+  Boolean(
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [data-slot="menu-content"][data-open], [data-slot="popover-content"][data-open], [data-slot="select-content"][data-open], .app.nav-open',
+    ),
+  );
+
+export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: { design: DesignResponse; chatShown: boolean; onToggleChat: () => void; threadTitle: string }) {
+  const id = design.id;
+  const frames = design.frames;
+  const kit = design.kit;
+  const saving = useDesigns((s) => s.saving > 0);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const worldRef = useRef<HTMLDivElement>(null);
+  const view = useRef<View>(views.get(id) ?? { x: 64, y: 72, zoom: 1 });
+  const iframes = useRef(new Map<string, HTMLIFrameElement>());
+  /** The html each frame's iframe holds now (its page, or the owner's edits in it). */
+  const shown = useRef(new Map<string, string>());
+  const [zoom, setZoom] = useState(view.current.zoom);
+  const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const [inner, setInner] = useState<Inner | null>(null);
+  const innerRef = useRef(inner);
+  innerRef.current = inner;
+  const editStart = useRef<{ html: string } | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const [moveBy, setMoveBy] = useState<{ dx: number; dy: number } | null>(null);
+  const [guides, setGuides] = useState<Guide[]>([]);
+  const [marquee, setMarquee] = useState<Box | null>(null);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [renamingFrame, setRenamingFrame] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [, setMeasure] = useState(0);
+  const remeasure = useCallback(() => setMeasure((n) => n + 1), []);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const history = historyOf(id);
+  const framesRef = useRef(frames);
+  framesRef.current = frames;
+  const byKey = useMemo(() => new Map(frames.map((f) => [f.key, f])), [frames]);
+  const files = useDesignFiles(id, frames.map((f) => f.html), kit);
+
+  // Frames gone from the design (deleted, here or elsewhere) leave the selection.
+  useEffect(() => {
+    if ([...selected].some((k) => !byKey.has(k))) setSelected(new Set([...selected].filter((k) => byKey.has(k))));
+    if (inner && !byKey.has(inner.key)) setInner(null);
+  }, [byKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------------------------------------------------------------------------
+  // The view: moved by writing the transform, without a render; what is near the viewport follows a frame later.
+
+  const nearFrame = useRef(0);
+  const updateNear = useCallback(() => {
+    cancelAnimationFrame(nearFrame.current);
+    nearFrame.current = requestAnimationFrame(() => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const size = { width: vp.clientWidth, height: vp.clientHeight };
+      // Once drawn a frame stays (its edits live in it); only frames never near the view wait.
+      setNear((was) => {
+        const next = new Set(was);
+        for (const f of framesRef.current) if (isNearView(f, view.current, size)) next.add(f.key);
+        return next.size === was.size ? was : next;
+      });
+    });
+  }, []);
+
+  const applyView = useCallback(
+    (next: View) => {
+      view.current = next;
+      views.set(id, next);
+      const world = worldRef.current;
+      if (world) {
+        world.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
+        world.style.setProperty('--zoom', String(next.zoom));
+        world.style.setProperty('--inv', String(1 / next.zoom));
+      }
+      setZoom(next.zoom);
+      updateNear();
+    },
+    [id, updateNear],
+  );
+
+  const fit = useCallback(
+    (box: Box) => {
+      const vp = viewportRef.current;
+      if (vp && box.width && box.height) applyView(fitView(box, { width: vp.clientWidth, height: vp.clientHeight }));
+    },
+    [applyView],
+  );
+  const fitAll = useCallback(() => fit(boundsOf(framesRef.current)), [fit]);
+  const fitSelection = useCallback(() => {
+    const sel = framesRef.current.filter((f) => selectedRef.current.has(f.key));
+    fit(boundsOf(sel.length ? sel : framesRef.current));
+  }, [fit]);
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const vp = viewportRef.current;
+      if (vp) applyView(zoomAt(view.current, view.current.zoom * factor, { x: vp.clientWidth / 2, y: vp.clientHeight / 2 }));
+    },
+    [applyView],
+  );
+  const zoomTo = useCallback(
+    (z: number) => {
+      const vp = viewportRef.current;
+      if (vp) applyView(zoomAt(view.current, z, { x: vp.clientWidth / 2, y: vp.clientHeight / 2 }));
+    },
+    [applyView],
+  );
+
+  // First open: everything in view (a design seen before this session opens where it was left).
+  const fitted = useRef(views.has(id));
+  useLayoutEffect(() => {
+    if (!fitted.current && frames.length) {
+      fitted.current = true;
+      fitAll();
+    } else applyView(view.current);
+  }, [frames.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  // New frames (an agent pushed) and a resized viewport (the chat opened) may bring frames near.
+  useEffect(updateNear, [frames, updateNear]);
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const ro = new ResizeObserver(updateNear);
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, [updateNear]);
+
+  // Scroll and two fingers pan; pinch (ctrl) or ⌘ + scroll zoom around the pointer.
+  useEffect(() => {
+    const vp = viewportRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const v = view.current;
+      if (e.ctrlKey || e.metaKey) {
+        const r = vp.getBoundingClientRect();
+        applyView(zoomAt(v, v.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), { x: e.clientX - r.left, y: e.clientY - r.top }));
+      } else applyView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY });
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [applyView]);
+
+  // ---------------------------------------------------------------------------
+  // Changes, through the history
+
+  /** Makes a change and keeps it for ⌘Z. */
+  const commit = useCallback(
+    (step: HistoryStep) => {
+      history.push(step);
+      void changeFrames(id, changesFor(step.after));
+    },
+    [history, id],
+  );
+
+  const replay = useCallback(
+    (back: boolean) => {
+      commitEditingRef.current();
+      const step = back ? history.undo() : history.redo();
+      if (!step) return;
+      setInner(null);
+      void changeFrames(id, changesFor(back ? step.before : step.after));
+    },
+    [history, id],
+  );
+
+  /** The owner changed a frame's page (text, style, photo): kept, saved, undoable. */
+  const savePage = useCallback(
+    (key: string, before: string, label: string) => {
+      const doc = iframes.current.get(key)?.contentDocument;
+      if (!doc?.body) return;
+      const html = frameHtml(doc, fileUrls);
+      if (html === before) return;
+      shown.current.set(key, html);
+      commit({ label, before: [{ key, html: before }], after: [{ key, html }] });
+    },
+    [commit],
+  );
+
+  const commitEditing = useCallback(() => {
+    const cur = innerRef.current;
+    if (!cur?.editing) return;
+    const doc = cur.element.ownerDocument;
+    cur.element.removeAttribute('contenteditable');
+    doc.getSelection()?.removeAllRanges();
+    // Shortcuts listen on the app's window, not inside the frame.
+    viewportRef.current?.focus({ preventScroll: true });
+    const start = editStart.current;
+    editStart.current = null;
+    if (start) savePage(cur.key, start.html, 'Edit text');
+    setInner(cur.element.isConnected ? { ...cur, editing: false } : null);
+  }, [savePage]);
+  const commitEditingRef = useRef(commitEditing);
+  commitEditingRef.current = commitEditing;
+
+  const moveFrames = useCallback(
+    (to: Map<string, { x: number; y: number }>, label: string) => {
+      const before: FrameState[] = [];
+      const after: FrameState[] = [];
+      for (const [key, p] of to) {
+        const f = byKey.get(key);
+        if (!f || (f.x === p.x && f.y === p.y)) continue;
+        before.push({ key, x: f.x, y: f.y });
+        after.push({ key, x: Math.round(p.x), y: Math.round(p.y) });
+      }
+      if (after.length) commit({ label, before, after });
+    },
+    [byKey, commit],
+  );
+
+  const deleteSelected = useCallback(() => {
+    const gone = frames.filter((f) => selectedRef.current.has(f.key));
+    if (!gone.length) return;
+    commit({ label: 'Delete', before: gone.map((f) => ({ key: f.key, frame: f })), after: gone.map((f) => ({ key: f.key, frame: null })) });
+    setSelected(new Set());
+    setInner(null);
+    toast({
+      title: gone.length === 1 ? `Deleted ${gone[0]!.title}` : `Deleted ${gone.length} frames`,
+      action: { label: 'Undo', onAction: () => replay(true) },
+    });
+  }, [commit, frames, replay]);
+
+  const duplicateSelected = useCallback(async () => {
+    const keys = [...selectedRef.current];
+    const made: string[] = [];
+    for (const key of keys) {
+      const copy = await duplicateFrame(id, key);
+      if (copy) made.push(copy);
+    }
+    if (!made.length) return;
+    // Undo takes the copies off again; redo puts them back as they were made.
+    const copies = made.map((k) => framesRef.current.find((f) => f.key === k)).filter((f): f is DesignFrame => Boolean(f));
+    history.push({ label: 'Duplicate', before: copies.map((f) => ({ key: f.key, frame: null })), after: copies.map((f) => ({ key: f.key, frame: f })) });
+    setSelected(new Set(made));
+  }, [history, id]);
+
+  const tidy = useCallback(() => {
+    moveFrames(tidyLayout(frames), 'Tidy up');
+    requestAnimationFrame(() => requestAnimationFrame(fitAll));
+  }, [fitAll, frames, moveFrames]);
+
+  const renameFrame = useCallback(
+    (key: string, title: string) => {
+      const f = byKey.get(key);
+      const next = title.trim().slice(0, 120);
+      if (!f || !next || next === f.title) return;
+      commit({ label: 'Rename', before: [pick(f, ['title'])], after: [{ key, title: next }] });
+    },
+    [byKey, commit],
+  );
+
+  const doExport = useCallback(
+    async (keys: string[]) => {
+      commitEditingRef.current();
+      const list = keys.map((k) => framesRef.current.find((f) => f.key === k)).filter((f): f is DesignFrame => Boolean(f));
+      if (!list.length) return;
+      setExporting(true);
+      try {
+        await exportFrames(id, design.title, list, kit);
+      } catch (err) {
+        toast.error({ title: 'Could not export', description: (err as Error).message });
+      } finally {
+        setExporting(false);
+      }
+    },
+    [design.title, id, kit],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Keys
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isField(e.target) || overlayOpen()) return;
+      if ((e.target as Element | null)?.closest?.('.pane-chat-beside')) return;
+      const mod = isModKey(e);
+      const key = e.key.toLowerCase();
+      const sel = selectedRef.current;
+      if (e.code === 'Space' && !mod && !(e.target as Element | null)?.closest?.('button, a, [role="button"]')) {
+        e.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (innerRef.current?.editing) commitEditingRef.current();
+        else if (innerRef.current) setInner(null);
+        else if (sel.size) setSelected(new Set());
+        else return;
+        e.preventDefault();
+        return;
+      }
+      if (mod && key === 'z') {
+        e.preventDefault();
+        replay(!e.shiftKey);
+        return;
+      }
+      if (mod && !e.shiftKey && key === 'a') {
+        e.preventDefault();
+        setInner(null);
+        setSelected(new Set(framesRef.current.map((f) => f.key)));
+        return;
+      }
+      if (mod && !e.shiftKey && key === 'd') {
+        e.preventDefault();
+        if (sel.size && !e.repeat) void duplicateSelected();
+        return;
+      }
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        zoomBy(ZOOM_STEP);
+        return;
+      }
+      if (mod && e.key === '-') {
+        e.preventDefault();
+        zoomBy(1 / ZOOM_STEP);
+        return;
+      }
+      if (mod && e.key === '0') {
+        e.preventDefault();
+        zoomTo(1);
+        return;
+      }
+      if (e.shiftKey && e.code === 'Digit1') {
+        e.preventDefault();
+        fitAll();
+        return;
+      }
+      if (e.shiftKey && e.code === 'Digit2') {
+        e.preventDefault();
+        fitSelection();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current) {
+        e.preventDefault();
+        deleteSelected();
+        return;
+      }
+      const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (step && sel.size && !mod) {
+        e.preventDefault();
+        const by = e.shiftKey ? 10 : 1;
+        moveFrames(new Map([...sel].flatMap((k) => (byKey.get(k) ? [[k, { x: byKey.get(k)!.x + step[0]! * by, y: byKey.get(k)!.y + step[1]! * by }] as const] : []))), 'Nudge');
+      }
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    const onBlur = () => setSpaceHeld(false);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [byKey, deleteSelected, duplicateSelected, fitAll, fitSelection, moveFrames, replay, zoomBy, zoomTo]);
+
+  // Typing in a frame: Escape commits, Enter is a line break, a press outside the text commits too.
+  useEffect(() => {
+    const element = inner?.editing ? inner.element : null;
+    if (!element || !inner) return;
+    const doc = element.ownerDocument;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        commitEditingRef.current();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        doc.execCommand('insertLineBreak');
+      } else if (isModKey(e) && e.key.toLowerCase() === 'z') {
+        // The frame's own undo would fight the design's: commit, then undo the design's step.
+        e.preventDefault();
+        commitEditingRef.current();
+        replay(!e.shiftKey);
+      }
+    };
+    const onInput = () => remeasure();
+    const onPointerDown = (e: PointerEvent) => {
+      if (element.contains(e.target as Node)) return;
+      commitEditingRef.current();
+      const next = selectableAt(doc, e.clientX, e.clientY);
+      setInner(next ? { key: inner.key, element: next, editing: false } : null);
+    };
+    doc.addEventListener('keydown', onKeyDown);
+    doc.addEventListener('input', onInput);
+    doc.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown);
+      doc.removeEventListener('input', onInput);
+      doc.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [inner, remeasure, replay]);
+
+  // ---------------------------------------------------------------------------
+  // Pointer
+
+  const worldPoint = (e: { clientX: number; clientY: number }) => {
+    const r = viewportRef.current!.getBoundingClientRect();
+    return toWorld(view.current, { x: e.clientX - r.left, y: e.clientY - r.top });
+  };
+
+  const hitInside = (key: string, clientX: number, clientY: number) => {
+    const iframe = iframes.current.get(key);
+    const doc = iframe?.contentDocument;
+    if (!iframe || !doc?.body) return null;
+    const r = iframe.getBoundingClientRect();
+    const x = (clientX - r.left) / view.current.zoom;
+    const y = (clientY - r.top) / view.current.zoom;
+    return { doc, x, y, element: selectableAt(doc, x, y) };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const target = e.target as Element;
+    if (target.closest('[data-design-ui]')) return;
+    if (innerRef.current?.editing) commitEditingRef.current();
+    viewportRef.current?.focus({ preventScroll: true });
+    const frameEl = target.closest<HTMLElement>('[data-frame]');
+    if (e.button === 1 || spaceHeld) {
+      e.preventDefault();
+      drag.current = { kind: 'pan', x: e.clientX, y: e.clientY, moved: false };
+      capture(e);
+      return;
+    }
+    if (e.button !== 0) return;
+    const at = worldPoint(e);
+    const key = frameEl?.dataset.frame ?? frameAt(at, framesRef.current);
+    if (!key) {
+      drag.current = { kind: 'marquee', start: at, additive: e.shiftKey ? new Set(selectedRef.current) : new Set() };
+      capture(e);
+      return;
+    }
+    let sel: Set<string> | ReadonlySet<string> = selectedRef.current;
+    const wasAlone = sel.size === 1 && sel.has(key);
+    if (e.shiftKey) {
+      const next = new Set(sel);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      sel = next;
+      setSelected(next);
+      setInner(null);
+    } else if (!sel.has(key)) {
+      sel = new Set([key]);
+      setSelected(sel);
+      setInner(null);
+    }
+    if (!sel.has(key)) return;
+    const moving = framesRef.current.filter((f) => sel.has(f.key));
+    drag.current = {
+      kind: 'move',
+      start: at,
+      origins: new Map(moving.map((f) => [f.key, { x: f.x, y: f.y }])),
+      box: boundsOf(moving),
+      others: framesRef.current.filter((f) => !sel.has(f.key)),
+      moved: false,
+      key,
+      wasAlone: wasAlone && !e.shiftKey,
+      client: { x: e.clientX, y: e.clientY },
+    };
+    capture(e);
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    if (d.kind === 'pan') {
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.moved && Math.hypot(dx, dy) < 3) return;
+      drag.current = { ...d, x: e.clientX, y: e.clientY, moved: true };
+      applyView({ ...view.current, x: view.current.x + dx, y: view.current.y + dy });
+      return;
+    }
+    const at = worldPoint(e);
+    if (d.kind === 'marquee') {
+      const rect = { x: d.start.x, y: d.start.y, width: at.x - d.start.x, height: at.y - d.start.y };
+      if (Math.hypot(rect.width, rect.height) * view.current.zoom < 3 && !marquee) return;
+      setMarquee(normalizeBox(rect));
+      const hits = marqueeHits(rect, framesRef.current);
+      setSelected(new Set([...d.additive, ...hits]));
+      setInner(null);
+      return;
+    }
+    if (!d.moved && Math.hypot(e.clientX - d.client.x, e.clientY - d.client.y) < 3) return;
+    d.moved = true;
+    let dx = at.x - d.start.x;
+    let dy = at.y - d.start.y;
+    // Snapping to the other frames' edges and centres; ⌘ held moves freely.
+    if (!e.metaKey) {
+      const s = snapMove(d.box, dx, dy, d.others, SNAP_PX / view.current.zoom);
+      dx = s.dx;
+      dy = s.dy;
+      setGuides(s.guides);
+    } else setGuides([]);
+    setMoveBy({ dx, dy });
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (d.kind === 'marquee') {
+      if (!marquee) {
+        setSelected(d.additive);
+        setInner(null);
+      }
+      setMarquee(null);
+      return;
+    }
+    if (d.kind !== 'move') return;
+    if (d.moved && moveBy) {
+      moveFrames(new Map([...d.origins].map(([k, o]) => [k, { x: o.x + moveBy.dx, y: o.y + moveBy.dy }])), d.origins.size > 1 ? 'Move frames' : 'Move');
+    } else if (!d.moved && d.wasAlone) {
+      // The second press on a selected frame goes inside it.
+      const hit = hitInside(d.key, e.clientX, e.clientY);
+      setInner(hit?.element ? { key: d.key, element: hit.element, editing: false } : null);
+    }
+    setMoveBy(null);
+    setGuides([]);
+  };
+
+  const onDoubleClick = (e: React.MouseEvent) => {
+    const target = e.target as Element;
+    if (target.closest('[data-design-ui]')) return;
+    const key = target.closest<HTMLElement>('[data-frame]')?.dataset.frame;
+    if (!key) return;
+    const hit = hitInside(key, e.clientX, e.clientY);
+    if (!hit?.element) return;
+    setSelected(new Set([key]));
+    if (isPhoto(hit.element)) {
+      setInner({ key, element: hit.element, editing: false });
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-replace-photo]')?.click());
+      return;
+    }
+    const { doc, element } = hit;
+    editStart.current = { html: frameHtml(doc, fileUrls) };
+    element.contentEditable = 'true';
+    setInner({ key, element, editing: true });
+    doc.defaultView?.focus();
+    element.focus();
+    const range = doc.caretRangeFromPoint?.(hit.x, hit.y);
+    if (range) {
+      doc.getSelection()?.removeAllRanges();
+      doc.getSelection()?.addRange(range);
+    }
+  };
+
+  const onIframe = useCallback((key: string, iframe: HTMLIFrameElement | null) => {
+    if (iframe) iframes.current.set(key, iframe);
+    else iframes.current.delete(key);
+  }, []);
+
+  /** A frame's page loaded again (an agent wrote it, or an undo): what was picked inside it is gone. */
+  const onLoad = useCallback((key: string) => {
+    const cur = innerRef.current;
+    if (cur?.key !== key) return;
+    if (cur.editing) editStart.current = null;
+    setInner(null);
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Toolbar changes
+
+  const changeText = useCallback(
+    (mutate: (el: HTMLElement) => void) => {
+      const cur = innerRef.current;
+      if (!cur) return;
+      const doc = cur.element.ownerDocument;
+      const before = frameHtml(doc, fileUrls);
+      mutate(cur.element);
+      remeasure();
+      // While typing, the whole edit is saved as one when it ends.
+      if (cur.editing) return;
+      savePage(cur.key, before, 'Style text');
+    },
+    [remeasure, savePage],
+  );
+
+  const replacePhoto = useCallback(
+    async (get: () => Promise<Blob>, name: string) => {
+      const cur = innerRef.current;
+      if (!cur || !isPhoto(cur.element)) return;
+      const photo = cur.element;
+      try {
+        const blob = await get();
+        if (!blob.type.startsWith('image/')) throw new Error('That is not an image.');
+        const ref = await uploadDesignAsset(id, blob, name);
+        const url = await designFileUrl(id, ref, kit.version);
+        if (!url || !photo.isConnected) return;
+        const doc = photo.ownerDocument;
+        const before = frameHtml(doc, fileUrls);
+        photo.addEventListener('load', remeasure, { once: true });
+        photo.removeAttribute('srcset');
+        photo.setAttribute('src', url);
+        savePage(cur.key, before, 'Replace photo');
+      } catch (err) {
+        toast.error({ title: 'Could not replace the photo', description: (err as Error).message });
+      }
+    },
+    [id, kit.version, remeasure, savePage],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Drawing
+
+  const placed = (f: DesignFrame) => (moveBy && selected.has(f.key) ? { x: f.x + moveBy.dx, y: f.y + moveBy.dy } : { x: f.x, y: f.y });
+  const selFrames = frames.filter((f) => selected.has(f.key));
+  const selBox = selFrames.length > 1 ? boundsOf(selFrames.map((f) => ({ ...f, ...placed(f) }))) : null;
+  const innerFrame = inner ? byKey.get(inner.key) : undefined;
+  // Only while its page is the one in the frame: a page loaded again (an agent wrote it) leaves the old element behind.
+  const innerEl =
+    inner?.element.isConnected && inner.element.ownerDocument.defaultView && iframes.current.get(inner.key)?.contentDocument === inner.element.ownerDocument
+      ? inner.element
+      : null;
+  const innerRect = innerEl?.getBoundingClientRect();
+  const innerBox =
+    innerFrame && innerRect
+      ? { left: innerFrame.x + innerRect.left, top: innerFrame.y + innerRect.top, width: innerRect.width, height: innerRect.height }
+      : null;
+
+  const menu: ActionMenuItem[] = [
+    { label: 'Rename', onSelect: () => setRenaming(true) },
+    { label: 'Open the thread', onSelect: () => navigate({ name: 'thread', threadId: design.threadId }) },
+    ...(design.archivedAt ? [] : [{ label: 'Close design', separated: true, onSelect: () => (closeDesign(id), navigate({ name: 'designs' })) }]),
+  ];
+  const exportItems: ActionMenuItem[] = [
+    ...(selected.size
+      ? [{ label: selected.size === 1 ? `${byKey.get([...selected][0]!)?.title ?? 'Frame'} as PNG` : `${selected.size} selected frames as zip`, onSelect: () => void doExport([...selected]) }]
+      : []),
+    { label: `All ${frames.length} frames as zip`, onSelect: () => void doExport(frames.map((f) => f.key)) },
+  ];
+
+  return (
+    <Panel as="main" className="pane-main pane-design" aria-label="Design">
+      <PanelHeader size="lg">
+        {chatShown ? null : (
+          <Tip content="Show the design's chat" shortcut="mod+j">
+            <Button size="slim" icon="chats" data-chat-toggle="" onClick={onToggleChat}>
+              Chat
+            </Button>
+          </Tip>
+        )}
+        <span className="board-head">
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
+            <Tip content="Rename design">
+              <button ref={titleButton} type="button" className="thread-title__rename cr-focusable" aria-expanded={renaming} onClick={() => setRenaming(true)}>
+                {design.title}
+              </button>
+            </Tip>
+          </Text>
+          <BoardNamePopover
+            open={renaming}
+            onClose={() => setRenaming(false)}
+            anchor={titleButton}
+            title="Rename design"
+            placeholder="Design name"
+            action="Save"
+            suggest={design.title}
+            onDone={(name) => renameDesign(id, name)}
+          />
+          <span className="board-head__count numeric">{saving ? 'Saving…' : selected.size > 1 ? `${selected.size} of ${frames.length} selected` : frameCount(frames.length)}</span>
+        </span>
+        <span className="cr-spacer" />
+        <span className="design-zoom" role="group" aria-label="Zoom">
+          <IconButton icon="minus" label="Zoom out" shortcut="mod+-" iconSize={13} onClick={() => zoomBy(1 / ZOOM_STEP)} />
+          <ActionMenu
+            label="Zoom"
+            items={[
+              { label: 'Zoom to fit', shortcut: 'shift+1', onSelect: fitAll },
+              { label: 'Zoom to selection', shortcut: 'shift+2', disabled: !selected.size, onSelect: fitSelection },
+              { label: '50%', separated: true, onSelect: () => zoomTo(0.5) },
+              { label: '100%', shortcut: 'mod+0', onSelect: () => zoomTo(1) },
+              { label: '200%', onSelect: () => zoomTo(2) },
+            ]}
+            trigger={
+              <button type="button" className="design-zoom__value numeric cr-focusable">
+                {Math.round(zoom * 100)}%
+              </button>
+            }
+          />
+          <IconButton icon="plus" label="Zoom in" shortcut="mod+=" iconSize={13} onClick={() => zoomBy(ZOOM_STEP)} />
+        </span>
+        <Tip content="Lay frames out in rows again">
+          <Button size="slim" variant="tertiary" disabled={frames.length < 2} onClick={tidy}>
+            Tidy up
+          </Button>
+        </Tip>
+        <ActionMenu
+          label="Export"
+          items={exportItems}
+          trigger={
+            <Button size="slim" icon="download" disabled={!frames.length || exporting}>
+              {exporting ? 'Exporting…' : 'Export'}
+            </Button>
+          }
+        />
+        <ActionMenu label="Design actions" items={menu} trigger={<IconButton icon="more" tone="outline" size="md" label="Design actions" />} />
+      </PanelHeader>
+      <div
+        ref={viewportRef}
+        className={cx('design-viewport', spaceHeld && 'is-panning', moveBy && 'is-moving')}
+        tabIndex={-1}
+        aria-label={`Artboard: ${design.title}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onDoubleClick={onDoubleClick}
+      >
+        {frames.length ? null : (
+          <div className="design-empty">
+            <Text variant="bodyLg" weight="medium">
+              No frames yet
+            </Text>
+            <Text variant="bodySm" tone="secondary">
+              Ask the agent in {threadTitle} to design something here. New frames appear as they are made.
+            </Text>
+            {chatShown ? null : (
+              <Button size="slim" icon="chats" onClick={onToggleChat}>
+                Open the chat
+              </Button>
+            )}
+          </div>
+        )}
+        <div ref={worldRef} className="design-world">
+          {frames.map((f) => (
+            <FrameView
+              key={f.key}
+              frame={f}
+              kit={kit}
+              files={files}
+              at={placed(f)}
+              drawn={near.has(f.key)}
+              selected={selected.has(f.key)}
+              single={selected.size === 1}
+              editing={inner?.key === f.key && inner.editing}
+              renaming={renamingFrame === f.key}
+              shown={shown.current}
+              onIframe={onIframe}
+              onLoad={onLoad}
+              onRename={setRenamingFrame}
+              onRenamed={renameFrame}
+            />
+          ))}
+          {selBox ? <SelectionBox box={selBox} /> : null}
+          {guides.map((g, i) => (
+            <span
+              key={i}
+              className="design-guide"
+              style={g.axis === 'x' ? { left: g.at, top: g.from, height: g.to - g.from } : { top: g.at, left: g.from, width: g.to - g.from }}
+              data-axis={g.axis}
+            />
+          ))}
+          {marquee ? <span className="design-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} /> : null}
+          {innerBox ? <span className="design-inner" data-editing={inner?.editing || undefined} style={innerBox} /> : null}
+          {innerBox && innerEl && !isPhoto(innerEl) ? (
+            <div className="design-toolbar-at" style={{ left: innerBox.left, top: innerBox.top }} data-design-ui="">
+              <TextToolbar element={innerEl} kit={kit} editing={Boolean(inner?.editing)} onChange={changeText} />
+            </div>
+          ) : null}
+          {innerBox && innerEl && isPhoto(innerEl) ? (
+            <div className="design-toolbar-at" style={{ left: innerBox.left, top: innerBox.top }} data-design-ui="">
+              <PhotoToolbar onReplace={(get, name) => void replacePhoto(get, name)} />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+/** Several frames picked: one box around them, with corner handles. */
+function SelectionBox({ box }: { box: Box }) {
+  return (
+    <span className="design-selection" style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
+      <Handles />
+    </span>
+  );
+}
+
+function Handles() {
+  return (
+    <>
+      <i className="design-handle" data-at="nw" />
+      <i className="design-handle" data-at="ne" />
+      <i className="design-handle" data-at="sw" />
+      <i className="design-handle" data-at="se" />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// One frame
+
+const FrameView = memo(function FrameView({
+  frame,
+  kit,
+  files,
+  at,
+  drawn,
+  selected,
+  single,
+  editing,
+  renaming,
+  shown,
+  onIframe,
+  onLoad,
+  onRename,
+  onRenamed,
+}: {
+  frame: DesignFrame;
+  kit: DesignKit;
+  files: Map<string, string> | null;
+  at: { x: number; y: number };
+  /** Near the view once: its page is drawn (and stays). */
+  drawn: boolean;
+  selected: boolean;
+  /** The only frame selected: its own corner handles. */
+  single: boolean;
+  editing: boolean;
+  renaming: boolean;
+  shown: Map<string, string>;
+  onIframe: (key: string, iframe: HTMLIFrameElement | null) => void;
+  onLoad: (key: string) => void;
+  onRename: (key: string | null) => void;
+  onRenamed: (key: string, title: string) => void;
+}) {
+  // The page is built again only when the html changed from elsewhere (an agent, an undo, a
+  // teammate), a file it names arrived, or the kit changed. The owner's edits are in it already.
+  const [page, setPage] = useState<{ srcDoc: string; missing: string[]; kit: string } | null>(null);
+  const ready = drawn && files !== null;
+  const outdated =
+    ready &&
+    (!page ||
+      frame.html !== shown.get(frame.key) ||
+      page.kit !== kit.version + kit.css ||
+      (page.missing.length > 0 && page.missing.some((r) => files.has(r))));
+  if (outdated) {
+    const missing = [...designRefs(frame.html), ...designRefs(kit.css)].filter((r) => !files.has(r));
+    shown.set(frame.key, frame.html);
+    setPage({ srcDoc: designFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css });
+  }
+  const label = (
+    <div className="design-frame__label" data-design-label="">
+      {renaming ? (
+        <input
+          className="design-frame__rename"
+          defaultValue={frame.title}
+          autoFocus
+          aria-label="Frame name"
+          maxLength={120}
+          onFocus={(e) => e.currentTarget.select()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onBlur={(e) => {
+            onRenamed(frame.key, e.currentTarget.value);
+            onRename(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Escape') {
+              e.currentTarget.value = frame.title;
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      ) : (
+        <span
+          className="design-frame__title"
+          title={`${frame.title} · ${frame.width} × ${frame.height}`}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onRename(frame.key);
+          }}
+        >
+          {frame.title}
+        </span>
+      )}
+      {selected ? (
+        <span className="design-frame__size numeric">
+          {frame.width} × {frame.height}
+        </span>
+      ) : null}
+    </div>
+  );
+  return (
+    <div
+      className={cx('design-frame', selected && 'is-selected')}
+      data-frame={frame.key}
+      style={{ transform: `translate(${at.x}px, ${at.y}px)`, width: frame.width, height: frame.height, '--frame-width': frame.width } as CSSProperties}
+    >
+      {label}
+      {page ? (
+        <iframe
+          ref={(el) => onIframe(frame.key, el)}
+          className="design-frame__page"
+          data-editing={editing || undefined}
+          title={frame.title}
+          // No scripts ever run in a frame. Same origin, so the canvas can edit its text and the
+          // app's blob: URLs for its files load in it.
+          sandbox="allow-same-origin"
+          srcDoc={page.srcDoc}
+          width={frame.width}
+          height={frame.height}
+          tabIndex={-1}
+          onLoad={() => onLoad(frame.key)}
+        />
+      ) : (
+        <div className="design-frame__stand-in" />
+      )}
+      {selected && single ? (
+        <span className="design-frame__outline">
+          <Handles />
+        </span>
+      ) : selected ? (
+        <span className="design-frame__outline design-frame__outline--thin" />
+      ) : null}
+    </div>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The text toolbar: font, size and colour from the kit, italic and alignment
+
+const ALIGNS = [
+  { value: 'left', label: 'Left' },
+  { value: 'center', label: 'Centre' },
+  { value: 'right', label: 'Right' },
+] as const;
+
+/** What each kit choice measures as inside this frame (a font's family, a size's pixels). */
+function measureChoices(doc: Document, prop: 'fontFamily' | 'fontSize', choices: DesignKitChoice[]): string[] {
+  if (!doc.defaultView || !doc.body) return choices.map(() => '');
+  const probe = doc.createElement('span');
+  probe.style.position = 'absolute';
+  probe.style.visibility = 'hidden';
+  doc.body.appendChild(probe);
+  const out = choices.map((c) => {
+    probe.style[prop] = c.value;
+    return doc.defaultView!.getComputedStyle(probe)[prop];
+  });
+  probe.remove();
+  return out;
+}
+
+function TextToolbar({ element, kit, editing, onChange }: { element: HTMLElement; kit: DesignKit; editing: boolean; onChange: (mutate: (el: HTMLElement) => void) => void }) {
+  const [colorsOpen, setColorsOpen] = useState(false);
+  const doc = element.ownerDocument;
+  const style = doc.defaultView!.getComputedStyle(element);
+  const fonts = useMemo(() => measureChoices(doc, 'fontFamily', kit.fonts), [doc, kit.fonts]);
+  const sizes = useMemo(() => measureChoices(doc, 'fontSize', kit.sizes).map((s) => parseFloat(s)), [doc, kit.sizes]);
+  const fontAt = fonts.findIndex((f) => f === style.fontFamily);
+  const px = parseFloat(style.fontSize);
+  const exactSize = sizes.findIndex((s) => Math.abs(s - px) < 0.5);
+  const near = nearestChoice(
+    px,
+    sizes.map((s, i) => ({ choice: i, px: s })),
+  );
+  const color = colorChoice(style.color, kit.colors);
+  const align = style.textAlign === 'start' ? 'left' : style.textAlign;
+  useEffect(() => setColorsOpen(false), [element]);
+  return (
+    <div
+      className="design-toolbar"
+      role="toolbar"
+      aria-label="Text"
+      onPointerDown={(e) => e.stopPropagation()}
+      // The selection inside the frame stays while the toolbar is used.
+      onMouseDown={(e) => {
+        if (!(e.target instanceof HTMLSelectElement)) e.preventDefault();
+      }}
+    >
+      {kit.fonts.length ? (
+        <select
+          className="design-toolbar__select"
+          aria-label="Font"
+          value={fontAt >= 0 ? String(fontAt) : 'custom'}
+          onChange={(e) => {
+            const next = kit.fonts[Number(e.target.value)];
+            if (next) onChange((el) => (el.style.fontFamily = next.value));
+          }}
+        >
+          {fontAt < 0 ? (
+            <option value="custom" disabled>
+              {style.fontFamily.split(',')[0]?.replace(/["']/g, '') || 'Font'}
+            </option>
+          ) : null}
+          {kit.fonts.map((f, i) => (
+            <option key={f.value} value={i}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {kit.sizes.length ? (
+        <select
+          className="design-toolbar__select design-toolbar__size numeric"
+          aria-label="Size"
+          value={exactSize >= 0 ? String(exactSize) : 'custom'}
+          onChange={(e) => {
+            const next = kit.sizes[Number(e.target.value)];
+            if (next) onChange((el) => (el.style.fontSize = next.value));
+          }}
+        >
+          {exactSize < 0 ? (
+            <option value="custom" disabled>
+              {Math.round(px)}
+              {near !== null ? ` (near ${kit.sizes[near]?.label})` : ''}
+            </option>
+          ) : null}
+          {kit.sizes.map((s, i) => (
+            <option key={s.value} value={i}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {kit.colors.length ? (
+        <>
+          <span className="design-toolbar__divider" />
+          <span className="design-toolbar__colors">
+            <button
+              type="button"
+              className="design-toolbar__button"
+              aria-label={`Colour: ${color?.label ?? 'custom'}`}
+              aria-expanded={colorsOpen}
+              title={color?.label ?? 'Custom colour'}
+              onClick={() => setColorsOpen(!colorsOpen)}
+            >
+              <span className="design-toolbar__swatch" style={{ background: style.color }} />
+            </button>
+            {colorsOpen ? (
+              <span className="design-toolbar__palette" role="listbox" aria-label="Colours">
+                {kit.colors.map((c) => (
+                  <button
+                    type="button"
+                    key={c.value}
+                    role="option"
+                    aria-selected={c.value === color?.value}
+                    className="design-toolbar__button"
+                    title={c.label}
+                    aria-label={c.label}
+                    onClick={() => {
+                      setColorsOpen(false);
+                      onChange((el) => (el.style.color = c.value));
+                    }}
+                  >
+                    <span className="design-toolbar__swatch" style={{ background: c.hex ?? c.value }} />
+                  </button>
+                ))}
+              </span>
+            ) : null}
+          </span>
+        </>
+      ) : null}
+      <span className="design-toolbar__divider" />
+      <button
+        type="button"
+        className="design-toolbar__button design-toolbar__italic"
+        aria-label="Italic for the selected words"
+        title={editing ? 'Italic for the selected words' : 'Double-click the text, select words, then Italic'}
+        disabled={!editing}
+        onClick={() => {
+          doc.execCommand('italic');
+          onChange(() => undefined);
+        }}
+      >
+        I
+      </button>
+      {ALIGNS.map((a) => (
+        <button
+          type="button"
+          key={a.value}
+          className="design-toolbar__button design-toolbar__text"
+          aria-pressed={align === a.value}
+          title={`Align ${a.label.toLowerCase()}`}
+          onClick={() => onChange((el) => (el.style.textAlign = a.value))}
+        >
+          {a.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A photo picked: Replace photo, from Create, a board, or the computer. */
+function PhotoToolbar({ onReplace }: { onReplace: (get: () => Promise<Blob>, name: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  // A pick closes the picker (it is made again).
+  const [round, setRound] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const run = (get: () => Promise<Blob>, name: string) => {
+    setRound((n) => n + 1);
+    setBusy(true);
+    void Promise.resolve(onReplace(get, name)).finally(() => setTimeout(() => setBusy(false), 300));
+  };
+  const none = useMemo(() => new Set<string>(), []);
+  return (
+    <div className="design-toolbar" role="toolbar" aria-label="Photo" onPointerDown={(e) => e.stopPropagation()}>
+      <AttachMediaPicker
+        key={round}
+        side="top"
+        trigger={
+          <button type="button" className="design-toolbar__button design-toolbar__text" data-replace-photo="" disabled={busy}>
+            {busy ? <Spinner size={12} label="Replacing" /> : <Icon name="edit" size={13} />}
+            Replace photo
+          </button>
+        }
+        uploadLabel="Upload from computer…"
+        selectedKeys={none}
+        onUploadClick={() => input.current?.click()}
+        onToggleMedia={(item: MediaItem) => run(() => mediaBlob(item.id), `${item.id}.${(item.mime ?? 'image/png').split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`)}
+        onTogglePin={(boardId: string, pin: Pin) => run(() => pinFile(boardId, pin), pin.name || pin.file)}
+      />
+      <input
+        ref={input}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        onChange={(e) => {
+          const f = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (f) run(async () => f, f.name);
+        }}
+      />
+    </div>
+  );
+}
+
+/** The design's page while it loads or when it cannot be opened. */
+export function DesignMissing({ error }: { error?: string }) {
+  return (
+    <Panel as="main" className="pane-main">
+      <PanelHeader size="lg" />
+      <div className="pane-center">
+        {error ? (
+          <Text tone="secondary" role="alert">
+            This design could not be opened: {error}
+          </Text>
+        ) : (
+          <Spinner size={14} label="Loading the design" />
+        )}
+      </div>
+    </Panel>
+  );
+}

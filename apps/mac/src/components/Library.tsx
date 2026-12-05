@@ -10,7 +10,7 @@ import { Icon, SegmentedControl, Text, TextField } from '@crew/ui';
 export type LibraryLayout = 'list' | 'grid';
 
 /** List or grid, kept per page on this device. */
-export function useLibraryLayout(page: 'docs' | 'boards'): [LibraryLayout, (next: LibraryLayout) => void] {
+export function useLibraryLayout(page: 'docs' | 'boards' | 'designs'): [LibraryLayout, (next: LibraryLayout) => void] {
   const key = `crew.${page}.layout`;
   const [layout, setLayout] = useState<LibraryLayout>(() => {
     try {

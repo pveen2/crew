@@ -835,6 +835,10 @@ export interface UpdateDesignFramesRequest {
     width?: number;
     height?: number;
     baseUpdatedAt?: number;
+    /** Take the frame off the design. */
+    deleted?: true;
+    /** Put back a frame that was taken off (the owner's Undo): the whole frame as it was. Only for a key the design does not have. */
+    restore?: Omit<DesignFrame, 'updatedBy' | 'updatedAt'>;
   }[];
 }
 

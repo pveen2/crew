@@ -603,6 +603,77 @@ ipcMain.handle('crew:close-window', (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
+// A design frame drawn for an export: its page (with every file inside it as a data: URL) in an
+// offscreen window at a scale of 1, so the PNG has the frame's own pixel size, with its fonts.
+// The page cannot run scripts or reach the network: a CSP in front of it allows only data: files.
+const DESIGN_EXPORT_PARTITION = 'crew-design-export';
+let designExports = Promise.resolve();
+let designExportGuarded = false;
+ipcMain.handle('crew:render-design-frame', (event, html, width, height) => {
+  if (!fromAppFrame(event)) throw new Error('Not allowed');
+  const ok = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
+  if (typeof html !== 'string' || html.length > 80 * 1024 * 1024 || !ok(width, 4096) || !ok(height, 10000)) throw new Error('That frame cannot be exported.');
+  // One at a time: each is a full-size page.
+  const run = designExports.then(() => renderDesignFrame(html, width, height));
+  designExports = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+});
+
+async function renderDesignFrame(html, width, height) {
+  const ses = session.fromPartition(DESIGN_EXPORT_PARTITION);
+  if (!designExportGuarded) {
+    designExportGuarded = true;
+    ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !/^(data|file|about|devtools):/.test(details.url) }));
+  }
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; media-src data:">`;
+  const page = html.replace(/<head>/i, `<head>${csp}`);
+  const file = join(require('node:os').tmpdir(), `crew-design-${process.pid}-${Date.now()}.html`);
+  writeFileSync(file, page);
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    frame: false,
+    enableLargerThanScreen: true,
+    backgroundColor: '#ffffff',
+    webPreferences: { offscreen: true, partition: DESIGN_EXPORT_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
+  });
+  try {
+    win.webContents.setFrameRate(30);
+    await win.loadFile(file);
+    // Offscreen pages draw at the display's scale (2 on a Retina Mac): zoomed out by as much, in a
+    // window as much smaller, the page still lays out at the frame's size and one CSS pixel is one
+    // pixel of the PNG.
+    const dpr = Number(await win.webContents.executeJavaScript('devicePixelRatio', true)) || 1;
+    if (dpr !== 1) win.webContents.setZoomFactor(1 / dpr);
+    win.setContentSize(Math.ceil(width / dpr), Math.ceil(height / dpr));
+    // Fonts and images decoded, and a frame painted at the final size.
+    // A frame that never paints (very tall pages can stall the offscreen compositor) still gets captured after a while.
+    await Promise.race([
+      win.webContents.executeJavaScript(
+        `Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`,
+        true,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+    let image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
+    const size = image.getSize();
+    if (size.width !== width || size.height !== height) image = image.resize({ width, height, quality: 'best' });
+    return new Uint8Array(image.toPNG());
+  } finally {
+    win.destroy();
+    try {
+      require('node:fs').unlinkSync(file);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
 /** The browser tab's session: pages get no permissions (camera, notifications, location, …). */
 function hardenBrowserSession() {
   const ses = session.fromPartition(BROWSER_PARTITION);

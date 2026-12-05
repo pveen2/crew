@@ -24,6 +24,7 @@ import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 import { NewBoardButton } from './Boards';
 import { BoardsSidebar } from './BoardsView';
+import { DesignsSidebar, NewDesignButton } from './Designs';
 import { CreateSidebar } from './Create';
 import { DocsSidebar } from './DocsView';
 
@@ -94,11 +95,11 @@ const useNarrow = useIsPhone;
 
 /** What the panel beside the rail lists, kept on this device. */
 const TAB_KEY = 'crew.sidebar.tab';
-type Tab = 'threads' | 'people' | 'boards' | 'create' | 'docs';
+type Tab = 'threads' | 'people' | 'boards' | 'designs' | 'create' | 'docs';
 function loadTab(): Tab {
   try {
     const kept = localStorage.getItem(TAB_KEY);
-    return kept === 'people' || kept === 'boards' || kept === 'create' || kept === 'docs' ? kept : 'threads';
+    return kept === 'people' || kept === 'boards' || kept === 'designs' || kept === 'create' || kept === 'docs' ? kept : 'threads';
   } catch {
     return 'threads';
   }
@@ -110,6 +111,7 @@ type LastStage = {
   threads?: { name: 'thread'; threadId: string; sessionId?: string } | { name: 'all' } | { name: 'done' };
   people?: { name: 'dm'; dmId: string } | { name: 'message'; to?: string };
   boards?: { name: 'boards' } | { name: 'thread'; threadId: string };
+  designs?: { name: 'designs' } | { name: 'design'; designId: string };
   create?: { name: 'create'; filter?: 'saved' | 'videos' | 'products' | 'models' };
   docs?: { name: 'docs' } | { name: 'doc'; id: string; threadId: string };
 };
@@ -277,6 +279,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       ? 'people'
       : view.name === 'boards' || openBoard
         ? 'boards'
+        : view.name === 'designs' || view.name === 'design'
+        ? 'designs'
         : view.name === 'create'
           ? 'create'
           : view.name === 'docs' || viewingDoc
@@ -296,6 +300,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     if (me && view.name === 'dm') updateStage('people', { name: 'dm', dmId: view.dmId });
     else if (me && view.name === 'message') updateStage('people', { name: 'message', ...(view.to ? { to: view.to } : {}) });
     else if (view.name === 'boards') updateStage('boards', { name: 'boards' });
+    else if (view.name === 'designs' || view.name === 'design') updateStage('designs', view);
     else if (view.name === 'create') updateStage('create', { name: 'create', ...(view.filter && view.filter !== 'all' ? { filter: view.filter } : {}) });
     else if (view.name === 'docs') updateStage('docs', { name: 'docs' });
     else if (view.name === 'all' || view.name === 'done') updateStage('threads', view);
@@ -425,6 +430,16 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         }
       }
       navigate({ name: 'boards' });
+      return;
+    }
+
+    if (next === 'designs') {
+      // Again while a design is open: back to the page of all designs.
+      if (activePlace === 'designs') {
+        if (view.name === 'design') navigate({ name: 'designs' });
+        return;
+      }
+      navigate(saved.designs ?? { name: 'designs' });
       return;
     }
 
@@ -610,6 +625,18 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           </button>
         </Tip>
 
+        <Tip content="Designs" side="right" disabled={collapsed}>
+          <button
+            type="button"
+            aria-label="Designs"
+            aria-current={activePlace === 'designs' ? 'page' : undefined}
+            className={railTabClass('designs')}
+            {...railTabProps('designs')}
+          >
+            <Icon name="frame" size={15} />
+          </button>
+        </Tip>
+
         <Tip content="Create" side="right" disabled={collapsed}>
           <button
             type="button"
@@ -673,12 +700,17 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       >
         <div className="sidebar-panel__head">
           <Text as="h2" variant="bodyLg" weight="semibold" tone="sidebar" truncate>
-            {displayedTab === 'people' ? 'Chats' : displayedTab === 'boards' ? 'Boards' : displayedTab === 'create' ? 'Create' : displayedTab === 'docs' ? 'Docs' : 'Threads'}
+            {displayedTab === 'people' ? 'Chats' : displayedTab === 'boards' ? 'Boards' : displayedTab === 'designs' ? 'Designs' : displayedTab === 'create' ? 'Create' : displayedTab === 'docs' ? 'Docs' : 'Threads'}
           </Text>
           {displayedTab === 'boards' ? (
             <>
               <span className="cr-spacer" />
               <NewBoardButton />
+            </>
+          ) : displayedTab === 'designs' ? (
+            <>
+              <span className="cr-spacer" />
+              <NewDesignButton />
             </>
           ) : displayedTab === 'create' ? (
             <>
@@ -719,6 +751,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             <People onSelect={closePeekNow} />
           ) : displayedTab === 'boards' ? (
             <BoardsSidebar onSelect={closePeekNow} />
+          ) : displayedTab === 'designs' ? (
+            <DesignsSidebar onSelect={closePeekNow} />
           ) : displayedTab === 'create' ? (
             <CreateSidebar onSelect={closePeekNow} />
           ) : displayedTab === 'docs' ? (
