@@ -1234,15 +1234,17 @@ body,
   font-weight: var(--cr-font-weight-medium);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   transition:
     opacity var(--cr-duration-fast) var(--cr-easing),
     background-color var(--cr-duration-fast) var(--cr-easing),
     color var(--cr-duration-fast) var(--cr-easing);
 }
 .md-code:hover .md-code__copy,
-.md-code:focus-within .md-code__copy,
+.md-code:has(:focus-visible) .md-code__copy,
 .md-code__copy[data-copied] {
   opacity: 1;
+  pointer-events: auto;
 }
 .md-code__copy:hover {
   background: var(--cr-color-bg-fill-hover);
@@ -1258,6 +1260,7 @@ body,
 @media (hover: none) {
   .md-code__copy {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .md img {
@@ -4070,7 +4073,8 @@ body,
   font-size: var(--cr-font-size-288);
   color: var(--cr-color-text-secondary);
 }
-/* Share and ⋯, over the row's right end, while it is hovered or focused (or its link is live). */
+/* Share and ⋯, over the row's right end: shown on hover, keyboard focus, or touch;
+   each stays up on its own when active (live "Shared" link, or open ⋯ menu). */
 .library-row__actions {
   position: absolute;
   top: 50%;
@@ -4079,18 +4083,23 @@ body,
   align-items: center;
   gap: var(--cr-space-100);
   transform: translateY(-50%);
+  pointer-events: none;
+}
+.library-row__actions > * {
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
-.library-row:hover .library-row__actions,
-.library-row:focus-within .library-row__actions,
-.library-row__actions:has([aria-pressed='true']),
-.library-row__actions:has([aria-expanded='true']) {
+.library-row:hover .library-row__actions > *,
+.library-row:has(:focus-visible) .library-row__actions > *,
+.library-row__actions > :is([aria-pressed='true'], [aria-expanded='true']) {
   opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none) {
-  .library-row__actions {
+  .library-row__actions > * {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 /* A doc's preview in a row: a small square, the page rising from its bottom as on the cards. */
@@ -4356,25 +4365,36 @@ body,
   font-size: var(--cr-font-size-300);
   color: var(--cr-color-text-secondary);
 }
-/* Share and ⋯ on the card's corner, while it is hovered or focused (or its link is live: "Shared"). */
+/* Share (top-left) and ⋯ (top-right) on the card: shown on hover, keyboard focus, or touch;
+   each stays up on its own when active (live "Shared" link, or open ⋯ menu). */
 .docs-card__share {
   display: flex;
+  align-items: center;
   gap: var(--cr-space-100);
   position: absolute;
   top: var(--cr-space-200);
+  left: var(--cr-space-200);
   right: var(--cr-space-200);
+  pointer-events: none;
+}
+.docs-card__share > * {
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
-.docs-card:hover .docs-card__share,
-.docs-card:focus-within .docs-card__share,
-.docs-card__share:has([aria-pressed='true']),
-.docs-card__share:has([aria-expanded='true']) {
+.docs-card__share > .more-menu__button {
+  margin-left: auto;
+}
+.docs-card:hover .docs-card__share > *,
+.docs-card:has(:focus-visible) .docs-card__share > *,
+.docs-card__share > :is([aria-pressed='true'], [aria-expanded='true']) {
   opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none) {
-  .docs-card__share {
+  .docs-card__share > * {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .docs-card__share .cr-button,
@@ -4492,7 +4512,7 @@ body,
   transform: translateX(-100%);
 }
 
-/* A message's image: Pin shows while hovered (or while it has focus, or on touch devices). */
+/* A message's image: Pin shows while hovered (or keyboard-focused, busy, or on touch devices). */
 .pinnable {
   position: relative;
   display: inline-flex;
@@ -4502,16 +4522,19 @@ body,
   top: var(--cr-space-150);
   right: var(--cr-space-150);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
 .pinnable:hover .pinnable__pin,
-.pinnable__pin:focus-within,
+.pinnable__pin:has(:focus-visible),
 .pinnable__pin.is-busy {
   opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none) {
   .pinnable__pin {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -4742,6 +4765,7 @@ body,
   color: var(--cr-color-text-on-overlay-picked);
   box-shadow: var(--cr-shadow-overlay-check);
   opacity: 0;
+  pointer-events: none;
   transition:
     opacity var(--cr-duration-fast) var(--cr-easing),
     background-color var(--cr-duration-fast) var(--cr-easing);
@@ -4768,6 +4792,7 @@ body,
   font-size: var(--cr-font-size-288);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   transition:
     opacity var(--cr-duration-fast) var(--cr-easing),
     background-color var(--cr-duration-fast) var(--cr-easing);
@@ -4789,6 +4814,7 @@ body,
   align-items: center;
   gap: var(--cr-space-100);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
 .pin-card__action {
@@ -4812,19 +4838,25 @@ body,
   color: var(--cr-color-text-on-fill);
 }
 .pin-card:hover .pin-card__check,
-.pin-card:hover .pin-card__source,
-.pin-card:hover .pin-card__actions,
-.pin-card:focus-within .pin-card__check,
-.pin-card:focus-within .pin-card__source,
-.pin-card:focus-within .pin-card__actions,
+.pin-card:has(:focus-visible) .pin-card__check,
 .pin-card.is-picked .pin-card__check {
   opacity: 1;
 }
+.pin-card:hover .pin-card__source,
+.pin-card:hover .pin-card__actions,
+.pin-card:has(:focus-visible) .pin-card__source,
+.pin-card:has(:focus-visible) .pin-card__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
 @media (hover: none) {
-  .pin-card .pin-card__check,
+  .pin-card .pin-card__check {
+    opacity: 1;
+  }
   .pin-card .pin-card__source,
   .pin-card .pin-card__actions {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -5147,25 +5179,38 @@ body,
   font-size: var(--cr-font-size-288);
   font-weight: var(--cr-font-weight-medium);
 }
-/* Save and Pin over an image: while hovered (or focused, busy, or on touch). */
-.create-tile__actions {
+/* Save (top-left) and Pin (top-right) over a tile: shown on hover, keyboard focus, or touch;
+   each stays up on its own when active (saved heart, or Pin while pinning / menu open). */
+.create-tile > .create-save,
+.create-tile__pin {
   position: absolute;
   top: var(--cr-space-200);
-  right: var(--cr-space-200);
-  display: flex;
-  gap: var(--cr-space-100);
   opacity: 0;
-  transition: opacity var(--cr-duration-fast) var(--cr-easing);
+  pointer-events: none;
+  transition:
+    opacity var(--cr-duration-fast) var(--cr-easing),
+    background-color var(--cr-duration-fast) var(--cr-easing);
 }
-.create-tile:hover .create-tile__actions,
-.create-tile__actions:focus-within,
-.create-tile.is-busy .create-tile__actions,
-.create-tile__actions:has(.create-save.is-saved) {
+.create-tile > .create-save {
+  left: var(--cr-space-200);
+}
+.create-tile__pin {
+  right: var(--cr-space-200);
+}
+.create-tile:hover > .create-save,
+.create-tile:hover .create-tile__pin,
+.create-tile:has(:focus-visible) > .create-save,
+.create-tile:has(:focus-visible) .create-tile__pin,
+.create-tile > .create-save.is-saved,
+.create-tile__pin.is-busy {
   opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none) {
-  .create-tile__actions {
+  .create-tile > .create-save,
+  .create-tile__pin {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .create-save {
@@ -5765,15 +5810,18 @@ body,
   display: flex;
   gap: var(--cr-space-100);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
 .board-gen-tile:hover .board-gen-tile__bar,
-.board-gen-tile__bar:focus-within {
+.board-gen-tile:has(:focus-visible) .board-gen-tile__bar {
   opacity: 1;
+  pointer-events: auto;
 }
 @media (hover: none) {
   .board-gen-tile__bar {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .board-gen-tile__act {
