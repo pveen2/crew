@@ -630,11 +630,11 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       if (a === 'messages' && id && req.method === 'POST') {
         if (action === 'edit') {
           const body = await readJson<{ text?: string }>(req);
-          await runtime.editQueuedMessage(Number(id), String(body.text ?? ''));
+          await runtime.editQueuedMessage(Number(id), String(body.text ?? ''), email);
           return send(res, 200, { ok: true });
         }
         if (action === 'remove') {
-          runtime.removeQueuedMessage(Number(id));
+          runtime.removeQueuedMessage(Number(id), email);
           return send(res, 200, { ok: true });
         }
       }

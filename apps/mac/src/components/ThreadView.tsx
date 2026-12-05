@@ -903,6 +903,7 @@ function WaitingMessages({ threadId, session }: { threadId: string; session: Ses
 
 function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: DeliveryInfo; label: string }) {
   const online = useApp((s) => s.connection === 'online');
+  const me = useApp((s) => s.me);
   const [editing, setEditing] = useState(false);
   // Only the typed text is edited (a one-line field): the quotes it starts with stay as they are.
   const { quotes } = splitQuotes(info.text);
@@ -928,7 +929,9 @@ function WaitingChip({ event, info, label }: { event: Ev<'message'>; info: Deliv
         ? `Queued · ${label} gets this when the current turn ends`
         : `Waiting · ${label} gets this on Resume`;
   // Sending: the agent has not read it yet, so a change still goes in before it does.
-  const canChange = (info.state === 'queued' || info.state === 'steering') && online;
+  // Only by whoever wrote it.
+  const mine = !event.by || !me || sameEmail(event.by, me);
+  const canChange = (info.state === 'queued' || info.state === 'steering') && online && mine;
   return (
     <div className="waiting-chip">
       <Icon name="clock" size={13} />

@@ -288,7 +288,7 @@ private struct WaitingChip: View {
         Text(status).font(.caption).foregroundStyle(.secondary)
       }
       Spacer(minLength: 0)
-      if info.state == .queued || info.state == .steering {
+      if info.state == .queued || info.state == .steering, isMine {
         Menu("Change", systemImage: "ellipsis.circle") {
           Button("Edit", systemImage: "pencil") {
             draft = info.text
@@ -310,6 +310,12 @@ private struct WaitingChip: View {
       }
     }
     .errorAlert(action)
+  }
+
+  /// Only whoever wrote it can change it.
+  private var isMine: Bool {
+    guard let by = event.message?.by, let me = model.me else { return true }
+    return by.lowercased() == me.lowercased()
   }
 
   private var status: String {
