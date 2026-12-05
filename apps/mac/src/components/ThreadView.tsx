@@ -353,8 +353,13 @@ const STATUS_BADGE: Record<SubStatus, { tone: BadgeTone; label: string }> = {
 };
 
 /** What a Crew tool call means, in words, for the live line on a card. */
-function crewToolLine(name: string, agents: Record<string, string>): string | undefined {
+function crewToolLine(name: string, agents: Record<string, string>, input?: unknown): string | undefined {
   if (isSubagentTool(name, agents)) return 'Asking a colleague';
+  // A specialist's own helper agent (engineSubagents): Claude Code's Agent tool.
+  if (name === 'Agent' || name === 'Task') {
+    const what = (input ?? {}) as { description?: unknown };
+    return typeof what.description === 'string' && what.description.trim() ? `Helper: ${oneLine(what.description, 100)}` : 'Running a helper';
+  }
   if (/(^|__)save_artifact$/.test(name)) return 'Saving the work';
   if (/(^|__)show_preview$/.test(name)) return 'Putting a draft in the preview';
   if (/(^|__)ask_owner$/.test(name)) return 'Asking you a question';
@@ -373,7 +378,7 @@ function SubagentRow({ threadId, info }: { threadId: string; info: SubagentInfo 
   let line: string;
   if (waiting && (status === 'running' || status === 'queued')) line = 'Waiting for your approval';
   else if (status === 'running' || status === 'queued') {
-    if (last?.type === 'tool_call') line = crewToolLine(last.name, labels) ?? `Using ${toolLabel(last.name, last.input)}`;
+    if (last?.type === 'tool_call') line = crewToolLine(last.name, labels, last.input) ?? `Using ${toolLabel(last.name, last.input)}`;
     else if (last?.type === 'message') line = oneLine(last.text, 120);
     else if (last?.type === 'subagent_started') line = `Asked ${roleLabel(labels, last.role)}`;
     else line = oneLine(start.brief, 120);

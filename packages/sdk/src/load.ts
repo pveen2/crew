@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import type { Engine, Permissions } from '@crew/protocol';
 import {
   kindOf,
@@ -39,6 +40,8 @@ export interface SkillDir {
   description: string;
   /** Set when the skill comes from lib/skills through sharedSkill(). */
   shared: boolean;
+  /** Runs in a helper agent of its own (Claude Code's `context: fork`). */
+  fork: boolean;
 }
 
 export interface LoadedTool {
@@ -62,6 +65,8 @@ export interface LoadedAgent {
   reasoning?: Reasoning;
   permissions: Permissions;
   webAccess: boolean;
+  /** The engine's own helper agents (AgentDefinition.engineSubagents). Never for the lead. */
+  engineSubagents: boolean;
   description: string;
   instructions: string;
   skills: SkillDir[];
@@ -129,13 +134,32 @@ export function parseFrontmatter(text: string): Record<string, string> {
   return out;
 }
 
+/**
+ * Whether a SKILL.md may run in a helper agent (Claude Code's `context: fork`). Read with a real
+ * YAML parser, so quoting, escapes, comments, folding and explicit keys all count: a top-level
+ * `context` that is not `inline` is a fork. Frontmatter that does not parse counts as one too.
+ */
+export function skillForks(text: string): boolean {
+  const fm = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  if (fm === undefined) return false;
+  let data: unknown;
+  try {
+    data = parseYaml(fm);
+  } catch {
+    return true;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const context = (data as Record<string, unknown>).context;
+  return context !== undefined && context !== 'inline';
+}
+
 function readSkill(dir: string, name: string, shared: boolean): SkillDir {
   const file = join(dir, 'SKILL.md');
   if (!existsSync(file)) throw new Error(`Skill ${dir}: SKILL.md is missing`);
   const fm = parseFrontmatter(readFileSync(file, 'utf8'));
   if (fm.name && fm.name !== name) throw new Error(`Skill ${file}: frontmatter name "${fm.name}" must match folder "${name}"`);
   if (!fm.description) throw new Error(`Skill ${file}: frontmatter needs a description`);
-  return { name, dir, description: fm.description, shared };
+  return { name, dir, description: fm.description, shared, fork: skillForks(readFileSync(file, 'utf8')) };
 }
 
 async function loadSkills(root: string, dir: string): Promise<SkillDir[]> {
@@ -206,6 +230,7 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
   if (!isLead && def.name && def.name !== name) throw new Error(`${where}: a subagent is named by its folder; remove name "${def.name}"`);
   if (!isLead && !def.description) throw new Error(`${where}: a subagent needs a description (the lead reads it to decide whom to call)`);
   if (!isLead && def.limits) throw new Error(`${where}: limits belong on the lead (agent/agent.ts)`);
+  if (isLead && def.engineSubagents) throw new Error(`${where}: the lead delegates to the team's specialists; give engineSubagents to a specialist`);
   const permissions = def.permissions ?? 'read-only';
   if (permissions !== 'read-only' && permissions !== 'draft' && permissions !== 'code') {
     throw new Error(`${where}: permissions must be 'read-only', 'draft' or 'code'`);
@@ -217,11 +242,20 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     // Codex's sandbox does not restrict reads, so a Codex shell could read .env.local.
     if (engine !== 'claude-code') throw new Error(`${where}: 'code' runs on claude-code only`);
   }
+  // Only Claude Code's helpers stay inside the turn with the agent's own tools. Grok's and
+  // Antigravity's run in the background, and Grok gives them a toolset of its own.
+  if (def.engineSubagents && engine !== 'claude-code') throw new Error(`${where}: engineSubagents runs on claude-code only`);
 
   const instructions = readText(join(dir, 'instructions.md'));
   if (!instructions) throw new Error(`${relative(root, dir) || 'agent'}/instructions.md is required`);
 
   const connections = await loadConnections(join(dir, 'connections'));
+  const skills = await loadSkills(root, join(dir, 'skills'));
+  // A forked skill starts a helper agent through the Skill tool, without the Agent tool.
+  const forked = skills.find((s) => s.fork);
+  if (forked && !(def.engineSubagents && !isLead)) {
+    throw new Error(`${where}: skill "${forked.name}" runs in a helper agent (context: fork); only a specialist with engineSubagents may have it`);
+  }
   return {
     name,
     label: def.label ?? sentenceCase(name),
@@ -233,9 +267,10 @@ async function loadAgent(root: string, dir: string, name: string, isLead: boolea
     reasoning,
     permissions,
     webAccess: def.webAccess ?? Object.keys(connections).length === 0,
+    engineSubagents: !isLead && def.engineSubagents === true,
     description: def.description ?? '',
     instructions,
-    skills: await loadSkills(root, join(dir, 'skills')),
+    skills,
     tools: await loadTools(join(dir, 'tools')),
     connections,
   };

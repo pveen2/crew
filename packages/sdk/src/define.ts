@@ -91,6 +91,14 @@ export interface AgentDefinition {
    * an agent that can read store or customer data must not be able to send it out.
    */
   webAccess?: boolean;
+  /**
+   * Specialists on claude-code only: may start Claude Code's own helper agents (the Agent tool)
+   * for parallel work, for example to search a big repo without filling its own context. Helpers
+   * get the same tools, sandbox and web access as the specialist and finish within its turn; their
+   * work stays inside its card. Default false. Every engine's own subagents are off otherwise, and
+   * the lead delegates only to the team's specialists.
+   */
+  engineSubagents?: boolean;
   /** Pause or refuse a Crew tool call. Return undefined to let the tool's own default apply. */
   approval?: (ctx: ApprovalContext) => ApprovalDecision;
   /** Lead only. */

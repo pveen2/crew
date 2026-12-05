@@ -109,6 +109,7 @@ export const grok: EngineAdapter = {
       '--trust',
       '--permission-mode', 'dontAsk',
       '--tools', tools.join(','),
+      // Grok's helpers run in the background with a toolset of their own: always off (engineSubagents is Claude Code only).
       '--no-subagents',
       ...(opts.webAccess ? [] : ['--disable-web-search']),
       '--max-turns', '80',

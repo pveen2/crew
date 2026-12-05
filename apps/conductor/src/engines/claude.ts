@@ -20,7 +20,8 @@ function userLine(text: string, uuid: string): string {
   return JSON.stringify({ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
 }
 
-// No Task: specialists do not delegate, and the lead delegates only through Crew's tools.
+// No Agent tool unless the agent's engineSubagents allows it: the lead delegates only through
+// Crew's tools, and a specialist's helpers stay inside its card.
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'Skill', 'TodoWrite'];
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 const DRAFT_TOOLS = ['Write', 'Edit'];
@@ -34,6 +35,10 @@ function claudeEnv(): Record<string, string> {
   env.MCP_TOOL_TIMEOUT = String(60 * 60 * 1000);
   env.MCP_TIMEOUT = String(30 * 1000);
   env.DISABLE_AUTOUPDATER = '1';
+  // Nothing runs in the background: Crew ends a turn at its first result, so a helper agent or
+  // shell left running would be cut off. Claude Code 2.1.332 starts Agent helpers in the
+  // background by default; with this they finish before the agent answers.
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1';
   // No auto-memory: it writes under CLAUDE_CONFIG_DIR, where agents may not write, so every
   // attempt is refused. Agents keep what they know in AGENTS.md and the team's docs.
   env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
@@ -144,7 +149,9 @@ export const claudeCode: EngineAdapter = {
     writeFileSync(settingsFile, JSON.stringify(settings, null, 2), { mode: 0o600 });
 
     const web = opts.webAccess ? WEB_TOOLS : [];
-    const tools = [...READ_TOOLS, ...web, ...(opts.permissions === 'draft' || code ? DRAFT_TOOLS : []), ...(code ? ['Bash'] : [])];
+    // Helpers run in this process: the same tools, permission rules and sandbox as the agent.
+    const helpers = opts.engineSubagents ? ['Agent'] : [];
+    const tools = [...READ_TOOLS, ...web, ...(opts.permissions === 'draft' || code ? DRAFT_TOOLS : []), ...(code ? ['Bash'] : []), ...helpers];
     // Absolute (//abs, as in deny above): Claude Code reads ./drafts/** from where its shell last
     // stood, so after a `cd repo` every edit in repo/ was refused (checked with Claude Code 2.1.332).
     // By the path as given and by its real one: where the data folder sits behind a symlink,
@@ -162,6 +169,7 @@ export const claudeCode: EngineAdapter = {
     const allowed = [
       ...READ_TOOLS,
       ...web,
+      ...helpers,
       ...(opts.permissions === 'draft' ? [...own('Write', 'drafts'), ...own('Edit', 'drafts')] : []),
       ...(code ? [...own('Write', 'repo'), ...own('Edit', 'repo'), 'Bash'] : []),
       ...Object.entries(opts.mcpServers).flatMap(([n, s]) => (s.allowTools ? s.allowTools.map((t) => `mcp__${n}__${t}`) : [`mcp__${n}`])),
