@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
@@ -281,16 +282,8 @@ function currentFilter(): MediaFilter | undefined {
   return (m?.[1] as MediaFilter | undefined) ?? undefined;
 }
 
-function SaveButton({ item, labelled }: { item: MediaItem; labelled?: boolean }) {
+function SaveButton({ item }: { item: MediaItem }) {
   const toggle = () => void saveMedia(item.id, !item.saved).catch((err: Error) => toast.error({ title: 'Could not save it', description: err.message }));
-  if (labelled) {
-    return (
-      <button type="button" className={cx('create-action cr-focusable', item.saved && 'is-saved')} onClick={toggle}>
-        <Icon name="heart" size={14} />
-        {item.saved ? 'Saved' : 'Save'}
-      </button>
-    );
-  }
   return (
     <Tip content={item.saved ? 'Saved: press to unsave' : 'Save'}>
       <button type="button" className={cx('create-save cr-focusable', item.saved && 'is-saved')} aria-pressed={item.saved} aria-label={item.saved ? 'Unsave' : 'Save'} onClick={toggle}>
@@ -669,27 +662,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
             {modelOptions.length > 1 ? (
               <ChipSelect label="Model" value={choices.model} options={modelOptions} onChange={(model) => choose({ model })} disabled={disabled} />
             ) : null}
-            <ChipSelect<MediaRatio> label="Shape" value={choices.aspectRatio} options={MEDIA_RATIOS.map((r) => ({ value: r, label: r }))} onChange={(aspectRatio) => choose({ aspectRatio })} disabled={disabled} />
-            <ChipSelect
-              label="How many"
-              value={String(choices.count) as '1' | '2' | '3' | '4'}
-              options={(['1', '2', '3', '4'] as const).map((n) => ({ value: n, label: n === '1' ? '1 image' : `${n} images` }))}
-              display={String(choices.count)}
-              onChange={(n) => choose({ count: Number(n) })}
-              disabled={disabled}
-            />
-            <ChipSelect<MediaImageSize>
-              label="Size"
-              value={choices.imageSize}
-              options={[
-                { value: '1K', label: '1K' },
-                { value: '2K', label: '2K' },
-                { value: '4K', label: '4K (slower)' },
-              ]}
-              display={choices.imageSize}
-              onChange={(imageSize) => choose({ imageSize })}
-              disabled={disabled}
-            />
+            <OutputChip choices={choices} onChange={choose} disabled={disabled} />
             <Button variant="primary" size="slim" icon="sparkle" disabled={disabled || busy || !text.trim()} onClick={() => void submit()}>
               {busy ? 'Starting…' : `Generate ${choices.count}`}
             </Button>
@@ -697,6 +670,59 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
         }
       />
     </div>
+  );
+}
+
+/** Shape, how many and size in one chip ("9:16 · 2× · 2K"): one popover instead of three menus. */
+function OutputChip({ choices, onChange, disabled }: { choices: ComposerChoices; onChange: (patch: Partial<ComposerChoices>) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button type="button" className={cx('cr-chip-select cr-focusable', disabled && 'cr-chip-select--disabled')} disabled={disabled} aria-label="Shape, how many and size">
+            <span className="numeric">
+              {choices.aspectRatio} · {choices.count}× · {choices.imageSize}
+            </span>
+            <Icon name="chevronDown" size={12} />
+          </button>
+        }
+      />
+      <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={12} container={document.querySelector('.cr-root') ?? document.body} className="cr-pop create-output-pop">
+        <PopoverTitle className="cr-visually-hidden">Shape, how many and size</PopoverTitle>
+        <div className="create-output-pop__row">
+          <span className="create-side-label">Shape</span>
+          <SegmentedControl<MediaRatio> label="Shape" value={choices.aspectRatio} onValueChange={(aspectRatio) => onChange({ aspectRatio })} items={MEDIA_RATIOS.map((r) => ({ value: r, label: r }))} />
+        </div>
+        <div className="create-output-pop__row">
+          <span className="create-side-label">How many</span>
+          <SegmentedControl<'1' | '2' | '3' | '4'>
+            label="How many"
+            value={String(choices.count) as '1' | '2' | '3' | '4'}
+            onValueChange={(n) => onChange({ count: Number(n) })}
+            items={(['1', '2', '3', '4'] as const).map((n) => ({ value: n, label: n }))}
+          />
+        </div>
+        <div className="create-output-pop__row">
+          <span className="create-side-label">Size</span>
+          <SegmentedControl<MediaImageSize>
+            label="Size"
+            value={choices.imageSize}
+            onValueChange={(imageSize) => onChange({ imageSize })}
+            items={[
+              { value: '1K', label: '1K' },
+              { value: '2K', label: '2K' },
+              { value: '4K', label: '4K' },
+            ]}
+          />
+          {choices.imageSize === '4K' ? (
+            <Text variant="caption" tone="secondary">
+              4K takes longer to make.
+            </Text>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -803,15 +829,29 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   return (
     <Panel as="main" className="pane-main create create--detail" aria-label={mediaTitle(item)}>
       <PanelHeader size="lg">
-        <Button size="slim" variant="plain" icon="chevronLeft" onClick={back}>
-          {FILTER_TITLES[filter]}
-        </Button>
-        <Text variant="headingMd" as="h1" leading="tight" truncate>
-          {mediaTitle(item)}
-        </Text>
+        {/* Back as in a thread: a chevron, then where it goes back to and this image's name. */}
+        <div className="create-crumbs">
+          <IconButton icon="chevronLeft" label={`Back to ${FILTER_TITLES[filter]}`} shortcut="escape" onClick={back} />
+          <button type="button" className="create-crumbs__parent cr-focusable" onClick={back}>
+            {FILTER_TITLES[filter]}
+          </button>
+          <span className="create-crumbs__sep" aria-hidden>
+            /
+          </span>
+          <Text variant="headingMd" as="h1" leading="tight" truncate>
+            {mediaTitle(item)}
+          </Text>
+        </div>
         <span className="cr-spacer" />
-        <IconButton icon="chevronLeft" tone="outline" label="Previous" disabled={at <= 0} onClick={() => go(ready[at - 1])} />
-        <IconButton icon="chevronRight" tone="outline" label="Next" disabled={at < 0 || at >= ready.length - 1} onClick={() => go(ready[at + 1])} />
+        <div className="create-step" role="group" aria-label="Step through">
+          <IconButton icon="chevronLeft" label="Previous" disabled={at <= 0} onClick={() => go(ready[at - 1])} />
+          {at >= 0 ? (
+            <span className="create-step__count numeric">
+              {at + 1} of {ready.length}
+            </span>
+          ) : null}
+          <IconButton icon="chevronRight" label="Next" disabled={at < 0 || at >= ready.length - 1} onClick={() => go(ready[at + 1])} />
+        </div>
       </PanelHeader>
       <div className="create-detail">
         <div className="create-detail__stage">
@@ -835,12 +875,19 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
         </div>
         <aside className="create-detail__side">
           {item.status === 'ready' ? (
-            <div className="create-actions">
-              <PinButton className="create-pin" suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
-              <SaveButton item={item} labelled />
+            <div className="create-detail__primary">
+              <PinButton className="create-pin" showTarget suggest={mediaTitle(item).slice(0, 40)} what={async () => pinWhat(item)} />
+              <SaveButton item={item} />
+            </div>
+          ) : null}
+          {item.status === 'ready' ? (
+            <section className="create-actions" aria-labelledby="create-make-label">
+              <span id="create-make-label" className="create-side-label">
+                Make
+              </span>
               {video ? (
                 <>
-                  <Action icon="edit" label="What should change…" pressed={making === 'change'} onClick={() => setMaking(making === 'change' ? null : 'change')} />
+                  <Action icon="edit" label="Change…" pressed={making === 'change'} onClick={() => setMaking(making === 'change' ? null : 'change')} />
                   {making === 'change' ? <ChangeVideo item={item} onDone={() => setMaking(null)} /> : null}
                   {item.resolution !== '4k' ? (
                     <>
@@ -873,7 +920,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
                   />
                   <Action
                     icon="gallery"
-                    label="Make 4 variations"
+                    label="4 variations"
                     busy={busy === 'Make variations'}
                     onClick={() => void run('Make variations', () => deriveMedia(item.id, { task: 'variations' }).then(derived('Making 4 variations…')))}
                   />
@@ -885,14 +932,11 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
                       onClick={() => void run('Upscale', () => deriveMedia(item.id, { task: 'upscale' }).then(derived('Upscaling to 4K…')))}
                     />
                   ) : null}
-                  {models?.video ? <Action icon="play" label="Make video…" pressed={making === 'video'} onClick={() => setMaking(making === 'video' ? null : 'video')} /> : null}
+                  {models?.video ? <Action icon="play" label="Video…" pressed={making === 'video'} onClick={() => setMaking(making === 'video' ? null : 'video')} /> : null}
                   {making === 'video' ? <MakeVideo item={item} onDone={() => setMaking(null)} /> : null}
-                  <Action icon="copy" label="Copy image" busy={busy === 'Copy'} onClick={() => void copy()} />
                 </>
               )}
-              <Action icon="download" label="Download" busy={busy === 'Download'} onClick={() => void download()} />
-              <Action icon="trash" label="Delete" tone="critical" busy={busy === 'Delete'} onClick={() => void remove()} />
-            </div>
+            </section>
           ) : (
             <div className="create-actions">
               <Action icon="trash" label={item.status === 'pending' ? 'Cancel' : 'Remove'} tone="critical" onClick={() => void remove()} />
@@ -945,14 +989,21 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
           </dl>
           {versions.length > 1 ? (
             <div className="create-versions">
-              <Text variant="caption" tone="secondary">
-                Versions
-              </Text>
+              <span className="create-side-label">Versions · {versions.length}</span>
               <div className="create-versions__row">
                 {versions.map((v) => (
                   <VersionThumb key={v.id} item={v} current={v.id === item.id} onOpen={() => go(v)} />
                 ))}
               </div>
+            </div>
+          ) : null}
+          {item.status === 'ready' ? (
+            // What is done with the file itself, apart from making more: at the foot, Delete on its own.
+            <div className="create-detail__utils">
+              {!video ? <IconButton icon="copy" label="Copy image" disabled={busy === 'Copy'} onClick={() => void copy()} /> : null}
+              <IconButton icon="download" label="Download" disabled={busy === 'Download'} onClick={() => void download()} />
+              <span className="cr-spacer" />
+              <IconButton icon="trash" label={video ? 'Delete video' : 'Delete image'} className="create-delete" disabled={busy === 'Delete'} onClick={() => void remove()} />
             </div>
           ) : null}
         </aside>
@@ -967,7 +1018,11 @@ function VersionThumb({ item, current, onOpen }: { item: MediaItem; current: boo
   return (
     <button type="button" className={cx('create-version cr-focusable', current && 'is-current')} aria-label={mediaTitle(item)} aria-current={current || undefined} onClick={onOpen} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
       {item.status === 'pending' ? <Spinner size={11} label="Making" /> : thumb ? <img src={thumb} alt="" /> : null}
-      {item.kind === 'video' ? <Icon name="play" size={11} /> : null}
+      {item.kind === 'video' ? (
+        <span className="create-version__badge">
+          <Icon name="play" size={11} />
+        </span>
+      ) : null}
     </button>
   );
 }
