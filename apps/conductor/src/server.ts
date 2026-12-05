@@ -639,7 +639,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       // Designs (the Designs tab). A design is seen by whoever sees its thread.
       //   GET    /api/designs[?archived=1]                    DesignListResponse
       //   POST   /api/designs { title, threadId? }            DesignSummary (without a thread: a new thread of its own)
-      //   GET    /api/designs/<id>                            DesignResponse (frames with html, and the kit)
+      //   GET    /api/designs/<id>[?frames=a,b]               DesignResponse (frames with html, or only those, and the kit)
       //   PATCH  /api/designs/<id> { title?, archived? }      DesignSummary
       //   DELETE /api/designs/<id>                            { ok: true }
       //   PATCH  /api/designs/<id>/frames { frames: [...] }   DesignResponse; 409 { error, frame } on a stale baseUpdatedAt
@@ -688,7 +688,10 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (!threadId || !runtime.canSee(threadId, email)) return send(res, 404, { error: 'No such design' });
           const [, rest0, rest1, rest2] = tail;
           if (!rest0) {
-            if (req.method === 'GET') return send(res, 200, designs.get(id));
+            if (req.method === 'GET') {
+              const keys = url.searchParams.get('frames');
+              return send(res, 200, designs.get(id, keys === null ? {} : { keys: keys.split(',').filter(Boolean) }));
+            }
             if (req.method === 'PATCH') return send(res, 200, designs.update(id, await readJson<Record<string, unknown>>(req)));
             if (req.method === 'DELETE') {
               designs.remove(id);

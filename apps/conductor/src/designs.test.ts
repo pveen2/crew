@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
-import type { DesignFrame, ServerMessage } from '@crew/protocol';
+import { designRefs, resolveDesignRefs, type DesignFrame, type ServerMessage } from '@crew/protocol';
 import { defaultKit, deriveChoices, loadDesignKit, parseKitJson, rewriteKitUrls } from '@crew/sdk/design-kit';
 import { Store } from './db.ts';
 import { DesignConflictError, DesignInputError, Designs, FRAME_GAP, ROW_GAP, placeFrame } from './designs.ts';
@@ -58,6 +58,20 @@ describe('Frames: checks and places', () => {
     ];
     assert.deepEqual(placeFrame(frames, 'A'), { x: 600 + FRAME_GAP, y: 40 });
     assert.deepEqual(placeFrame(frames, 'C'), { x: 0, y: 1200 + ROW_GAP });
+  });
+
+  it('places a new frame clear of one the owner dragged into its row', () => {
+    // The owner moved a B frame up beside A's only frame: a new A frame goes past it, not on top.
+    const frames = [
+      { row: 'A', x: 0, y: 0, width: 1080, height: 1920 },
+      { row: 'B', x: 1326, y: 0, width: 1080, height: 1080 },
+      { row: 'B', x: 0, y: 2520, width: 1080, height: 1350 },
+    ];
+    assert.deepEqual(placeFrame(frames, 'A', { width: 1080, height: 1920 }), { x: 1326 + 1080 + FRAME_GAP, y: 0 });
+    // A frame lower down that the new one would reach is passed too; one far below is not in the way.
+    const more = [...frames, { row: 'C', x: 2600, y: 1500, width: 400, height: 400 }];
+    assert.deepEqual(placeFrame(more, 'A', { width: 1080, height: 1920 }), { x: 3000 + FRAME_GAP, y: 0 });
+    assert.deepEqual(placeFrame(frames, 'A', { width: 100, height: 100 }), { x: 1326 + 1080 + FRAME_GAP, y: 0 });
   });
 
   it('lines frames up by row, keeps a replaced frame where the owner moved it, and only html edits count', () => {
@@ -178,6 +192,23 @@ describe('Images stored with a design', () => {
       cleanup();
     }
   });
+
+  it('knows an image named in an inline style the browser wrote again (&quot;)', () => {
+    // The app's toolbar changes an element's style; Chromium then writes url("…") with &quot;.
+    const html = (ref: string) => `<div style="background-image: url(&quot;${ref}&quot;); text-align: center;">Hi</div>`;
+    assert.deepEqual(designRefs(html('assets/a.png')), ['assets/a.png']);
+    assert.equal(resolveDesignRefs(html('assets/a.png'), () => 'blob:x'), html('blob:x'));
+    assert.deepEqual(designRefs(`<i style='background:url(&#39;kit/logo.svg&#39;)'></i>`), ['kit/logo.svg']);
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      const a = designs.saveAsset(d.id, 'a.png', PNG);
+      designs.putFrames(d.id, [frame('x', 'r', { html: html(a.ref) })]);
+      assert.throws(() => designs.ownerEdit(d.id, { frames: [{ key: 'x', html: html('assets/gone.png') }] }), /not stored/);
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 describe('The design kit', () => {
@@ -257,6 +288,26 @@ describe('Design routes', () => {
       assert.deepEqual(list.designs.map((d) => d.id), [mine.id]);
       assert.equal((await fetch(`${base}/api/designs/${hidden.id}`, { headers: auth })).status, 404);
       assert.equal((await fetch(`${base}/api/designs/${hidden.id}/assets/${asset.file}`, { headers: auth })).status, 404);
+      // Every other way at a design of a thread this person cannot see: as if it did not exist.
+      designs.putFrames(hidden.id, [frame('h')]);
+      const json = { ...auth, 'content-type': 'application/json' };
+      for (const [method, path, body] of [
+        ['GET', `/api/designs/${hidden.id}?frames=h`],
+        ['PATCH', `/api/designs/${hidden.id}`, JSON.stringify({ title: 'Mine now' })],
+        ['DELETE', `/api/designs/${hidden.id}`],
+        ['PATCH', `/api/designs/${hidden.id}/frames`, JSON.stringify({ frames: [{ key: 'h', x: 9 }] })],
+        ['DELETE', `/api/designs/${hidden.id}/frames/h`],
+        ['POST', `/api/designs/${hidden.id}/frames/h/duplicate`],
+        ['GET', `/api/designs/${hidden.id}/frames/h.png`],
+        ['POST', `/api/designs/${hidden.id}/assets?name=b.png`, PNG],
+        ['GET', `/api/designs/${hidden.id}/kit/kit.css`],
+      ] as const) {
+        const r = await fetch(`${base}${path}`, { method, headers: json, body });
+        assert.equal(r.status, 404, `${method} ${path}`);
+      }
+      const still = designs.get(hidden.id)!;
+      assert.equal(still.title, 'Hidden');
+      assert.deepEqual(still.frames.map((f) => [f.key, f.x]), [['h', 0]]);
       assert.equal((await fetch(`${base}/api/designs/${mine.id}`)).status, 401);
       const made = await fetch(`${base}/api/designs`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ title: 'X', threadId: 't_dm' }) });
       assert.equal(made.status, 404);

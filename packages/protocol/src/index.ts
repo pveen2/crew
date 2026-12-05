@@ -802,7 +802,10 @@ export interface DesignListResponse {
   designs: DesignSummary[];
 }
 
-/** GET /api/designs/<id>: the design, every frame with its html, and the kit to draw them with. */
+/**
+ * GET /api/designs/<id>: the design, every frame with its html, and the kit to draw them with.
+ * `?frames=<key>,<key>` sends only those frames (a cover). An older conductor sends them all.
+ */
 export interface DesignResponse extends DesignSummary {
   frames: DesignFrame[];
   kit: DesignKit;
@@ -860,8 +863,12 @@ html,body{margin:0;padding:0}
 body{position:relative;overflow:hidden;-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
 img{display:block;max-width:none}`;
 
-/** `assets/<file>` and `kit/<file>` names in html or css, after a quote, a bracket, a comma or a space. */
-const DESIGN_REF = /(["'(,\s])((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
+/**
+ * `assets/<file>` and `kit/<file>` names in html or css, after a quote, a bracket, a comma or a
+ * space. Also after `&quot;` or `&#39;`: a browser writes an inline style it changed (the app's text
+ * toolbar) as style="background: url(&quot;assets/…&quot;)".
+ */
+const DESIGN_REF = /(["'(,\s]|&quot;|&#39;)((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
 
 /** Every `assets/…` and `kit/…` file a piece of html or css names. */
 export function designRefs(text: string): string[] {

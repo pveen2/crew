@@ -28,6 +28,7 @@ import {
   renameDesign,
   uploadDesignAsset,
   useDesigns,
+  DESIGNS_NEED_UPDATE,
   type FrameChange,
 } from '../designs';
 import {
@@ -402,6 +403,9 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
       const mod = isModKey(e);
       const key = e.key.toLowerCase();
       const sel = selectedRef.current;
+      // Deleting and nudging only with the focus on the design (or nowhere): a Backspace in the
+      // sidebar, the rail or a toast must not take frames off.
+      const onDesign = e.target === document.body || Boolean((e.target as Element | null)?.closest?.('.pane-design'));
       if (e.code === 'Space' && !mod && !(e.target as Element | null)?.closest?.('button, a, [role="button"]')) {
         e.preventDefault();
         setSpaceHeld(true);
@@ -456,13 +460,13 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
         fitSelection();
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current && onDesign) {
         e.preventDefault();
         deleteSelected();
         return;
       }
       const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-      if (step && sel.size && !mod) {
+      if (step && sel.size && !mod && onDesign) {
         e.preventDefault();
         const by = e.shiftKey ? 10 : 1;
         moveFrames(new Map([...sel].flatMap((k) => (byKey.get(k) ? [[k, { x: byKey.get(k)!.x + step[0]! * by, y: byKey.get(k)!.y + step[1]! * by }] as const] : []))), 'Nudge');
@@ -495,13 +499,29 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
         e.preventDefault();
         doc.execCommand('insertLineBreak');
       } else if (isModKey(e) && e.key.toLowerCase() === 'z') {
-        // The frame's own undo would fight the design's: commit, then undo the design's step.
+        // The frame's own undo would fight the design's. ⌘Z takes back this edit as a whole (it is
+        // saved as one step, then undone); with nothing typed yet there is nothing of the text to
+        // undo, and an older step (a move) must not change under the owner's cursor. Nothing to redo
+        // while typing either.
         e.preventDefault();
+        const start = editStart.current;
+        if (e.shiftKey || !start || frameHtml(doc, fileUrls) === start.html) return;
         commitEditingRef.current();
-        replay(!e.shiftKey);
+        replay(true);
+      } else if (isModKey(e) && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
+        // Keys inside the frame never reach the app's window: left alone, the View menu would zoom the whole app.
+        e.preventDefault();
+        if (e.key === '0') zoomTo(1);
+        else zoomBy(e.key === '-' ? 1 / ZOOM_STEP : ZOOM_STEP);
       }
     };
     const onInput = () => remeasure();
+    // Words only: a pasted image or styled html would bring this device's addresses or foreign styles into the frame.
+    const onPaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      const text = e.clipboardData?.getData('text/plain');
+      if (text) doc.execCommand('insertText', false, text);
+    };
     const onPointerDown = (e: PointerEvent) => {
       if (element.contains(e.target as Node)) return;
       commitEditingRef.current();
@@ -510,13 +530,15 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
     };
     doc.addEventListener('keydown', onKeyDown);
     doc.addEventListener('input', onInput);
+    doc.addEventListener('paste', onPaste);
     doc.addEventListener('pointerdown', onPointerDown);
     return () => {
       doc.removeEventListener('keydown', onKeyDown);
       doc.removeEventListener('input', onInput);
+      doc.removeEventListener('paste', onPaste);
       doc.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [inner, remeasure, replay]);
+  }, [inner, remeasure, replay, zoomBy, zoomTo]);
 
   // ---------------------------------------------------------------------------
   // Pointer
@@ -646,10 +668,16 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   };
 
   const onDoubleClick = (e: React.MouseEvent) => {
-    const target = e.target as Element;
+    // The press captured the pointer on the viewport, so the double-click is aimed at the viewport:
+    // what is really under the pointer says which frame, label or toolbar it was.
+    const target = document.elementFromPoint(e.clientX, e.clientY) ?? (e.target as Element);
     if (target.closest('[data-design-ui]')) return;
-    const key = target.closest<HTMLElement>('[data-frame]')?.dataset.frame;
+    const key = target.closest<HTMLElement>('[data-frame]')?.dataset.frame ?? frameAt(worldPoint(e), framesRef.current);
     if (!key) return;
+    if (target.closest('[data-design-label]')) {
+      setRenamingFrame(key);
+      return;
+    }
     const hit = hitInside(key, e.clientX, e.clientY);
     if (!hit?.element) return;
     setSelected(new Set([key]));
@@ -839,7 +867,8 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
               No frames yet
             </Text>
             <Text variant="bodySm" tone="secondary">
-              Ask the agent in {threadTitle} to design something here. New frames appear as they are made.
+              {/* A design made from the app has a thread of its own, named like it: "the agent in Summer teaser" reads oddly. */}
+              Ask the agent {threadTitle && threadTitle !== design.title ? `in ${threadTitle}` : 'in the chat'} to design something here. New frames appear as they are made.
             </Text>
             {chatShown ? null : (
               <Button size="slim" icon="chats" onClick={onToggleChat}>
@@ -953,7 +982,9 @@ const FrameView = memo(function FrameView({
 }) {
   // The page is built again only when the html changed from elsewhere (an agent, an undo, a
   // teammate), a file it names arrived, or the kit changed. The owner's edits are in it already.
-  const [page, setPage] = useState<{ srcDoc: string; missing: string[]; kit: string } | null>(null);
+  // `rev` counts the builds: an undo can bring back exactly the page the frame was loaded with,
+  // while the owner's typing is still in it; a new iframe then shows the page as it should be.
+  const [page, setPage] = useState<{ srcDoc: string; missing: string[]; kit: string; rev: number } | null>(null);
   const ready = drawn && files !== null;
   const outdated =
     ready &&
@@ -964,7 +995,7 @@ const FrameView = memo(function FrameView({
   if (outdated) {
     const missing = [...designRefs(frame.html), ...designRefs(kit.css)].filter((r) => !files.has(r));
     shown.set(frame.key, frame.html);
-    setPage({ srcDoc: designFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css });
+    setPage({ srcDoc: designFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css, rev: (page?.rev ?? 0) + 1 });
   }
   const label = (
     <div className="design-frame__label" data-design-label="">
@@ -990,14 +1021,8 @@ const FrameView = memo(function FrameView({
           }}
         />
       ) : (
-        <span
-          className="design-frame__title"
-          title={`${frame.title} · ${frame.width} × ${frame.height}`}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            onRename(frame.key);
-          }}
-        >
+        // Double-click renames: the artboard sees it (DesignCanvas onDoubleClick), as the press captured the pointer.
+        <span className="design-frame__title" title={`${frame.title} · ${frame.width} × ${frame.height}`}>
           {frame.title}
         </span>
       )}
@@ -1017,6 +1042,7 @@ const FrameView = memo(function FrameView({
       {label}
       {page ? (
         <iframe
+          key={page.rev}
           ref={(el) => onIframe(frame.key, el)}
           className="design-frame__page"
           data-editing={editing || undefined}
@@ -1254,13 +1280,14 @@ function PhotoToolbar({ onReplace }: { onReplace: (get: () => Promise<Blob>, nam
 
 /** The design's page while it loads or when it cannot be opened. */
 export function DesignMissing({ error }: { error?: string }) {
+  const unsupported = useDesigns((s) => s.unsupported);
   return (
     <Panel as="main" className="pane-main">
       <PanelHeader size="lg" />
       <div className="pane-center">
         {error ? (
           <Text tone="secondary" role="alert">
-            This design could not be opened: {error}
+            {unsupported ? DESIGNS_NEED_UPDATE : `This design could not be opened: ${error}`}
           </Text>
         ) : (
           <Spinner size={14} label="Loading the design" />

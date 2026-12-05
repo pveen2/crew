@@ -7,7 +7,7 @@ import type { CrewEvent, DesignKit, DesignSummary } from '@crew/protocol';
 import { designFrameDocument } from '@crew/protocol';
 import { Icon, IconButton, NavItem, Panel, Text, cx } from '@crew/ui';
 import { navigate, personName, sameEmail, useApp } from '../store';
-import { createDesign, designList, frameCount, loadDesign, loadDesigns, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
+import { DESIGNS_NEED_UPDATE, coverSig, createDesign, designList, frameCount, loadCover, loadDesigns, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
 import { BoardNamePopover } from './Boards';
 import { PersonFace, age, useNow } from './common';
 import { LibraryBar, LibraryColumns, LibraryHeader, moveLibraryFocus, useLibraryLayout } from './Library';
@@ -34,8 +34,10 @@ export function DesignsView() {
   const now = useNow(60_000);
   const [layout, setLayout] = useLibraryLayout('designs');
   const shown = useMemo(() => designList(list, me, me ? scope : 'all'), [list, me, scope]);
-  const empty =
-    me && scope === 'mine'
+  const unsupported = useDesigns((s) => s.unsupported);
+  const empty = unsupported
+    ? DESIGNS_NEED_UPDATE
+    : me && scope === 'mine'
       ? 'You haven’t made a design yet.'
       : me && scope === 'shared'
         ? 'No designs from others yet.'
@@ -174,6 +176,8 @@ export function DesignsSidebar({ onSelect }: { onSelect?: () => void }) {
 /** The panel head's + on the Designs tab: a name, then the new design opens. */
 export function NewDesignButton() {
   const [open, setOpen] = useState(false);
+  // An older server cannot make one: the page says why instead.
+  if (useDesigns((s) => s.unsupported)) return null;
   return (
     <BoardNamePopover
       open={open}
@@ -216,7 +220,7 @@ const COVER_FRAMES = 3;
 
 /**
  * A design's first frames side by side, scaled to the tile: grey shapes of their size at once, the
- * frames themselves once the design is loaded (only when the cover is on screen).
+ * frames themselves once their pages are loaded (only when the cover is on screen, and only those frames).
  */
 export const DesignCover = memo(function DesignCover({
   design,
@@ -246,10 +250,14 @@ export const DesignCover = memo(function DesignCover({
   }, []);
   // Small tiles (the sidebar's) show one frame; the page's cards a few.
   const cover = design.cover.slice(0, size === 'xl' ? COVER_FRAMES : 1);
-  const full = useDesigns((s) => s.open[design.id]);
+  // The design itself when it is open anyway, else just the cover's frames.
+  const open = useDesigns((s) => s.open[design.id]);
+  const coverFrames = useDesigns((s) => s.covers[design.id]);
+  const full = open ?? coverFrames;
+  const sig = coverSig(design);
   useEffect(() => {
-    if (seen && cover.length && size !== 'md') void loadDesign(design.id);
-  }, [seen, design.id, cover.length, size]);
+    if (seen && sig) void loadCover(design);
+  }, [seen, sig]); // eslint-disable-line react-hooks/exhaustive-deps
   const pad = size === 'xl' ? 16 : 4;
   const gap = size === 'xl' ? 8 : 2;
   const totalW = cover.reduce((w, f) => w + f.width, 0);

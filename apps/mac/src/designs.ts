@@ -10,6 +10,7 @@ import type {
   CreateDesignRequest,
   DesignAssetResponse,
   DesignFrame,
+  DesignKit,
   DesignListResponse,
   DesignResponse,
   DesignSummary,
@@ -35,6 +36,16 @@ interface DesignsState {
   saving: number;
   /** Designs page: every design, yours, or others' shared with you (team server). Kept on this device. */
   scope: DesignsScope;
+  /** The conductor has no designs (an older server): the Designs pages say so instead of failing. */
+  unsupported: boolean;
+  /** Covers: only the few frames a cover shows, by design, and which versions of them (coverSig). */
+  covers: Record<string, DesignCoverFrames>;
+}
+
+export interface DesignCoverFrames {
+  sig: string;
+  frames: DesignFrame[];
+  kit: DesignKit;
 }
 
 export type DesignsScope = 'all' | 'mine' | 'shared';
@@ -48,7 +59,7 @@ function loadScope(): DesignsScope {
   }
 }
 
-let state: DesignsState = { list: null, open: {}, loading: {}, errors: {}, saving: 0, scope: loadScope() };
+let state: DesignsState = { list: null, open: {}, loading: {}, errors: {}, saving: 0, scope: loadScope(), covers: {}, unsupported: false };
 /** Bumped on a fresh start (reconnect): answers to older requests are dropped. */
 let epoch = 0;
 
@@ -89,6 +100,9 @@ export function designList(list: Record<string, DesignSummary> | null, me: strin
 
 export const frameCount = (n: number) => (n === 1 ? '1 frame' : `${n} frames`);
 
+/** What the Designs pages say on a conductor from before designs. */
+export const DESIGNS_NEED_UPDATE = 'Designs need a newer Crew server. Once it is updated, the designs you and the agents make show up here.';
+
 // ---------------------------------------------------------------------------
 // Loading
 
@@ -97,9 +111,12 @@ export function loadDesigns(): Promise<void> {
   listLoading ??= (async () => {
     const mine = epoch;
     try {
-      const r = await apiCall<DesignListResponse>('GET', '/api/designs');
+      const r = await apiRaw<DesignListResponse>('GET', '/api/designs');
       if (mine !== epoch) return;
-      set({ list: Object.fromEntries(r.designs.filter((d) => !d.archivedAt).map((d) => [d.id, d])) });
+      // Only a conductor from before designs has no such route.
+      if (r.status === 404) return set({ list: {}, unsupported: true });
+      if (r.status >= 400 || r.json.error) throw new Error(r.json.error ?? `HTTP ${r.status}`);
+      set({ list: Object.fromEntries(r.json.designs.filter((d) => !d.archivedAt).map((d) => [d.id, d])), unsupported: false });
     } catch (err) {
       // An older conductor without designs: an empty list, not an error on every page.
       if (mine === epoch && state.list === null) set({ list: {} });
@@ -126,6 +143,42 @@ export async function loadDesign(id: string, opts: { fresh?: boolean } = {}): Pr
   } catch (err) {
     if (mine !== epoch) return;
     set((s) => ({ loading: { ...s.loading, [id]: false }, errors: { ...s.errors, [id]: (err as Error).message } }));
+  }
+}
+
+/** Frames fetched for a cover: the most any cover shows, so every size shares one copy. */
+const COVER_FRAMES = 3;
+
+/** Which versions of which frames a cover shows: a cover is fetched again only when this changes. */
+export function coverSig(design: Pick<DesignSummary, 'cover'>): string {
+  return design.cover
+    .slice(0, COVER_FRAMES)
+    .map((c) => `${c.key}:${c.updatedAt}`)
+    .join(',');
+}
+
+const coversLoading = new Set<string>();
+/**
+ * The frames a cover shows, without the rest of the design: a library of long designs would
+ * otherwise load every page of every design, and reload a whole design whenever it changes.
+ */
+export async function loadCover(design: Pick<DesignSummary, 'id' | 'cover'>): Promise<void> {
+  const sig = coverSig(design);
+  const key = `${design.id}|${sig}`;
+  if (!sig || state.open[design.id] || state.covers[design.id]?.sig === sig || coversLoading.has(key)) return;
+  coversLoading.add(key);
+  const mine = epoch;
+  try {
+    const keys = design.cover.slice(0, COVER_FRAMES).map((c) => c.key);
+    const d = await apiCall<DesignResponse>('GET', `/api/designs/${encodeURIComponent(design.id)}?frames=${keys.map(encodeURIComponent).join(',')}`);
+    if (mine !== epoch) return;
+    // An older conductor sends every frame: only the cover's are kept.
+    const frames = d.frames.filter((f) => keys.includes(f.key));
+    set((s) => ({ covers: { ...s.covers, [design.id]: { sig, frames, kit: d.kit } } }));
+  } catch (err) {
+    console.warn('[designs] cover:', (err as Error).message);
+  } finally {
+    coversLoading.delete(key);
   }
 }
 
@@ -344,7 +397,7 @@ export function changeFrames(id: string, changes: FrameChange[]): Promise<boolea
         const theirs = r.json.frame;
         historyOf(id).forgetHtml(theirs ? [theirs.key] : keys);
         if (theirs) set((s) => (s.open[id] ? { open: { ...s.open, [id]: { ...s.open[id]!, frames: s.open[id]!.frames.map((f) => (f.key === theirs.key ? theirs : f)) } } } : {}));
-        toast({ title: 'An agent changed this frame meanwhile', description: theirs ? `${theirs.title} shows their version now.` : 'Their version is shown now.' });
+        toast({ title: 'This frame changed meanwhile', description: theirs ? `${theirs.title} shows the newer version now.` : 'The newer version is shown now.' });
         await loadDesign(id, { fresh: true });
         return false;
       }

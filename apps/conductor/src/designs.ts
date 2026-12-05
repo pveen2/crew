@@ -7,7 +7,8 @@
 // names carry a hash of their bytes, so a name never changes what it points at.
 //
 // Places on the artboard: a new frame goes to the right of the right-most frame of its row
-// (gap 96), or starts a new row under everything (gap 600, x = 0). A frame put again under its key
+// (gap 96), or starts a new row under everything (gap 600, x = 0), moved right past any frame in
+// the way (the owner may have dragged one there). A frame put again under its key
 // keeps its place, even one the owner moved. Moving or renaming a frame is not an html edit:
 // updatedBy and updatedAt change only with the html.
 
@@ -19,6 +20,7 @@ import {
   DESIGN_FILE,
   DESIGN_FRAME_KEY,
   DESIGN_LIMITS,
+  designRefs,
   type DesignAssetResponse,
   type DesignAuthor,
   type DesignFrame,
@@ -155,15 +157,28 @@ export function sniffDesignImage(buf: Buffer): string | undefined {
 
 type Box = Pick<DesignFrame, 'row' | 'x' | 'y' | 'width' | 'height'>;
 
-/** Where a new frame of `row` goes, among the frames already there. */
-export function placeFrame(frames: Box[], row: string): { x: number; y: number } {
+/**
+ * Where a new frame of `row` goes, among the frames already there: after the right-most frame of
+ * its row, or on a new row under everything. The owner may have dragged any frame into that space,
+ * so the spot moves right past every frame it would touch (FRAME_GAP clear) until it is free.
+ */
+export function placeFrame(frames: Box[], row: string, size: { width: number; height: number } = { width: 0, height: 0 }): { x: number; y: number } {
   const inRow = frames.filter((f) => f.row === row);
+  let at: { x: number; y: number };
   if (inRow.length) {
     const last = inRow.reduce((a, b) => (b.x + b.width > a.x + a.width ? b : a));
-    return { x: last.x + last.width + FRAME_GAP, y: last.y };
+    at = { x: last.x + last.width + FRAME_GAP, y: last.y };
+  } else if (!frames.length) return { x: 0, y: 0 };
+  else at = { x: 0, y: Math.max(...frames.map((f) => f.y + f.height)) + ROW_GAP };
+  // Each step passes one frame for good, so this ends within as many steps as there are frames.
+  for (let i = 0; i <= frames.length; i += 1) {
+    const hit = frames.find(
+      (f) => at.x < f.x + f.width + FRAME_GAP && at.x + size.width + FRAME_GAP > f.x && at.y < f.y + f.height + FRAME_GAP && at.y + size.height + FRAME_GAP > f.y,
+    );
+    if (!hit) break;
+    at = { x: hit.x + hit.width + FRAME_GAP, y: at.y };
   }
-  if (!frames.length) return { x: 0, y: 0 };
-  return { x: 0, y: Math.max(...frames.map((f) => f.y + f.height)) + ROW_GAP };
+  return at;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,10 +342,13 @@ export class Designs {
     return d ? this.summaryOf(d) : undefined;
   }
 
-  get(id: string): DesignResponse | undefined {
+  /** The design with its frames, or with `keys` only those (a cover needs a few, not every page). */
+  get(id: string, opts: { keys?: string[] } = {}): DesignResponse | undefined {
     const d = this.row(id);
     if (!d) return undefined;
-    return { ...this.summaryOf(d), frames: this.framesOf(id).map(({ position: _p, ...f }) => f), kit: this.deps.kit() };
+    const want = opts.keys ? new Set(opts.keys) : undefined;
+    const frames = this.framesOf(id).filter((f) => !want || want.has(f.key));
+    return { ...this.summaryOf(d), frames: frames.map(({ position: _p, ...f }) => f), kit: this.deps.kit() };
   }
 
   create(title: unknown, threadId: string): DesignSummary {
@@ -422,7 +440,7 @@ export class Designs {
             .run(f.row, f.title, f.width, f.height, f.html, 'agent', now, id, f.key);
           Object.assign(old, f);
         } else {
-          const at = placeFrame(frames, f.row);
+          const at = placeFrame(frames, f.row, f);
           position += 1;
           this.db
             .prepare(
@@ -571,7 +589,7 @@ export class Designs {
     const base = `${key.replace(/-copy(?:-\d+)?$/, '')}-copy`.slice(0, DESIGN_LIMITS.key - 4);
     let copy = base;
     for (let n = 2; taken.has(copy); n++) copy = `${base}-${n}`;
-    const at = placeFrame(frames, src.row);
+    const at = placeFrame(frames, src.row, src);
     const now = this.now();
     const position = Math.max(...frames.map((f) => f.position)) + 1;
     this.transaction(() => {
@@ -598,8 +616,10 @@ export class Designs {
 
   /** Every `assets/<file>` the html names must be one this design has. */
   private checkAssets(id: string, html: string): void {
-    const missing = [...html.matchAll(/(["'(,\s])assets\/([A-Za-z0-9][A-Za-z0-9._/-]*)/g)]
-      .map((m) => m[2]!)
+    // The same names designFrameDocument resolves, so a frame never names an image it cannot show.
+    const missing = designRefs(html)
+      .filter((ref) => ref.startsWith('assets/'))
+      .map((ref) => ref.slice('assets/'.length))
       .filter((file) => !this.assetPath(id, file));
     if (missing.length) {
       throw new DesignInputError(`${[...new Set(missing)].map((f) => `assets/${f}`).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not stored with this design. Upload ${missing.length === 1 ? 'it' : 'them'} first.`);
