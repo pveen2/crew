@@ -37,6 +37,14 @@ contextBridge.exposeInMainWorld('crewHost', {
     ipcRenderer.on('crew:page-notes-event', listener);
     return () => ipcRenderer.removeListener('crew:page-notes-event', listener);
   },
+  /** Image/video pinning on a page in a browser tab (page-pins.cjs): `id` is the tab's webContents id. */
+  pagePins: (id, cmd, arg) => ipcRenderer.invoke('crew:page-pins', id, cmd, arg),
+  /** What the page reports for pinning (hover, rect, leave, context); returns an unsubscribe. */
+  onPagePins: (cb) => {
+    const listener = (_e, id, events) => cb(id, events);
+    ipcRenderer.on('crew:page-pins-event', listener);
+    return () => ipcRenderer.removeListener('crew:page-pins-event', listener);
+  },
   /** A web link clicked in a thread, to ask where it opens (LinkPrompt.tsx); returns an unsubscribe. */
   onAskUrl: (cb) => {
     const listener = (_e, url) => cb(url);

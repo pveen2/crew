@@ -8,7 +8,7 @@ import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
 import { DocNotes } from './DocNotes';
-import { FILE_ATTR, PinLayer } from './Boards';
+import { FILE_ATTR, PinLayer, WebPinLayer } from './Boards';
 
 /** What every HTML document gets first: the Crew tokens and the document look. */
 const DOCUMENT_CSS = `${tokensCss}\n${documentCss}`;
@@ -137,6 +137,11 @@ function WebDoc({
   onAsked?: () => void;
 }) {
   const ref = useRef<WebviewElement>(null);
+  const frameBox = useRef<HTMLDivElement>(null);
+  const defaultBoard = useApp((s) => {
+    const t = s.threads[threadId];
+    return t?.board && !t.archived ? t.id : undefined;
+  });
   const notes = usePageNotes({ view: ref, threadId, tabId: doc.id, sessionId: askSessionId, active: !hidden, onSent: onAsked });
   // Load the first URL once; later navigation is the page's own, and `content` only remembers it.
   const [src] = useState(doc.content);
@@ -242,9 +247,10 @@ function WebDoc({
           onClick={() => void window.crewHost?.openExternal?.(pageUrl() || doc.content)}
         />
       </InlineStack>
-      <div className={`doc-frame web-frame${notes.commenting ? ' is-commenting' : ''}`}>
+      <div ref={frameBox} className={`doc-frame web-frame${notes.commenting ? ' is-commenting' : ''}`}>
         {/* allowpopups as a string: React drops `true` on an attribute it does not know. Popups become new tabs (main.cjs). */}
         <webview ref={ref} src={src} partition="persist:crew-browser" {...({ allowpopups: 'true' } as object)} />
+        <WebPinLayer view={ref} layer={frameBox} active={!hidden && !notes.commenting} defaultBoard={defaultBoard} />
         {notes.layer}
       </div>
     </div>
