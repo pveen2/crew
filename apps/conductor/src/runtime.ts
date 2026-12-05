@@ -52,7 +52,7 @@ import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts'
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
-import { CREATE_TOOLS, runCreateTool, type ToolResult } from './create-tools.ts';
+import { CREATE_TOOLS, createToolClashes, runCreateTool, type ToolResult } from './create-tools.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
@@ -473,6 +473,39 @@ function alwaysAskGrant(key: string): string {
   return `ask:${key}`;
 }
 
+/** What kind of approval a call needs: asks every time, spends money (Create), or a plain one. */
+export interface ApprovalKind {
+  alwaysAsk: boolean;
+  spends: boolean;
+}
+
+/**
+ * Whether the thread's grants already cover a call (`key` is `agent:tool`). A tool that asks every
+ * time is covered only by its own ask: grant. A call that spends money is covered only by a grant
+ * for that tool, never by an "approve everything" (`*`) made for something else.
+ */
+export function grantCovers(allowed: readonly string[], key: string, kind: ApprovalKind): boolean {
+  if (kind.alwaysAsk) return allowed.includes(alwaysAskGrant(key));
+  if (kind.spends) return allowed.includes(key);
+  return allowed.includes(key) || allowed.includes('*');
+}
+
+/**
+ * The grants to save when the owner approves `waiter` for the rest of the thread. Approve
+ * everything on a call that spends money also allows that tool by name: that prompt said it spends.
+ */
+export function grantsFor(always: 'tool' | 'all', waiter: { key: string } & ApprovalKind): string[] {
+  if (always === 'tool') return [waiter.alwaysAsk ? alwaysAskGrant(waiter.key) : waiter.key];
+  return waiter.spends ? ['*', waiter.key] : ['*'];
+}
+
+/** Whether a grant saved for `decided` also releases `other`, waiting in the same thread. */
+export function grantReleases(always: 'tool' | 'all', decided: { key: string } & ApprovalKind, other: { key: string } & ApprovalKind): boolean {
+  if (always === 'tool') return other.key === decided.key && other.alwaysAsk === decided.alwaysAsk && other.spends === decided.spends;
+  if (other.alwaysAsk) return false;
+  return !other.spends || (decided.spends && other.key === decided.key);
+}
+
 export class Runtime {
   private readonly running = new Map<string, RunningTurn>();
   /** Per session, the checkout's tree the last code_review that finished saw: open_pull_request opens nothing else. */
@@ -495,7 +528,7 @@ export class Runtime {
    * thread and `agent:tool` it asks for (so "Always allow" can clear the rest).
    * An entry is removed the moment it is settled.
    */
-  private readonly approvals = new Map<string, { settle: (approved: boolean) => void; threadId: string; key: string; alwaysAsk: boolean }>();
+  private readonly approvals = new Map<string, { settle: (approved: boolean) => void; threadId: string; key: string } & ApprovalKind>();
   private listeners = new Set<(msg: ServerMessage) => void>();
   private shuttingDown = false;
 
@@ -1841,7 +1874,7 @@ export class Runtime {
           .filter((a) => !a.isLead && !this.benchedIn(session.threadId).includes(a.name))
           .map((a) => ({ tool: subagentToolName(a.name), name: a.name, label: a.label, description: a.description }))
       : [];
-    const mediaModels = this.media.models();
+    const create = this.createFor(agent);
     const servers: Record<string, McpServerSpec> = {
       crew: {
         command: process.execPath,
@@ -1854,8 +1887,8 @@ export class Runtime {
           CREW_AGENT: agent.name,
           CREW_CAN_CODE: agent.permissions === 'code' ? '1' : '0',
           CREW_HAS_THEME: crew.config.code?.theme ? '1' : '0',
-          CREW_HAS_MEDIA: mediaModels.image.length > 0 ? '1' : '0',
-          CREW_HAS_VIDEO: mediaModels.video ? '1' : '0',
+          CREW_HAS_MEDIA: create.hasMedia ? '1' : '0',
+          CREW_HAS_VIDEO: create.hasVideo ? '1' : '0',
           CREW_TOOL_FILES: JSON.stringify(agent.tools.map((t) => t.file)),
           CREW_SUBAGENTS: JSON.stringify(subagents),
         },
@@ -2015,7 +2048,7 @@ export class Runtime {
         if (fresh) this.emit(session, turnId, { type: 'status', text: `Getting a fresh copy of ${crew.config.code?.repo ?? 'the code repo'}…` });
         await ensureCheckout(codeSettings(crew.config.code), session.workdir, session.id, title);
       }
-      const mediaModels = this.media.models();
+      const create = this.createFor(agent, true);
       translateAgent({
         crew,
         agent,
@@ -2023,8 +2056,8 @@ export class Runtime {
         workdir: session.workdir,
         canDelegate,
         benched: this.benchedIn(session.threadId),
-        hasMedia: mediaModels.image.length > 0,
-        hasVideo: mediaModels.video,
+        hasMedia: create.hasMedia,
+        hasVideo: create.hasVideo,
       });
       syncAttachments(session.threadId, session.workdir);
 
@@ -2228,7 +2261,10 @@ export class Runtime {
     }
 
     // Create asks for its own approvals: after its inputs are checked, and the owner's OK for what spends money.
-    if (CREATE_TOOLS.has(tool)) return this.createTool(session, agent, tool, args, signal);
+    if (CREATE_TOOLS.has(tool)) {
+      if (!this.createFor(agent).hasMedia) throw new Error(`${tool} is not available to the ${agent.label}.`);
+      return this.createTool(session, agent, tool, args, signal);
+    }
 
     await this.requireApproval(session, agent, tool, args, undefined, signal);
 
@@ -2411,7 +2447,7 @@ export class Runtime {
     input: Record<string, unknown>,
     toolDefault: 'user-approval' | undefined,
     signal: AbortSignal,
-    tool?: Pick<LoadedTool, 'approvalTitle' | 'alwaysAsk'>,
+    tool?: Partial<Pick<LoadedTool, 'approvalTitle' | 'alwaysAsk'>> & { spends?: boolean },
   ): Promise<void> {
     const decision = agent.def.approval?.({ toolName, input, agent: agent.name }) ?? toolDefault ?? (tool?.alwaysAsk ? 'user-approval' : undefined);
     if (!decision) return;
@@ -2419,11 +2455,12 @@ export class Runtime {
     // The owner allowed this agent's tool, or everything ('*'), earlier in the thread.
     // A tool that asks every time is only covered by a grant made for that tool itself, saved
     // under its own key: a plain grant (from before it asked every time) never covers it.
+    // A call that spends money is not covered by an earlier "approve everything" either.
     const key = `${agent.name}:${toolName}`;
     if (signal.aborted) throw new Error('The call was cancelled.');
     const alwaysAsk = tool?.alwaysAsk === true;
-    const allowed = this.store.allowedTools(session.threadId);
-    if (alwaysAsk ? allowed.includes(alwaysAskGrant(key)) : allowed.includes(key) || allowed.includes('*')) return;
+    const spends = tool?.spends === true;
+    if (grantCovers(this.store.allowedTools(session.threadId), key, { alwaysAsk, spends })) return;
 
     const turnId = this.running.get(session.id)?.turnId ?? null;
     let shown = JSON.stringify(input, null, 2);
@@ -2457,7 +2494,7 @@ export class Runtime {
         this.approvals.delete(item.id);
         resolve(ok);
       };
-      this.approvals.set(item.id, { settle, threadId: session.threadId, key, alwaysAsk });
+      this.approvals.set(item.id, { settle, threadId: session.threadId, key, alwaysAsk, spends });
       if (signal.aborted) settle(false);
       else signal.addEventListener('abort', () => settle(false), { once: true });
     });
@@ -2487,14 +2524,15 @@ export class Runtime {
       throw new Error('This tool asks every time: allow it on its own, not with approve all.');
     }
     // Save the grant first: if that fails, nothing has been released yet.
-    if (approved && always) this.store.allowTool(waiter.threadId, always === 'all' ? '*' : waiter.alwaysAsk ? alwaysAskGrant(waiter.key) : waiter.key);
+    if (approved && always) for (const grant of grantsFor(always, waiter)) this.store.allowTool(waiter.threadId, grant);
     this.joinThread(waiter.threadId, [by]);
     waiter.settle(approved);
     const resolved = this.resolveInbox(inboxId) ?? item;
     if (approved && always) {
       for (const [id, other] of [...this.approvals]) {
-        // A grant covers only calls of the same kind: a plain tool grant never releases an ask-every-time call.
-        if (other.threadId !== waiter.threadId || (always === 'tool' ? other.key !== waiter.key || other.alwaysAsk !== waiter.alwaysAsk : other.alwaysAsk)) continue;
+        // A grant covers only calls of the same kind: a plain tool grant never releases an ask-every-time
+        // call, and approve everything never releases another tool's call that spends money.
+        if (other.threadId !== waiter.threadId || !grantReleases(always, waiter, other)) continue;
         if (!this.approvals.has(id)) continue; // settled meanwhile
         other.settle(true);
         this.resolveInbox(id);
@@ -2662,6 +2700,21 @@ export class Runtime {
   // -------------------------------------------------------------------------
   // Built-in Create for agents (create-tools.ts)
 
+  /**
+   * Whether the agent gets Create's tools: the server has an image model, and none of the agent's
+   * own tools/*.ts has the same name (the team's tool wins; two tools of one name would stop the bridge).
+   */
+  private createFor(agent: LoadedAgent, warn = false): { hasMedia: boolean; hasVideo: boolean } {
+    const models = this.media.models();
+    if (!models.image.length) return { hasMedia: false, hasVideo: false };
+    const clashes = createToolClashes(agent.tools.map((t) => t.name));
+    if (clashes.length) {
+      if (warn) console.warn(`[create] ${agent.name} has its own ${clashes.join(', ')}: Crew's Create tools are off for this agent.`);
+      return { hasMedia: false, hasVideo: false };
+    }
+    return { hasMedia: true, hasVideo: models.video };
+  }
+
   private createTool(session: SessionRow, agent: LoadedAgent, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const thread = this.store.thread(session.threadId);
     return runCreateTool(
@@ -2673,9 +2726,16 @@ export class Runtime {
         syncAttachments,
         // Spending waits for the owner (Allow for this thread covers the rest of it), like any tool that costs money.
         approve: (input, spends) =>
-          this.requireApproval(session, agent, tool, input, spends ? 'user-approval' : undefined, signal, spends ? { approvalTitle: () => spends.title } : undefined),
+          this.requireApproval(session, agent, tool, input, spends ? 'user-approval' : undefined, signal, spends ? { approvalTitle: () => spends.title, spends: true } : undefined),
       },
-      { threadId: session.threadId, workdir: session.workdir, board: Boolean(thread?.board), canReadDrafts: agent.permissions === 'draft', by: thread?.createdBy ?? null },
+      {
+        threadId: session.threadId,
+        workdir: session.workdir,
+        board: Boolean(thread?.board),
+        canReadDrafts: agent.permissions === 'draft',
+        by: thread?.createdBy ?? null,
+        sessionId: session.id,
+      },
       tool,
       args,
       signal,

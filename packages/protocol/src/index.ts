@@ -555,6 +555,8 @@ export interface MediaItem {
   boardId?: string;
   /** The chat thread this generation belongs to (shown inline in the thread's chat feed). */
   threadId?: string;
+  /** Made by an agent: its session in the thread (that agent's chat shows it too). */
+  sessionId?: string;
   saved: boolean;
   /** Team server: who asked for it. */
   by?: string;

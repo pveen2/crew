@@ -10,9 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { ModelReference, ProductsResponse } from '@crew/protocol';
-import { runCreateTool, type CreateToolContext, type CreateToolDeps } from './create-tools.ts';
+import { createToolClashes, runCreateTool, type CreateToolContext, type CreateToolDeps } from './create-tools.ts';
 import { Media } from './media.ts';
-import type { Runtime } from './runtime.ts';
+import type { ResolvedGenerationReferences } from './references.ts';
+import { grantCovers, grantReleases, grantsFor, type Runtime } from './runtime.ts';
 import { startServer } from './server.ts';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -30,7 +31,17 @@ const hangingFetch = ((_url: unknown, init?: RequestInit) =>
 const THREAD = 't_chat1';
 const OTHER = 't_other';
 
-function setup(opts: { fetcher?: typeof fetch; board?: boolean; canReadDrafts?: boolean; deny?: boolean } = {}) {
+function setup(
+  opts: {
+    fetcher?: typeof fetch;
+    board?: boolean;
+    canReadDrafts?: boolean;
+    deny?: boolean;
+    sessionId?: string;
+    resolveReferences?: () => Promise<ResolvedGenerationReferences>;
+    onApprove?: () => void;
+  } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'crew-create-tools-'));
   const attachments = join(root, 'attachments');
   const workdir = join(root, 'work');
@@ -54,6 +65,7 @@ function setup(opts: { fetcher?: typeof fetch; board?: boolean; canReadDrafts?: 
     env: { OPENAI_API_KEY: 'test-key' },
     fetcher: opts.fetcher ?? okFetch,
     dir: join(root, 'media'),
+    ...(opts.resolveReferences ? { resolveReferences: opts.resolveReferences } : {}),
   });
   const approvals: Array<{ input: Record<string, unknown>; spends?: { title: string } }> = [];
   const synced: string[] = [];
@@ -70,9 +82,17 @@ function setup(opts: { fetcher?: typeof fetch; board?: boolean; canReadDrafts?: 
     approve: async (input, spends) => {
       approvals.push({ input, ...(spends ? { spends } : {}) });
       if (opts.deny && spends) throw new Error('The owner denied generate_image.');
+      if (spends) opts.onApprove?.();
     },
   };
-  const ctx: CreateToolContext = { threadId: THREAD, workdir, board: Boolean(opts.board), canReadDrafts: Boolean(opts.canReadDrafts), by: 'owner@example.com' };
+  const ctx: CreateToolContext = {
+    threadId: THREAD,
+    workdir,
+    board: Boolean(opts.board),
+    canReadDrafts: Boolean(opts.canReadDrafts),
+    by: 'owner@example.com',
+    ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+  };
   return {
     media,
     deps,
@@ -97,7 +117,7 @@ const parse = (r: unknown) => {
 
 describe('Create tools for agents', () => {
   it('generate_image asks before spending, makes the images in this thread, copies them into attachments and returns them inline', async () => {
-    const t = setup();
+    const t = setup({ sessionId: 's_specialist' });
     try {
       const signal = new AbortController().signal;
       const r = parse(await runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'A bottle on sand', count: 2, aspectRatio: '1:1', source: 'attachments/photo.png' }, signal));
@@ -115,6 +135,8 @@ describe('Create tools for agents', () => {
         const saved = t.media.item(item.id)!;
         assert.equal(saved.threadId, THREAD);
         assert.equal(saved.boardId, undefined);
+        // The agent's own chat shows it too (a specialist's, when a specialist made it).
+        assert.equal(saved.sessionId, 's_specialist');
       }
       assert.deepEqual(t.synced, [THREAD]);
       assert.equal(t.media.list({ thread: THREAD }).items.length, 2);
@@ -177,6 +199,88 @@ describe('Create tools for agents', () => {
       await assert.rejects(run('drafts/../../attachments/t_other/secret.png'), /inside drafts/);
       const r = parse(await run('drafts/mock.png'));
       assert.equal(r.json.items[0]?.status, 'ready');
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('refuses a drafts/ folder that is a link to somewhere else', async () => {
+    const t = setup({ canReadDrafts: true });
+    try {
+      rmSync(join(t.workdir, 'drafts'), { recursive: true });
+      // drafts/ itself points at another thread's attachments: its files must not pass as drafts.
+      symlinkSync(join(t.attachments, OTHER), join(t.workdir, 'drafts'));
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'drafts/secret.png' }, new AbortController().signal), /inside drafts/);
+      assert.equal(t.approvals.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('checks the size of drafts/ images before asking, and reads them only after the owner said yes', async () => {
+    const big = (mb: number) => Buffer.concat([PNG_BYTES, Buffer.alloc(Math.round(mb * 1048576))]);
+    let t = setup({ canReadDrafts: true });
+    try {
+      writeFileSync(join(t.workdir, 'drafts', 'a.png'), big(9.5));
+      writeFileSync(join(t.workdir, 'drafts', 'b.png'), big(9.5));
+      writeFileSync(join(t.workdir, 'drafts', 'huge.png'), big(10.5));
+      const run = (args: Record<string, unknown>) => runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', ...args }, new AbortController().signal);
+      await assert.rejects(run({ source: 'drafts/huge.png' }), /larger than 10 MB/);
+      await assert.rejects(run({ source: 'drafts/a.png', references: ['drafts/b.png'] }), /more than 18 MB together/);
+      assert.equal(t.approvals.length, 0);
+    } finally {
+      t.cleanup();
+    }
+    // Removed while the owner decided: it was not read before, so the call fails instead of using it.
+    t = setup({ canReadDrafts: true, onApprove: () => rmSync(join(t.workdir, 'drafts', 'mock.png')) });
+    try {
+      writeFileSync(join(t.workdir, 'drafts', 'mock.png'), PNG_BYTES);
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'drafts/mock.png' }, new AbortController().signal), /not found/);
+      assert.equal(t.approvals.length, 1);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('stopped while products are looked up (after the owner said yes): nothing reaches the provider', async () => {
+    let fetches = 0;
+    const counting = (async (...a: Parameters<typeof fetch>) => {
+      fetches += 1;
+      return okFetch(...a);
+    }) as typeof fetch;
+    const stop = new AbortController();
+    const t = setup({
+      fetcher: counting,
+      resolveReferences: async () => {
+        // The owner presses Stop while the packshots load.
+        stop.abort(new Error('stopped'));
+        return { modelImages: [], modelNames: [], productImages: [], productCards: [], productNames: [] };
+      },
+    });
+    try {
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'Bottle', products: ['gid://shopify/Product/1'] }, stop.signal), /stopped/);
+      assert.equal(t.approvals.length, 1);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fetches, 0);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('stopped while the owner was asked: nothing is started', async () => {
+    let fetches = 0;
+    const counting = (async (...a: Parameters<typeof fetch>) => {
+      fetches += 1;
+      return okFetch(...a);
+    }) as typeof fetch;
+    const stop = new AbortController();
+    const t = setup({ fetcher: counting, onApprove: () => stop.abort(new Error('stopped')) });
+    try {
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'Bottle' }, stop.signal), /stopped/);
+      assert.equal(fetches, 0);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
     } finally {
       t.cleanup();
     }
@@ -267,5 +371,40 @@ describe('Create over HTTP', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('Create and the approvals of a thread', () => {
+  const plain = { alwaysAsk: false, spends: false };
+  const spends = { alwaysAsk: false, spends: true };
+  const ask = { alwaysAsk: true, spends: false };
+
+  it('an earlier "approve everything" does not cover a call that spends money', () => {
+    assert.equal(grantCovers(['*'], 'lead:save_artifact', plain), true);
+    assert.equal(grantCovers(['*'], 'lead:generate_image', spends), false);
+    assert.equal(grantCovers(['*', 'lead:generate_image'], 'lead:generate_image', spends), true);
+    assert.equal(grantCovers(['lead:generate_image'], 'designer:generate_image', spends), false);
+    assert.equal(grantCovers(['*', 'lead:post'], 'lead:post', ask), false);
+  });
+
+  it('approve everything on a spending prompt allows that tool by name, and releases only its own waiting calls', () => {
+    assert.deepEqual(grantsFor('all', { key: 'lead:generate_image', ...spends }), ['*', 'lead:generate_image']);
+    assert.deepEqual(grantsFor('all', { key: 'lead:save_artifact', ...plain }), ['*']);
+    assert.deepEqual(grantsFor('tool', { key: 'lead:generate_image', ...spends }), ['lead:generate_image']);
+    const image = { key: 'lead:generate_image', ...spends };
+    const derive = { key: 'lead:derive_media', ...spends };
+    const save = { key: 'lead:save_artifact', ...plain };
+    assert.equal(grantReleases('all', save, image), false);
+    assert.equal(grantReleases('all', save, save), true);
+    assert.equal(grantReleases('all', image, derive), false);
+    assert.equal(grantReleases('all', image, { ...image }), true);
+    assert.equal(grantReleases('all', image, save), true);
+    assert.equal(grantReleases('tool', image, { ...image }), true);
+    assert.equal(grantReleases('tool', image, derive), false);
+  });
+
+  it("a team's own tool named like a Create tool turns Create off for that agent instead of clashing", () => {
+    assert.deepEqual(createToolClashes(['current_time', 'generate_image']), ['generate_image']);
+    assert.deepEqual(createToolClashes(['current_time']), []);
   });
 });

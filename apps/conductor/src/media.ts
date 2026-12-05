@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS media_jobs (
   product_names TEXT,
   board_id TEXT,
   thread_id TEXT,
+  session_id TEXT,
   created_by TEXT,
   created_at INTEGER NOT NULL
 );
@@ -112,6 +113,8 @@ interface Job {
   sourceId?: string;
   boardId?: string;
   threadId?: string;
+  /** The agent's session that asked for it (its chat shows the result). */
+  sessionId?: string;
   by: string | null;
   /** In memory only, while it runs: the images to work from. */
   source?: ImageRef;
@@ -123,6 +126,12 @@ interface Job {
   productNames?: string[];
   /** A video change or upscale continues this interaction. */
   interactionId?: string;
+}
+
+/** For a request an agent makes: its turn's stop, and its session (whose chat shows the result). */
+export interface StartOptions {
+  signal?: AbortSignal;
+  sessionId?: string;
 }
 
 export interface MediaDeps {
@@ -171,6 +180,7 @@ export class Media {
     if (!cols.has('model_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN model_names TEXT');
     if (!cols.has('product_names')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN product_names TEXT');
     if (!cols.has('thread_id')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN thread_id TEXT');
+    if (!cols.has('session_id')) this.db.exec('ALTER TABLE media_jobs ADD COLUMN session_id TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS media_jobs_thread ON media_jobs(thread_id, created_at)');
   }
 
@@ -214,7 +224,7 @@ export class Media {
     const page = jobs.slice(0, PAGE_JOBS);
     if (!page.length) return { items: [], more: false, cursor: null };
     const items = this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.session_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.deleted = 0 ${match} AND m.job_id IN (${page.map(() => '?').join(',')})
        ORDER BY j.created_at DESC, j.id DESC, m.idx`,
       ...page.map((j) => j.id as string),
@@ -232,7 +242,7 @@ export class Media {
 
   item(id: string): MediaItem | undefined {
     const r = this.one(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.session_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.id = ? AND m.deleted = 0`,
       id,
     );
@@ -251,8 +261,11 @@ export class Media {
   // -------------------------------------------------------------------------
   // Making
 
-  /** Starts `count` images from a prompt; they come back pending and are told about as they finish. */
-  async generate(req: GenerateImagesRequest, by: string | null): Promise<MediaItem[]> {
+  /**
+   * Starts `count` images from a prompt; they come back pending and are told about as they finish.
+   * `signal`: the caller gave up (a stopped agent turn): nothing is sent to the provider after it.
+   */
+  async generate(req: GenerateImagesRequest, by: string | null, opts: StartOptions = {}): Promise<MediaItem[]> {
     const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
     if (!prompt) fail('Describe the image you want.');
     const model = this.checkModel(req.model);
@@ -280,6 +293,8 @@ export class Media {
     const sourceId = req.source && 'media' in req.source ? String(req.source.media) : undefined;
     const boardId = this.checkBoard(req.board);
     const threadId = this.checkThread(req.thread) ?? boardId;
+    // Stopped while the references were looked up: nothing is started, nothing is spent.
+    checkSignal(opts.signal);
     return this.start(
       {
         kind: 'image',
@@ -291,6 +306,7 @@ export class Media {
         sourceId,
         boardId,
         threadId,
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         by,
         source,
         references,
@@ -305,12 +321,14 @@ export class Media {
   }
 
   /** Variations, an upscale or a video from an image; a change or upscale of a video. */
-  derive(id: string, req: DeriveMediaRequest, by: string | null): MediaItem[] {
+  derive(id: string, req: DeriveMediaRequest, by: string | null, opts: StartOptions = {}): MediaItem[] {
+    checkSignal(opts.signal);
     const from = this.item(id);
     if (!from || from.status !== 'ready') fail('That image is not ready (or no longer there).');
     const src = from!;
     const boardId = this.checkBoard(req.board);
     const threadId = this.checkThread(req.thread) ?? boardId;
+    const sessionId = opts.sessionId || undefined;
     const prompt = String(req.prompt ?? '').trim().slice(0, MAX_PROMPT);
     const bytes = () => {
       const f = this.file(src.id);
@@ -335,6 +353,7 @@ export class Media {
             sourceId: src.id,
             boardId,
             threadId,
+            sessionId,
             by,
             source: bytes(),
             references: [],
@@ -349,7 +368,7 @@ export class Media {
         if (!VIDEO_RATIOS.includes(aspectRatio)) fail('A video is 9:16 or 16:9.');
         const durationSeconds = Number(req.durationSeconds ?? 6);
         if (!(VIDEO_SECONDS as readonly number[]).includes(durationSeconds)) fail('A video is 4, 6, 8 or 10 seconds.');
-        return this.start({ kind: 'video', task: 'video', prompt, model: 'gemini-omni', aspectRatio, durationSeconds, sound: req.sound === true, resolution: '720p', sourceId: src.id, boardId, threadId, by, source: bytes(), references: [] }, 1);
+        return this.start({ kind: 'video', task: 'video', prompt, model: 'gemini-omni', aspectRatio, durationSeconds, sound: req.sound === true, resolution: '720p', sourceId: src.id, boardId, threadId, sessionId, by, source: bytes(), references: [] }, 1);
       }
       case 'video-change':
       case 'video-upscale': {
@@ -372,6 +391,7 @@ export class Media {
             sourceId: src.id,
             boardId,
             threadId,
+            sessionId,
             by,
             references: [],
             interactionId: interactionId!,
@@ -473,8 +493,8 @@ export class Media {
     const now = Date.now();
     this.db
       .prepare(
-        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, model_names, product_names, board_id, thread_id, created_by, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO media_jobs (id, kind, task, prompt, model, aspect_ratio, image_size, duration_seconds, sound, resolution, source_id, refs, model_names, product_names, board_id, thread_id, session_id, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -493,6 +513,7 @@ export class Media {
         job.productNames?.length ? JSON.stringify(job.productNames) : null,
         job.boardId ?? null,
         job.threadId ?? null,
+        job.sessionId ?? null,
         job.by?.toLowerCase() ?? null,
         now,
       );
@@ -668,7 +689,7 @@ export class Media {
 
   private itemsOf(jobId: string): MediaItem[] {
     return this.all(
-      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.created_by
+      `SELECT m.*, j.kind, j.task, j.prompt, j.model, j.aspect_ratio, j.image_size, j.duration_seconds, j.sound, j.resolution, j.source_id, j.refs, j.model_names, j.product_names, j.board_id, j.thread_id, j.session_id, j.created_by
        FROM media m JOIN media_jobs j ON j.id = m.job_id WHERE m.job_id = ? AND m.deleted = 0 ORDER BY m.idx`,
       jobId,
     ).map((r) => withPoster(this.db, toItem(r)));
@@ -680,6 +701,11 @@ export class Media {
   private one(sql: string, ...params: SQLInputValue[]): Row | undefined {
     return this.db.prepare(sql).get(...params) as Row | undefined;
   }
+}
+
+/** A caller that gave up before anything started: it is told so, and nothing is started. */
+function checkSignal(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new MediaError('Cancelled.');
 }
 
 function checkRatio(r: unknown): AspectRatio {
@@ -740,6 +766,7 @@ function toItem(r: Row): MediaItem {
     ...(products ? { products } : {}),
     ...(r.board_id ? { boardId: r.board_id as string } : {}),
     ...(r.thread_id || r.board_id ? { threadId: (r.thread_id ?? r.board_id) as string } : {}),
+    ...(r.session_id ? { sessionId: r.session_id as string } : {}),
     saved: Boolean(r.saved),
     ...(r.created_by ? { by: r.created_by as string } : {}),
     createdAt: Number(r.created_at),

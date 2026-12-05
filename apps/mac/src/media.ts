@@ -82,12 +82,13 @@ export function mediaOf(items: Record<string, MediaItem>, filter: MediaFilter): 
 /**
  * Generations belonging to a thread, grouped by request in chronological order (oldest first):
  * on a board, the ones made for it (from its Generate composer or by its agent); in a chat, the
- * ones its agents made.
+ * ones its agents made. With `sessionId`: only the ones that agent's session made (a specialist's chat).
  */
-export function threadMediaBatches(items: Record<string, MediaItem>, threadId: string): MediaBatch[] {
+export function threadMediaBatches(items: Record<string, MediaItem>, threadId: string, sessionId?: string): MediaBatch[] {
   const byJob = new Map<string, MediaItem[]>();
   for (const item of Object.values(items)) {
     if ((item.boardId ?? item.threadId) !== threadId) continue;
+    if (sessionId && item.sessionId !== sessionId) continue;
     const list = byJob.get(item.jobId);
     if (list) list.push(item);
     else byJob.set(item.jobId, [item]);
@@ -104,7 +105,10 @@ export function threadMediaBatches(items: Record<string, MediaItem>, threadId: s
 /** Per thread loaded below: asked for as a board or as a chat (reloaded the same way). */
 const scopes = new Map<string, 'board' | 'thread'>();
 
-/** Loads the generation history of one board, or one chat thread, so its chat feed shows past runs. */
+/** A thread's history is read a page at a time; past this many pages the oldest stay unloaded. */
+const THREAD_PAGES = 40;
+
+/** Loads the generation history of one board, or one chat thread (all of it), so its chat feed shows past runs. */
 export async function loadThreadMedia(threadId: string, opts: { fresh?: boolean; board?: boolean } = {}): Promise<void> {
   if (!threadId || state.boardLoading[threadId] || (state.boardLoaded[threadId] && !opts.fresh)) return;
   const scope = opts.board ? 'board' : 'thread';
@@ -112,13 +116,16 @@ export async function loadThreadMedia(threadId: string, opts: { fresh?: boolean;
   set((s) => ({ boardLoading: { ...s.boardLoading, [threadId]: true } }));
   const mine = epoch;
   try {
-    const q = new URLSearchParams({ [scope]: threadId });
-    const r = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
-    if (mine !== epoch) return;
+    let before: string | null = null;
+    for (let page = 0; page < THREAD_PAGES; page += 1) {
+      const q: URLSearchParams = new URLSearchParams({ [scope]: threadId, ...(before ? { before } : {}) });
+      const r: MediaListResponse = await apiCall<MediaListResponse>('GET', `/api/media?${q}`);
+      if (mine !== epoch) return;
+      set((s) => ({ items: mergePage(s.items, r.items), models: r.models, counts: r.counts }));
+      before = r.more ? r.cursor : null;
+      if (!before) break;
+    }
     set((s) => ({
-      items: mergePage(s.items, r.items),
-      models: r.models,
-      counts: r.counts,
       boardLoaded: { ...s.boardLoaded, [threadId]: true },
       boardLoading: { ...s.boardLoading, [threadId]: false },
     }));

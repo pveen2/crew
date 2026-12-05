@@ -43,6 +43,8 @@ const HAS_VIDEO = process.env.CREW_HAS_VIDEO === '1';
 resolveTeamImportsFrom(import.meta.url);
 
 const TOOL_FILES = JSON.parse(process.env.CREW_TOOL_FILES ?? '[]') as string[];
+/** The agent's own tools by name: one of Crew's optional tools with the same name is left out (the team's wins). */
+const TEAM_TOOLS = new Set(TOOL_FILES.map((f) => basename(f, '.ts')));
 const SUBAGENTS = JSON.parse(process.env.CREW_SUBAGENTS ?? '[]') as Array<{ tool: string; name: string; label: string; description: string }>;
 
 interface ToolImage {
@@ -226,8 +228,17 @@ server.registerTool(
   forward('read_artifact'),
 );
 
+/** Register one of Crew's optional tools unless the agent has its own tool of that name (the MCP SDK refuses a second one). */
+const registerUnlessTeamHas: typeof server.registerTool = ((name: string, config: never, cb: never) => {
+  if (TEAM_TOOLS.has(name)) {
+    console.error(`crew bridge: the agent's own tool "${name}" replaces Crew's.`);
+    return undefined;
+  }
+  return server.registerTool(name, config, cb);
+}) as typeof server.registerTool;
+
 if (HAS_MEDIA) {
-  server.registerTool(
+  registerUnlessTeamHas(
     'list_create_options',
     {
       description:
@@ -241,7 +252,7 @@ if (HAS_MEDIA) {
     forward('list_create_options'),
   );
 
-  server.registerTool(
+  registerUnlessTeamHas(
     'generate_image',
     {
       description:
@@ -265,7 +276,7 @@ if (HAS_MEDIA) {
     forward('generate_image'),
   );
 
-  server.registerTool(
+  registerUnlessTeamHas(
     'derive_media',
     {
       description:
@@ -288,7 +299,7 @@ if (HAS_MEDIA) {
     forward('derive_media'),
   );
 
-  server.registerTool(
+  registerUnlessTeamHas(
     'inspect_media',
     {
       description: 'Inspect an existing Create image by its m_... id: returns the image inline so you can check fidelity, text, packaging or artifacts, and ensures it is available in attachments/.',

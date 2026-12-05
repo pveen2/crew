@@ -1853,14 +1853,20 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
   const mediaItems = useMedia((s) => s.items);
   // The lead's chat shows what was made in Create for this thread: on a board from its Generate
   // composer or its agent, in a chat by its agents (asked to make images, they make them here).
+  // A specialist's chat shows what that specialist made.
   const onLead = session?.depth === 0;
   const isBoard = Boolean(thread?.board);
   const onBoardLead = isBoard && onLead;
+  const mediaSession = session && !onLead ? session.id : undefined;
+  const hasSession = Boolean(session);
   useEffect(() => {
-    if (onLead) void loadThreadMedia(threadId, { board: isBoard });
-  }, [onLead, isBoard, threadId]);
-  const boardPins = useMemo(() => (onBoardLead ? pinsOf(events) : []), [onBoardLead, events]);
-  const boardBatches = useMemo(() => (onLead ? threadMediaBatches(mediaItems, threadId) : []), [onLead, mediaItems, threadId]);
+    if (hasSession) void loadThreadMedia(threadId, { board: isBoard });
+  }, [hasSession, isBoard, threadId]);
+  const boardPins = useMemo(() => (isBoard ? pinsOf(events) : []), [isBoard, events]);
+  const boardBatches = useMemo(
+    () => (onLead || mediaSession ? threadMediaBatches(mediaItems, threadId, mediaSession) : []),
+    [onLead, mediaSession, mediaItems, threadId],
+  );
   const timeline = useMemo(() => {
     const entries: Array<
       | { kind: 'item'; item: Item; itemIndex: number; ts: number }
@@ -2139,7 +2145,7 @@ export function ThreadView({ threadId, sessionId }: { threadId: string; sessionI
                       thread={thread}
                       batch={entry.batch}
                       pins={boardPins}
-                      onEdit={isBoard ? handleEditBoardMedia : undefined}
+                      onEdit={onBoardLead ? handleEditBoardMedia : undefined}
                       onChat={handleChatBoardMedia}
                     />
                   );

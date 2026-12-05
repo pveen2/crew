@@ -4,7 +4,7 @@
 // thread's attachments/ folder (so every agent in the thread can use them), and returned inline so
 // the agent can look at them before it answers.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import type { DeriveMediaRequest, GenerateImagesRequest, MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, ProductsResponse, ModelReference } from '@crew/protocol';
 import type { Media } from './media.ts';
@@ -20,13 +20,20 @@ export type ToolResult = string | { text: string; images?: ToolImage[] };
 /** The Crew tools that make or show Create media. */
 export const CREATE_TOOLS = new Set(['list_create_options', 'generate_image', 'derive_media', 'inspect_media']);
 
+/** The agent's own tools (tools/<name>.ts) named like a Create tool: then the team's wins and Create is off for that agent. */
+export function createToolClashes(toolNames: readonly string[]): string[] {
+  return toolNames.filter((n) => CREATE_TOOLS.has(n));
+}
+
 /** Images bigger than this are not sent inline (model APIs cap an image at about 5 MB of base64). */
 const MAX_INLINE_IMAGE_BYTES = 3.5 * 1024 * 1024;
 /** At most this many images, and bytes, inline in one answer. */
 const MAX_INLINE_IMAGES = 4;
 const MAX_INLINE_TOTAL_BYTES = 10 * 1024 * 1024;
-/** A drafts/ image an agent works from. */
-const MAX_DRAFT_BYTES = 10 * 1024 * 1024;
+/** One image an agent works from (as Create allows). */
+const MAX_REF_BYTES = 10 * 1024 * 1024;
+/** All the images of one request together (as Create allows: Google takes up to 20 MB). */
+const MAX_REFS_TOTAL = 18 * 1024 * 1024;
 
 const OUT_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -66,6 +73,8 @@ export interface CreateToolContext {
   canReadDrafts: boolean;
   /** Who the results are made for (the thread's owner). */
   by: string | null;
+  /** The agent's session: its chat shows what it made. */
+  sessionId?: string;
 }
 
 export async function runCreateTool(
@@ -150,46 +159,90 @@ export function sniffImageMime(buf: Buffer): string | undefined {
   return undefined;
 }
 
+/** An image the agent named, checked; its bytes are read only by `load`, once the owner said yes. */
+export interface CheckedImage {
+  bytes: number;
+  load(): MediaRef;
+}
+
 /**
  * An image the agent names: a Create id (m_...), a file in this thread's attachments/ (also a
  * board's pins), or, for an agent that writes drafts, a file in its drafts/ folder. Nothing else:
  * no other thread's files, and nothing outside drafts/.
  */
-export function resolveImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw: string): MediaRef {
+export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw: string): CheckedImage {
   const value = raw.trim();
   if (!value) throw new Error('An image reference cannot be empty.');
+  const sized = (bytes: number, load: () => MediaRef): CheckedImage => {
+    if (bytes > MAX_REF_BYTES) throw new Error(`"${value}" is larger than ${MAX_REF_BYTES / 1048576} MB.`);
+    return { bytes, load };
+  };
   if (/^m_[\w-]+$/.test(value)) {
-    if (!deps.media.item(value)) throw new Error(`Create item "${value}" was not found.`);
-    return { media: value };
+    const item = deps.media.item(value);
+    if (!item) throw new Error(`Create item "${value}" was not found.`);
+    return sized(item.size ?? 0, () => ({ media: value }));
   }
   const att = /^(?:\.\/)?(?:attachments\/)?([\w][\w.-]*)$/.exec(value);
   if (att) {
     const file = att[1]!;
-    if (!deps.attachmentFile(ctx.threadId, file)) throw new Error(`"${value}" is not in this thread's attachments/.`);
-    return { thread: ctx.threadId, file };
+    const found = deps.attachmentFile(ctx.threadId, file);
+    if (!found) throw new Error(`"${value}" is not in this thread's attachments/.`);
+    return sized(found.data.length, () => ({ thread: ctx.threadId, file }));
   }
   const draft = /^(?:\.\/)?drafts\/(.+)$/.exec(value);
   if (draft) {
     if (!ctx.canReadDrafts) throw new Error('You have no drafts/ folder. Use an attachments/<file> path or a Create id (m_...).');
-    const draftsDir = join(ctx.workdir, 'drafts');
-    let root: string;
-    let target: string;
-    try {
-      root = realpathSync(draftsDir);
-      target = realpathSync(join(draftsDir, draft[1]!));
-    } catch {
-      throw new Error(`"${value}" was not found.`);
-    }
-    if (!target.startsWith(root + sep)) throw new Error(`"${value}" must stay inside drafts/.`);
-    const st = statSync(target);
-    if (!st.isFile()) throw new Error(`"${value}" is not a file.`);
-    if (st.size > MAX_DRAFT_BYTES) throw new Error(`"${value}" is larger than ${MAX_DRAFT_BYTES / 1048576} MB.`);
-    const data = readFileSync(target);
-    const mime = sniffImageMime(data);
-    if (!mime) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
-    return { upload: { name: basename(target), mime, data: data.toString('base64') } };
+    const rel = draft[1]!;
+    const first = draftFile(ctx, rel, value);
+    if (!sniffImageMime(readHead(first.path))) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
+    return sized(first.size, () => {
+      // Read now, after the owner's OK, and checked again: the file may have changed meanwhile.
+      const { path, size } = draftFile(ctx, rel, value);
+      if (size > MAX_REF_BYTES) throw new Error(`"${value}" is larger than ${MAX_REF_BYTES / 1048576} MB.`);
+      const data = readFileSync(path);
+      const mime = sniffImageMime(data);
+      if (!mime) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
+      return { upload: { name: basename(path), mime, data: data.toString('base64') } };
+    });
   }
-  throw new Error(`Image "${value}" was not found. Use attachments/<file> from this thread, a Create id (m_...), or drafts/<file>.`);
+  throw new Error(`Image "${value}" was not found. Use attachments/<file> from this thread, a Create id (m_...), or drafts/<path>.`);
+}
+
+/**
+ * A file inside the agent's drafts/ folder. The folder is found from the session's own folder and
+ * must be a real folder there (not a link to somewhere else); the file, links followed, must stay in it.
+ */
+function draftFile(ctx: CreateToolContext, rel: string, value: string): { path: string; size: number } {
+  let target: string;
+  try {
+    const draftsDir = join(realpathSync(ctx.workdir), 'drafts');
+    const dir = lstatSync(draftsDir);
+    if (dir.isSymbolicLink() || !dir.isDirectory() || realpathSync(draftsDir) !== draftsDir) throw new Error(`"${value}" must stay inside drafts/.`);
+    target = realpathSync(join(draftsDir, rel));
+    if (!target.startsWith(draftsDir + sep)) throw new Error(`"${value}" must stay inside drafts/.`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code) throw new Error(`"${value}" was not found.`);
+    throw err;
+  }
+  const st = statSync(target);
+  if (!st.isFile()) throw new Error(`"${value}" is not a file.`);
+  return { path: target, size: st.size };
+}
+
+/** The first bytes of a file, enough to tell its image type. */
+function readHead(path: string): Buffer {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(12);
+    return buf.subarray(0, readSync(fd, buf, 0, 12, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Stopped while the owner was asked: nothing is sent. */
+function checkStopped(signal: AbortSignal): void {
+  if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('The call was cancelled.');
 }
 
 async function resolveProductIds(deps: CreateToolDeps, raw: unknown): Promise<string[]> {
@@ -249,9 +302,13 @@ async function generateImage(deps: CreateToolDeps, ctx: CreateToolContext, args:
   if (!models.image.length || !models.defaultImage) throw new Error('Create is not set up on this server (no image model key).');
   const prompt = str(args.prompt);
   if (!prompt) throw new Error('Describe the image in `prompt`.');
-  // Checked before the owner is asked: an approval for a call that then fails is wasted.
-  const source = str(args.source) ? resolveImageRef(deps, ctx, str(args.source)!) : undefined;
-  const references = Array.isArray(args.references) ? args.references.map((r) => resolveImageRef(deps, ctx, String(r ?? ''))) : [];
+  // Checked before the owner is asked (an approval for a call that then fails is wasted), but not
+  // read yet: nothing big is held while the owner decides.
+  const source = str(args.source) ? checkImageRef(deps, ctx, str(args.source)!) : undefined;
+  const references = Array.isArray(args.references) ? args.references.map((r) => checkImageRef(deps, ctx, String(r ?? ''))) : [];
+  if ([...(source ? [source] : []), ...references].reduce((n, r) => n + r.bytes, 0) > MAX_REFS_TOTAL) {
+    throw new Error(`Those images are more than ${MAX_REFS_TOTAL / 1048576} MB together. Use fewer or smaller ones.`);
+  }
   const productIds = await resolveProductIds(deps, args.products);
   const modelIds = resolveModelIds(deps, args.models);
   const model = str(args.model) ?? models.defaultImage;
@@ -259,23 +316,25 @@ async function generateImage(deps: CreateToolDeps, ctx: CreateToolContext, args:
   const count = typeof args.count === 'number' && Number.isFinite(args.count) ? Math.trunc(args.count) : 1;
   const aspectRatio = (str(args.aspectRatio) ?? '4:5') as MediaRatio;
   const imageSize = str(args.imageSize) as MediaImageSize | undefined;
+  const label = models.image.find((m) => m.id === model)?.label ?? model;
+  const what = `${count === 1 ? '1 image' : `${count} images`}, ${aspectRatio}${imageSize && imageSize !== '1K' ? `, ${imageSize}` : ''}, ${label}`;
+  await deps.approve(args, { title: `Spends money: ${source ? 'edit' : 'generate'} ${what}: ${snip(prompt)}` });
+  checkStopped(signal);
   const req: GenerateImagesRequest = {
     prompt,
     model,
     aspectRatio,
     ...(imageSize ? { imageSize } : {}),
     count,
-    ...(source ? { source } : {}),
-    ...(references.length ? { references } : {}),
+    ...(source ? { source: source.load() } : {}),
+    ...(references.length ? { references: references.map((r) => r.load()) } : {}),
     ...(productIds.length ? { productIds } : {}),
     ...(modelIds.length ? { modelIds } : {}),
     thread: ctx.threadId,
     ...(ctx.board ? { board: ctx.threadId } : {}),
   };
-  const label = models.image.find((m) => m.id === model)?.label ?? model;
-  const what = `${count === 1 ? '1 image' : `${count} images`}, ${aspectRatio}${imageSize && imageSize !== '1K' ? `, ${imageSize}` : ''}, ${label}`;
-  await deps.approve(args, { title: `Spends money: ${source ? 'edit' : 'generate'} ${what}: ${snip(prompt)}` });
-  return waitAndAnswer(deps, ctx, await deps.media.generate(req, ctx.by), signal);
+  // The signal goes along: stopped while products are looked up, nothing reaches the provider.
+  return waitAndAnswer(deps, ctx, await deps.media.generate(req, ctx.by, { signal, ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}) }), signal);
 }
 
 async function deriveMedia(deps: CreateToolDeps, ctx: CreateToolContext, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
@@ -308,7 +367,8 @@ async function deriveMedia(deps: CreateToolDeps, ctx: CreateToolContext, args: R
               ? `a ${req.resolution ?? '1080p'} video upscale`
               : task;
   await deps.approve(args, { title: `Spends money: ${what} of ${snip(from.prompt || mediaId, 70)}` });
-  return waitAndAnswer(deps, ctx, deps.media.derive(mediaId, req, ctx.by), signal);
+  checkStopped(signal);
+  return waitAndAnswer(deps, ctx, deps.media.derive(mediaId, req, ctx.by, { signal, ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}) }), signal);
 }
 
 function inspectMedia(deps: CreateToolDeps, ctx: CreateToolContext, args: Record<string, unknown>): ToolResult {
