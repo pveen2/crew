@@ -28,6 +28,8 @@ import {
   toWorld,
   unresolveRefs,
   zoomAt,
+  designFileRefs,
+  OUTSIDE_MISS_MS,
 } from './design-canvas.ts';
 
 const frame = (key: string, row: string, x: number, y: number, width = 100, height = 200): DesignFrame => ({
@@ -156,6 +158,10 @@ test('file names map to their API paths, and nothing else does', () => {
   assert.equal(designFilePath('d_1', 'kit/fonts/a b.woff2'), '/api/designs/d_1/kit/fonts/a%20b.woff2');
   assert.equal(designFilePath('d_1', 'kit/../secret'), null);
   assert.equal(designFilePath('d_1', 'other/x.png'), null);
+  // A web image goes through the conductor's checked route; a plain http or local address nowhere.
+  assert.equal(designFilePath('d_1', 'https://cdn.example.com/a.jpg?w=1&h=2'), '/api/designs/d_1/image?url=https%3A%2F%2Fcdn.example.com%2Fa.jpg%3Fw%3D1%26h%3D2');
+  assert.equal(designFilePath('d_1', 'http://cdn.example.com/a.jpg'), null);
+  assert.equal(designFilePath('d_1', 'file:///etc/hosts'), null);
   assert.equal(designZipName('Spring ads: v2!'), 'spring-ads-v2.zip');
   assert.equal(designZipName('***'), 'design.zip');
 });
@@ -164,8 +170,9 @@ test('a frame drawn in the app loads no nested frames, plugins or local files', 
   const doc = canvasFrameDocument({ width: 100, height: 100, html: '<img src="assets/a.png"><iframe src="file:///etc/hosts"></iframe>' }, { css: '' }, (r) => `blob:x/${r}`);
   // The policy is the first thing in the page, before any of the frame's own markup.
   assert.ok(doc.startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`));
-  for (const rule of ["default-src 'none'", "frame-src 'none'", "object-src 'none'", "script-src 'none'", 'img-src blob: data: https:']) assert.ok(CANVAS_FRAME_CSP.includes(rule), rule);
-  assert.doesNotMatch(CANVAS_FRAME_CSP, /file:|'self'/);
+  for (const rule of ["default-src 'none'", "frame-src 'none'", "object-src 'none'", "script-src 'none'", 'img-src blob: data:;', 'media-src blob: data:;']) assert.ok(CANVAS_FRAME_CSP.includes(rule), rule);
+  // Nothing straight from the web either: web images come through the conductor as blob: URLs.
+  assert.doesNotMatch(CANVAS_FRAME_CSP, /file:|'self'|https?:/);
   assert.match(doc, /src="blob:x\/assets\/a\.png"/);
 });
 
@@ -178,7 +185,7 @@ test('a style the toolbar changed keeps naming its image: Chromium\'s writing, s
     `<p style="background: url(&quot;${blob}&quot;) no-repeat; color: rgb(47, 91, 234);">B</p>`;
   // A stand-in for the frame's document: frameHtml clones the body, drops contenteditable, reads innerHTML.
   const editable = [{ removeAttribute: (name: string) => assert.equal(name, 'contenteditable') }];
-  const doc = { body: { cloneNode: () => ({ querySelectorAll: () => editable, innerHTML: serialised.replace(' contenteditable="true"', '') }) } } as unknown as Document;
+  const doc = { body: { cloneNode: () => ({ querySelectorAll: () => editable, hasAttribute: () => false, innerHTML: serialised.replace(' contenteditable="true"', '') }) } } as unknown as Document;
   const saved = frameHtml(doc, new Map([[blob, 'assets/x-0123456789ab.png']]));
   assert.equal(saved, serialised.replace(' contenteditable="true"', '').split(blob).join('assets/x-0123456789ab.png'));
   assert.deepEqual(designRefs(saved), ['assets/x-0123456789ab.png']);
@@ -260,8 +267,20 @@ test("a teammate's edit of a frame drops my html undo for it, keeps my moves, an
   const elsewhere = framesChangedElsewhere(before, after, isOwn, new Set(['c']));
   assert.deepEqual(elsewhere.sort(), ['a', 'd', 'e']);
   h.forgetHtml(elsewhere);
-  // Undo now goes past a's text edit (it would overwrite the teammate) to my delete, my b edit, then a's move.
-  assert.deepEqual([h.undo()?.label, h.undo()?.label, h.undo()?.label, h.canUndo], ['Delete', 'Edit text', 'Move', false]);
+  // Undo: my delete, my b edit, then where a's text edit was (it would overwrite the teammate) only a
+  // marker, which says so and is used up, then a's move.
+  const steps = [h.undo(), h.undo(), h.undo(), h.undo()].map((s) => `${s?.label}${s?.dropped ? ' (dropped)' : ''}`);
+  assert.deepEqual([...steps, h.canUndo], ['Delete', 'Edit text', 'Edit text (dropped)', 'Move', false]);
+  // Redo brings back what was undone, never the marker.
+  assert.deepEqual([h.redo()?.label, h.redo()?.label, h.redo()?.label, h.canRedo], ['Move', 'Edit text', 'Delete', false]);
+  // Several steps dropped in a row leave one marker; an owner already told (a refused undo) leaves none.
+  const g = new DesignHistory();
+  for (const html of ['1', '2', '3']) g.push({ label: 'Edit text', before: [{ key: 'a', html: '0' }], after: [{ key: 'a', html }] });
+  g.forgetHtml(['a']);
+  assert.deepEqual([g.undo()?.dropped, g.canUndo], [true, false]);
+  g.push({ label: 'Edit text', before: [{ key: 'a', html: '0' }], after: [{ key: 'a', html: '1' }] });
+  g.forgetHtml(['a'], false);
+  assert.equal(g.canUndo, false);
   // The first load has nothing to compare with; an unchanged state changes nothing.
   assert.deepEqual(framesChangedElsewhere(undefined, after, isOwn), []);
   assert.deepEqual(framesChangedElsewhere(new Map([['a', 30]]), [{ key: 'a', updatedAt: 30 }], isOwn), []);
@@ -365,6 +384,13 @@ test('artboard shortcuts act only with the focus in the design (or nowhere), nev
   assert.equal(isArtboardKeyTarget(el('.pane-design'), doc), true);
   assert.equal(isArtboardKeyTarget(el(), doc), false, 'a sidebar row');
   assert.equal(isArtboardKeyTarget(el('.pane-design', '.pane-chat-beside'), doc), false, 'the chat beside the design');
+  // Focus on the page itself: the artboard's only when the last press was on the design (or a toast's Undo, or a button gone since).
+  const pressed = (...inside: string[]) => ({ ...el(...inside), isConnected: true }) as unknown as Element;
+  assert.equal(isArtboardKeyTarget(doc.body, doc, pressed('.pane-design')), true);
+  assert.equal(isArtboardKeyTarget(doc.body, doc, pressed('.cr-toast')), true);
+  assert.equal(isArtboardKeyTarget(doc.body, doc, pressed('.pane-chat-beside')), false, "a click on the chat's messages");
+  assert.equal(isArtboardKeyTarget(doc.body, doc, pressed()), false, "the sidebar's empty space");
+  assert.equal(isArtboardKeyTarget(doc.body, doc, { ...el('.pane-chat-beside'), isConnected: false } as unknown as Element), true, 'the chat closed by its own button');
 });
 
 test('the artboard draws no nested page of any kind', () => {
@@ -376,4 +402,90 @@ test('the artboard draws no nested page of any kind', () => {
   assert.doesNotMatch(doc, /<iframe|<object|<embed|<frame/);
   assert.match(doc, /<p>a<\/p><p>fb<\/p>/);
   assert.match(doc, /child-src 'none'/);
+});
+
+test('web images: drawn from blob: URLs the conductor fetched, saved as their own https address again', () => {
+  const web = 'https://cdn.example.com/a.jpg?w=1200&h=600';
+  const css = 'https://cdn.example.com/bg "1".png';
+  const html = `<style>.hero{background:url("${css.replace(/"/g, '\\"')}")}</style><img src="${web.replace(/&/g, '&amp;')}" srcset="${web.replace(/&/g, '&amp;')} 1x"><a href="https://example.com/page">link</a><img src="assets/hero.jpg">`;
+  // Images only: a link is not fetched.
+  assert.deepEqual(designFileRefs(html).sort(), ['assets/hero.jpg', css, web].sort());
+  const files = new Map([
+    [web, 'blob:app/1'],
+    [css, 'blob:app/2'],
+    ['assets/hero.jpg', 'blob:app/3'],
+  ]);
+  const doc = canvasFrameDocument({ width: 100, height: 100, html }, { css: `body{background:url(${'https://cdn.example.com/kit.png'})}` }, (r) => files.get(r));
+  assert.match(doc, /<img src="blob:app\/1" srcset="blob:app\/1 1x">/);
+  assert.match(doc, /url\("blob:app\/2"\)/);
+  // One that could not be had keeps its address, which the frame's policy does not load: a broken image, no request.
+  assert.match(doc, /url\(https:\/\/cdn\.example\.com\/kit\.png\)/);
+  assert.doesNotMatch(CANVAS_FRAME_CSP, /https:/);
+  // The owner edits the frame: the page's body, as Chromium writes it, goes back to what is stored.
+  const names = new Map([...files].map(([ref, url]) => [url, ref]));
+  const body = doc.slice(doc.indexOf('<body>') + 6, doc.indexOf('</body>')).replace(/&(?!amp;)/g, '&amp;');
+  const saved = unresolveRefs(body, names);
+  assert.doesNotMatch(saved, /blob:/);
+  assert.equal(saved, html);
+  // Edited again, the save stays the same: no address drifts.
+  assert.equal(unresolveRefs(resolveAgain(saved, files), names), html);
+});
+
+/** A saved frame drawn again, as the canvas would (its body only). */
+function resolveAgain(html: string, files: Map<string, string>): string {
+  const doc = canvasFrameDocument({ width: 1, height: 1, html }, { css: '' }, (r) => files.get(r));
+  return doc.slice(doc.indexOf('<body>') + 6, doc.indexOf('</body>'));
+}
+
+test('a web image that cannot be had is not fetched again on every redraw, but is tried again after a while', async () => {
+  let now = 1000;
+  const fetched: string[] = [];
+  const cache = new DesignFileCache({
+    fetch: async (path) => {
+      fetched.push(path);
+      if (path.includes('dead')) throw new Error('HTTP 502: Could not get it');
+      return new Blob([path]);
+    },
+    createUrl: (b) => `blob:${fetched.length}`,
+    revokeUrl: () => undefined,
+    later: () => undefined,
+    now: () => now,
+  });
+  const dead = 'https://cdn.example.com/dead.jpg';
+  for (let i = 0; i < 20; i++) assert.equal(await cache.get('s', 'g_1', dead, 'k1'), undefined);
+  assert.equal(fetched.length, 1);
+  now += OUTSIDE_MISS_MS + 1;
+  assert.equal(await cache.get('s', 'g_1', dead, 'k1'), undefined);
+  assert.equal(fetched.length, 2);
+  // A good one is fetched once, through the conductor, and reads back as its address.
+  const good = await cache.get('s', 'g_1', 'https://cdn.example.com/ok.jpg', 'k1');
+  assert.equal(fetched.at(-1), '/api/designs/g_1/image?url=https%3A%2F%2Fcdn.example.com%2Fok.jpg');
+  assert.equal(cache.names.get(good!.url), 'https://cdn.example.com/ok.jpg');
+  // A stored file's own failure (not a 404) is still tried again at once, as before.
+  assert.equal(await cache.get('s', 'g_1', 'assets/dead.png', 'k1'), undefined);
+  assert.equal(await cache.get('s', 'g_1', 'assets/dead.png', 'k1'), undefined);
+  assert.equal(fetched.filter((p) => p.includes('assets/dead')).length, 2);
+});
+
+test('a frame made from a page with a body class and style draws them on <body>, and an edit saves the wrapper again', () => {
+  const stored =
+    '<style>body{padding:120px}body.theme-dark h1{color:#f2c14e}</style>\n<div data-crew-body class="theme-dark" style="background:url(&quot;assets/bg.png&quot;);color:#f4efe6">\n<h1>Grown slowly</h1>\n<p>Hi</p>\n</div>';
+  const doc = canvasFrameDocument({ width: 1440, height: 2400, html: stored }, { css: '' }, (r) => (r === 'assets/bg.png' ? 'blob:app/9' : undefined));
+  // The page's own body rules apply: the class and the style are the body's.
+  assert.match(doc, /<body data-crew-body class="theme-dark" style="background:url\(&quot;blob:app\/9&quot;\);color:#f4efe6"><style>body\{padding:120px\}/);
+  assert.doesNotMatch(doc, /<div data-crew-body/);
+  // The editor's save: the body as Chromium hands it over, wrapped again, with the stored names.
+  const inner = doc.slice(doc.indexOf('>', doc.indexOf('<body')) + 1, doc.indexOf('</body>'));
+  const attrs = [
+    { name: 'data-crew-body', value: '' },
+    { name: 'class', value: 'theme-dark' },
+    { name: 'style', value: 'background:url("blob:app/9");color:#f4efe6' },
+  ];
+  const body = { querySelectorAll: () => [], hasAttribute: (n: string) => n === 'data-crew-body', attributes: attrs, innerHTML: inner };
+  const saved = frameHtml({ body: { cloneNode: () => body } } as unknown as Document, new Map([['blob:app/9', 'assets/bg.png']]));
+  assert.equal(saved, stored);
+  // A frame that is not one wrapper (text after it, or another attribute) is drawn as it is.
+  for (const html of [`${stored}<p>after</p>`, '<div data-crew-body onclick="x()" class="a">x</div>']) {
+    assert.match(canvasFrameDocument({ width: 10, height: 10, html }, { css: '' }, () => undefined), /<body>(<style>[^]*?<\/style>\n)?<div data-crew-body/);
+  }
 });

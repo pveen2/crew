@@ -7,9 +7,9 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
 import type { CreateDesignRequest, DesignAssetResponse, DesignFrame, DesignKit, DesignListResponse, DesignResponse, DesignSummary, UpdateDesignRequest } from '@crew/protocol';
-import { designRefs } from '@crew/protocol';
+import { designOutsideImages, designRefs } from '@crew/protocol';
 import { apiCall, apiRaw, conductorUrl, fetchBlob, getState, loadThread } from './store';
-import { DesignFileCache } from './design-canvas';
+import { DesignFileCache, designFileRefs } from './design-canvas';
 import { DesignSync, type DesignHistory, type HistoryStep } from './design-sync';
 
 export type { FrameChange } from './design-sync';
@@ -351,13 +351,19 @@ export async function uploadDesignAsset(id: string, blob: Blob, name: string): P
 // Files frames name
 
 const fileCache = new DesignFileCache({
-  fetch: fetchBlob,
+  // A web image is fetched by the conductor only while a frame it stores names it: one an undo just
+  // brought back is asked for once that save is through.
+  fetch: async (path) => {
+    const web = /^\/api\/designs\/([^/?]+)\/image\?/.exec(path);
+    if (web) await sync.idle(decodeURIComponent(web[1]!));
+    return fetchBlob(path);
+  },
   createUrl: (blob) => URL.createObjectURL(blob),
   revokeUrl: (url) => URL.revokeObjectURL(url),
   later: (fn, ms) => void window.setTimeout(fn, ms),
 });
 
-/** Every blob: URL handed out, back to the name it stands for (to save frames with their names). */
+/** Every blob: URL handed out, back to the name (or web address) it stands for, to save frames with their names. */
 export const fileUrls: ReadonlyMap<string, string> = fileCache.names;
 
 /** A frame's file, fetched signed in once, with its blob: URL. */
@@ -387,7 +393,7 @@ function pruneDesignFiles(designId: string): void {
       const kit = open?.kit ?? cover?.kit;
       if (!kit) return;
       const texts = [...(open?.frames ?? []).map((f) => f.html), ...(cover?.frames ?? []).map((f) => f.html)];
-      fileCache.prune(designId, new Set([...designRefs(kit.css, 'css'), ...texts.flatMap((t) => designRefs(t))]), kit.version);
+      fileCache.prune(designId, new Set([...designFileRefs(kit.css, 'css'), ...texts.flatMap((t) => designFileRefs(t))]), kit.version);
     }, 5000),
   );
 }
@@ -397,11 +403,21 @@ export async function designFileUrl(designId: string, ref: string, kitVersion: s
   return (await designFile(designId, ref, kitVersion))?.url;
 }
 
-/** The addresses for every file the given frames' html and the kit name; ones that fail are left out. */
-export async function resolveDesignFiles(designId: string, html: string[], kit: Pick<DesignKit, 'css' | 'version'>): Promise<Map<string, string>> {
-  const refs = [...new Set([...designRefs(kit.css, 'css'), ...html.flatMap((t) => designRefs(t))])];
+/**
+ * The addresses for every file the given frames' html and the kit name; ones that fail are left out.
+ * `stored`: only the design's and the kit's own files, not the web images (which can take the
+ * conductor seconds to fetch, and need not hold up the rest of the artboard).
+ */
+export async function resolveDesignFiles(designId: string, html: string[], kit: Pick<DesignKit, 'css' | 'version'>, which: 'stored' | 'all' = 'all'): Promise<Map<string, string>> {
+  const names = (text: string, kind?: 'css') => (which === 'stored' ? designRefs(text, kind) : designFileRefs(text, kind));
+  const refs = [...new Set([...names(kit.css, 'css'), ...html.flatMap((t) => names(t))])];
   const urls = await Promise.all(refs.map((r) => designFileUrl(designId, r, kit.version)));
   return new Map(refs.flatMap((r, i) => (urls[i] ? [[r, urls[i]!] as const] : [])));
+}
+
+/** Whether frames or the kit draw any image from the web. */
+export function drawsWebImages(html: string[], kit: Pick<DesignKit, 'css'>): boolean {
+  return designOutsideImages(kit.css, 'css').length > 0 || html.some((t) => designOutsideImages(t).length > 0);
 }
 
 function dataUrl(blob: Blob): Promise<string> {
@@ -413,21 +429,11 @@ function dataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** A file as a data: URL, for a page that has to carry everything with it (an export). */
+/**
+ * A file as a data: URL, for a page that has to carry everything with it (an export): web images
+ * too, the same bytes the artboard shows (the export window never reaches the network).
+ */
 export async function designFileDataUrl(designId: string, ref: string, kitVersion: string): Promise<string | undefined> {
   const blob = (await designFile(designId, ref, kitVersion))?.blob;
   return blob ? dataUrl(blob) : undefined;
-}
-
-/**
- * An image from the web a frame draws, as a data: URL for an export: fetched by the conductor with
- * the same checks as its renders (the export window never reaches the network). Throws, naming the
- * image, when it cannot be had: an export never quietly leaves a hole where the artboard shows one.
- */
-export async function outsideImageDataUrl(designId: string, url: string): Promise<string> {
-  try {
-    return await dataUrl(await fetchBlob(`/api/designs/${encodeURIComponent(designId)}/image?url=${encodeURIComponent(url)}`));
-  } catch (err) {
-    throw new Error(`The image ${url} could not be had for the export (${(err as Error).message}).`);
-  }
 }

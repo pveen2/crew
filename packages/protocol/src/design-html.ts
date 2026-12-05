@@ -474,3 +474,63 @@ export function withoutNestedPages(html: string): string {
   }
   return at ? out + html.slice(at) : html;
 }
+
+// ---------------------------------------------------------------------------
+// A page's <body> inside a frame
+
+/** Attributes of a page's <body> a frame keeps, on its <div data-crew-body> wrapper. */
+export const CREW_BODY_ATTRS = new Set(['class', 'style', 'id', 'dir', 'lang']);
+
+/** The <style> elements (with blank text and comments between them) html starts with, and the rest. */
+export function splitLeadingStyles(html: string): { styles: string; rest: string } {
+  const tokens = tokenizeHtml(html);
+  let end = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (t.type === 'comment' || (t.type === 'text' && !html.slice(t.start, t.end).trim())) continue;
+    if (t.type !== 'start' || t.name !== 'style') break;
+    let j = i + 1;
+    if (tokens[j]?.type === 'raw') j++;
+    const close = tokens[j];
+    if (close?.type !== 'end' || close.name !== 'style') break;
+    end = close.end;
+    i = j;
+  }
+  return { styles: html.slice(0, end).trim(), rest: html.slice(end) };
+}
+
+/**
+ * A frame made from a page whose <body> had a class or a style: its <style> blocks, then one
+ * <div data-crew-body> wrapper holding the body's content and those attributes. Null for any other
+ * frame (or a wrapper with attributes a body would not have).
+ */
+export function liftCrewBody(html: string): { styles: string; attrs: { name: string; value: string }[]; inner: string } | null {
+  if (!html.includes('data-crew-body')) return null;
+  const { styles, rest } = splitLeadingStyles(html);
+  const tokens = tokenizeHtml(rest);
+  const blank = (t: HtmlToken) => t.type === 'comment' || (t.type === 'text' && !rest.slice(t.start, t.end).trim());
+  let i = 0;
+  while (i < tokens.length && blank(tokens[i]!)) i++;
+  const open = tokens[i];
+  if (open?.type !== 'start' || open.name !== 'div' || !open.attrs.some((a) => a.name === 'data-crew-body')) return null;
+  if (open.attrs.some((a) => a.name !== 'data-crew-body' && !CREW_BODY_ATTRS.has(a.name))) return null;
+  let depth = 1;
+  let k = i + 1;
+  for (; k < tokens.length; k++) {
+    const t = tokens[k]!;
+    if (t.type === 'start' && t.name === 'div') depth++;
+    else if (t.type === 'end' && t.name === 'div' && --depth === 0) break;
+  }
+  if (k >= tokens.length || tokens.slice(k + 1).some((t) => !blank(t))) return null;
+  return {
+    styles,
+    attrs: open.attrs.filter((a) => a.name !== 'data-crew-body').map((a) => ({ name: a.name, value: a.value })),
+    inner: rest.slice(open.end, tokens[k]!.start),
+  };
+}
+
+/** The frame form of a page's body: its leading <style> blocks, then the wrapper with the body's attributes around the rest. */
+export function wrapCrewBody(styles: string, attrs: readonly { name: string; value: string }[], inner: string): string {
+  const wrapper = `<div data-crew-body${attrs.map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`).join('')}>\n${inner.trim()}\n</div>`;
+  return styles.trim() ? `${styles.trim()}\n${wrapper}` : wrapper;
+}

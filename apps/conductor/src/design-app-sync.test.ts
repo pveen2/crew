@@ -126,6 +126,36 @@ describe("The app's undo never writes over a teammate", () => {
     }
   });
 
+  it("tells me when ⌘Z reaches a text edit a teammate's change took out of the history, and undoes my move after it", async () => {
+    const s = setup();
+    try {
+      const d = s.designs.create('D', 't_1');
+      s.designs.putFrames(d.id, [frame('a', '<p>agent</p>')]);
+      await s.sync.load(d.id);
+      await s.sync.commit(d.id, { label: 'Edit text', before: [{ key: 'a', html: '<p>agent</p>' }], after: [{ key: 'a', html: '<p>mine</p>' }] });
+      await s.sync.commit(d.id, { label: 'Move', before: [{ key: 'a', x: 0, y: 0 }], after: [{ key: 'a', x: 300, y: 0 }] });
+      // A teammate rewrites the frame, and I hear of it.
+      const now = s.designs.frame(d.id, 'a')!;
+      s.designs.ownerEdit(d.id, { frames: [{ key: 'a', html: '<p>teammate</p>', baseUpdatedAt: now.updatedAt }] });
+      s.deliver();
+      await s.idle();
+      assert.deepEqual(s.told, []);
+      // ⌘Z: my move goes back (it does not touch their html). ⌘Z again: told, and nothing of theirs changes.
+      assert.equal(await s.sync.replay(d.id, true), true);
+      assert.equal(s.designs.frame(d.id, 'a')!.x, 0);
+      assert.equal(await s.sync.replay(d.id, true), false);
+      assert.deepEqual(s.told, ['Cannot undo that']);
+      assert.equal(s.designs.frame(d.id, 'a')!.html, '<p>teammate</p>');
+      assert.equal(s.sync.history(d.id).canUndo, false);
+      // Redo brings back the move only.
+      assert.equal(await s.sync.replay(d.id, false), true);
+      assert.equal(s.designs.frame(d.id, 'a')!.x, 300);
+      assert.equal(s.sync.history(d.id).canRedo, false);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   it("does not take off a copy a teammate changed, whether I have heard of their change or not", async () => {
     const s = setup();
     try {

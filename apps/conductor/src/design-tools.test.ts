@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { designRefs, resolveDesignRefs, type DesignSummary } from '@crew/protocol';
+import { designFrameDocument, designRefs, resolveDesignRefs, type DesignSummary } from '@crew/protocol';
 import { defaultKit } from '@crew/sdk/design-kit';
 import { DESIGN_TOOLS, designGuide, designToolClashes, frameToPage, pageMeta, pageToFrameHtml, runDesignTool, withoutScripts, type DesignToolDeps } from './design-tools.ts';
 import { Store } from './db.ts';
@@ -65,6 +65,18 @@ describe('Pages to frames', () => {
     assert.equal(pageToFrameHtml(withScript), '<style>.x{color:red}</style><p class="x">Hi</p>');
     assert.throws(() => pageToFrameHtml(page.replace('<link rel="stylesheet" href="kit/kit.css">', '<link rel="stylesheet" href="https://fonts.example.com/a.css">')), /put these styles in the page/);
     assert.equal(pageToFrameHtml('<p>fragment</p><script>x</script>'), '<p>fragment</p>');
+  });
+
+  it('a page body with a class and style: saved back on <body>, put again unchanged, drawn with them on <body>', () => {
+    const page = '<!doctype html><html><head><style>body{padding:120px}body.theme-dark h1{color:#f2c14e}</style></head><body class="theme-dark" style="background:#13221b"><h1>Grown</h1></body></html>';
+    const html = pageToFrameHtml(page);
+    assert.equal(html, '<style>body{padding:120px}body.theme-dark h1{color:#f2c14e}</style>\n<div data-crew-body class="theme-dark" style="background:#13221b">\n<h1>Grown</h1>\n</div>');
+    // get_design saveTo: the page's body has them again, so it looks right opened on its own.
+    const saved = frameToPage({ key: 'landing', row: 'Landing', title: 'Landing', width: 1440, height: 2400, html });
+    assert.match(saved, /<body class="theme-dark" style="background:#13221b">\n<style>body\{padding:120px\}/);
+    assert.equal(pageToFrameHtml(saved), html);
+    // Every place that draws the frame (render, artboard, export) puts them on <body>, where the page's rules match.
+    assert.match(designFrameDocument({ width: 1440, height: 2400, html }, { css: '' }), /<body data-crew-body class="theme-dark" style="background:#13221b"><style>body\{padding:120px\}[^<]*<\/style>\n<h1>Grown<\/h1><\/body>/);
   });
 
   it('reads a body to its last </body>, and drops scripts the way a browser reads them', () => {

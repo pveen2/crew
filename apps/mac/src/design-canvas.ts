@@ -4,7 +4,7 @@
 // frames store. Frames are placed freely; rows only come back with Tidy up.
 
 import type { DesignFrame, DesignKit, DesignKitChoice } from '@crew/protocol';
-import { DESIGN_LIMITS, designFrameDocument, withoutNestedPages } from '@crew/protocol';
+import { CREW_BODY_ATTRS, DESIGN_LIMITS, designFrameDocument, designOutsideImages, designRefs, mapHtmlUrls, resolveOutsideImages, splitLeadingStyles, withoutNestedPages, wrapCrewBody } from '@crew/protocol';
 
 export const FRAME_GAP = 96;
 export const ROW_GAP = 600;
@@ -146,12 +146,17 @@ export class DesignViews {
 
 /**
  * Where the artboard's shortcuts apply: the design's pane (not the chat beside it), or nowhere in
- * particular (the page itself). Never a sidebar row, a menu, a popover or the chat's composer.
+ * particular (the page itself) when the owner's last press (`pressed`) was on the design too (or a
+ * toast), or there was none. Never a sidebar row, a menu, a popover or the chat's composer, nor the page after a
+ * click on the chat's messages or the sidebar's empty space (which leaves the focus on the page):
+ * Backspace there must not delete a frame.
  */
-export function isArtboardKeyTarget(target: EventTarget | null, doc: Pick<Document, 'body' | 'documentElement'>): boolean {
+export function isArtboardKeyTarget(target: EventTarget | null, doc: Pick<Document, 'body' | 'documentElement'>, pressed: Element | null = null): boolean {
   const el = target as Element | null;
-  if (!el || el === doc.body || el === doc.documentElement) return true;
-  return Boolean(el.closest?.('.pane-design')) && !el.closest?.('.pane-chat-beside');
+  const onDesign = (e: Element) => Boolean(e.closest?.('.pane-design')) && !e.closest?.('.pane-chat-beside');
+  // A toast (its Undo) belongs to whatever it is about: it does not take the keys away.
+  if (!el || el === doc.body || el === doc.documentElement) return !pressed || !pressed.isConnected || onDesign(pressed) || Boolean(pressed.closest?.('.cr-toast'));
+  return onDesign(el);
 }
 
 /** Fits a box into the viewport, never past 100% so small frames stay sharp. */
@@ -311,37 +316,68 @@ function toHex(css: string): string | null {
 // Files: resolved for display, named again for saving
 
 /**
- * A frame's html as stored: every address the app gave a file (a blob: URL) back to the
- * `assets/…` or `kit/…` name it stood for, so a save never writes this device's addresses.
+ * Every file a frame's html (or, with kind 'css', the kit) has the app fetch for it: its `assets/…`
+ * and `kit/…` names, and the images from the web it draws (fetched through the conductor too).
+ */
+export function designFileRefs(text: string, kind: 'html' | 'css' = 'html'): string[] {
+  return [...designRefs(text, kind), ...designOutsideImages(text, kind)];
+}
+
+/**
+ * A frame's html as stored: every address the app gave a file (a blob: URL) back to the name it
+ * stood for, `assets/…`, `kit/…` or the image's own https address, so a save never writes this
+ * device's addresses. Swapped where a browser reads addresses, so a web address with "&" or quotes
+ * in it is written back escaped as its place needs; any blob: URL left elsewhere is swapped as text.
  */
 export function unresolveRefs(html: string, urls: ReadonlyMap<string, string>): string {
-  let out = html;
+  if (!html.includes('blob:')) return html;
+  const back = (url: string) => {
+    const hash = url.indexOf('#');
+    const ref = urls.get(hash < 0 ? url : url.slice(0, hash));
+    return ref === undefined ? undefined : hash < 0 ? ref : ref + url.slice(hash);
+  };
+  let out = mapHtmlUrls(html, (url) => back(url));
   for (const [url, ref] of urls) if (out.includes(url)) out = out.split(url).join(ref);
   return out;
 }
 
-/** The API path a frame's file name is served at, or null for a name that is not one. */
+/**
+ * The API path a frame's file is served at: an `assets/…` or `kit/…` name, or an https image the
+ * design draws (fetched by the conductor, with its address checks). Null for anything else.
+ */
 export function designFilePath(designId: string, ref: string): string | null {
+  if (isOutsideImage(ref)) return `/api/designs/${encodeURIComponent(designId)}/image?url=${encodeURIComponent(ref)}`;
   const m = /^(assets|kit)\/(.+)$/.exec(ref);
   if (!m || m[2]!.split('/').some((p) => !p || p === '.' || p === '..')) return null;
   return `/api/designs/${encodeURIComponent(designId)}/${m[1]}/${m[2]!.split('/').map(encodeURIComponent).join('/')}`;
 }
 
+/** An image from the web a frame names (the file cache fetches it through the conductor). */
+export function isOutsideImage(ref: string): boolean {
+  return /^https:\/\//i.test(ref);
+}
+
 /**
- * What a frame drawn in the app may load: its files (blob: and data: URLs the app made), https
- * images, inline styles. No scripts, no nested frames or plugins: an <iframe src="file:///…"> in a
- * frame would otherwise show a file of this Mac on the artboard (the app itself is a file: page).
+ * What a frame drawn in the app may load: its files (blob: and data: URLs the app made, web images
+ * among them, fetched through the conductor), inline styles. Nothing from the web directly, so
+ * opening a design never has this Mac ask for an address an agent chose; no scripts, no nested
+ * frames or plugins: an <iframe src="file:///…"> in a frame would otherwise show a file of this Mac
+ * on the artboard (the app itself is a file: page).
  */
 export const CANVAS_FRAME_CSP =
-  "default-src 'none'; img-src blob: data: https:; media-src blob: data: https:; font-src blob: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; img-src blob: data:; media-src blob: data:; font-src blob: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 /**
  * A frame's page for an iframe in the app (the artboard, a cover) or an export, with CANVAS_FRAME_CSP
  * in front and without nested pages: a policy keeps out a nested page that loads something, not an
  * <iframe srcdoc>, so none is drawn at all (an owner's edit saves the frame without them).
+ * `resolve` gives the address of each file, web images included (by their https address); one it has
+ * none for keeps its name, which the policy does not load: a broken image, never a request.
  */
 export function canvasFrameDocument(frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: Pick<DesignKit, 'css'>, resolve: (ref: string) => string | undefined): string {
-  return designFrameDocument({ ...frame, html: withoutNestedPages(frame.html) }, kit, resolve).replace(
+  const html = resolveOutsideImages(withoutNestedPages(frame.html), resolve);
+  const css = resolveOutsideImages(kit.css, resolve, 'css');
+  return designFrameDocument({ ...frame, html }, { css }, resolve).replace(
     '<head>',
     `<head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`,
   );
@@ -362,6 +398,11 @@ interface CachedFile {
 const NAMES_MAX = 2000;
 /** Files the server does not have, remembered up to this many. */
 const MISSES_MAX = 500;
+/**
+ * A web image that could not be had (gone, refused, too slow) is not asked for again for this long:
+ * a frame showing a dead link is drawn again on every edit, and each would otherwise fetch it anew.
+ */
+export const OUTSIDE_MISS_MS = 5 * 60_000;
 
 /**
  * Frames' files by design: fetched once each and given a blob: URL, which is let go (revoked) when
@@ -370,20 +411,23 @@ const MISSES_MAX = 500;
  * names the file any more. A file the server does not have (404) is not asked for again: a kit file
  * per kit version, an image (named by its bytes) at all. A URL is handed out only while its file is
  * kept: one let go while it was on its way is fetched again for a view that still holds the design,
- * never handed out revoked. URLs read back as their names (so a frame's html read from the page
+ * never handed out revoked. An image from the web (named by its https address) that cannot be had
+ * is not asked for again for OUTSIDE_MISS_MS, whatever went wrong. URLs read back as their names (so a frame's html read from the page
  * never keeps one) for a long while after, but not for ever.
  */
 export class DesignFileCache {
   /** blob: URL → the `assets/…` or `kit/…` name it stood for. */
   readonly names = new Map<string, string>();
   private readonly entries = new Map<string, CachedFile>();
-  private readonly misses = new Set<string>();
+  /** Files that could not be had, until when (Infinity: a stored file the server does not have). */
+  private readonly misses = new Map<string, number>();
   private readonly holds = new Map<string, { count: number; gen: number }>();
   private readonly deps: {
     fetch(path: string): Promise<Blob>;
     createUrl(blob: Blob): string;
     revokeUrl(url: string): void;
     later(fn: () => void, ms: number): void;
+    now?(): number;
   };
   private readonly graceMs: number;
 
@@ -411,7 +455,12 @@ export class DesignFileCache {
   async get(scope: string, designId: string, ref: string, kitVersion: string, tries = 2): Promise<{ blob: Blob; url: string } | undefined> {
     const path = designFilePath(designId, ref);
     const key = this.key(scope, designId, ref, kitVersion);
-    if (!path || this.misses.has(key)) return undefined;
+    if (!path) return undefined;
+    const missed = this.misses.get(key);
+    if (missed !== undefined) {
+      if (missed > this.now()) return undefined;
+      this.misses.delete(key);
+    }
     let entry = this.entries.get(key);
     if (!entry) {
       const e: CachedFile = {
@@ -429,9 +478,10 @@ export class DesignFileCache {
       };
       e.file.catch((err: Error) => {
         if (this.entries.get(key) === e) this.entries.delete(key);
-        if (/\bHTTP 404\b/.test(err.message)) {
-          this.misses.add(key);
-          if (this.misses.size > MISSES_MAX) this.misses.delete(this.misses.values().next().value!);
+        const outside = isOutsideImage(ref);
+        if (outside || /\bHTTP 404\b/.test(err.message)) {
+          this.misses.set(key, outside ? this.now() + OUTSIDE_MISS_MS : Infinity);
+          if (this.misses.size > MISSES_MAX) this.misses.delete(this.misses.keys().next().value!);
         }
       });
       this.entries.set(key, e);
@@ -448,6 +498,10 @@ export class DesignFileCache {
     // Let go while it was on its way (its URL is revoked): again, for a view that still shows the design.
     if (tries > 0 && (this.holds.get(designId)?.count ?? 0) > 0) return this.get(scope, designId, ref, kitVersion, tries - 1);
     return undefined;
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
   }
 
   /** A view shows this design's files until the function it answers is called. */
@@ -564,9 +618,19 @@ export function selectableAt(doc: Document, x: number, y: number): HTMLElement |
   return (doc.elementsFromPoint(x, y).find(isPhoto) as HTMLElement | undefined) ?? null;
 }
 
-/** The frame's markup as stored: the body without the canvas's editing attributes. */
+/**
+ * The frame's markup as stored: the body without the canvas's editing attributes. A body drawn with
+ * a page's class and style (designFrameDocument lifts a data-crew-body wrapper onto it) is wrapped
+ * in it again, so an edit saves the frame in the form it came in.
+ */
 export function frameHtml(doc: Document, urls: ReadonlyMap<string, string>): string {
   const body = doc.body.cloneNode(true) as HTMLElement;
   for (const element of body.querySelectorAll('[contenteditable]')) element.removeAttribute('contenteditable');
-  return unresolveRefs(body.innerHTML.trim(), urls);
+  let html = body.innerHTML.trim();
+  if (body.hasAttribute('data-crew-body')) {
+    const attrs = [...body.attributes].filter((a) => CREW_BODY_ATTRS.has(a.name)).map((a) => ({ name: a.name, value: a.value }));
+    const lead = splitLeadingStyles(html);
+    html = wrapCrewBody(lead.styles, attrs, lead.rest);
+  }
+  return unresolveRefs(html, urls);
 }

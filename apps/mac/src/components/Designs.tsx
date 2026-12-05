@@ -6,7 +6,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CrewEvent, DesignKit, DesignSummary } from '@crew/protocol';
 import { Icon, IconButton, NavItem, Panel, Text, cx } from '@crew/ui';
 import { navigate, personName, sameEmail, useApp } from '../store';
-import { DESIGNS_NEED_UPDATE, coverSig, createDesign, designList, frameCount, holdDesignFiles, loadCover, loadDesigns, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
+import { DESIGNS_NEED_UPDATE, coverSig, createDesign, designList, frameCount, holdDesignFiles, loadCover, loadDesigns, drawsWebImages, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
 import { canvasFrameDocument } from '../design-canvas';
 import { BoardNamePopover } from './Boards';
 import { PersonFace, age, useNow } from './common';
@@ -207,9 +207,18 @@ export function useDesignFiles(designId: string, texts: string[], kit: DesignKit
   useEffect(() => {
     if (!kit) return;
     let live = true;
-    void resolveDesignFiles(designId, texts, kit).then((m) => {
-      if (live) setFiles(m);
-    });
+    // The design's own files first, then (when frames draw any) its web images as well: one slow
+    // or dead link does not keep every frame blank.
+    const web = drawsWebImages(texts, kit);
+    void resolveDesignFiles(designId, texts, kit, web ? 'stored' : 'all')
+      .then((m) => {
+        if (!live) return;
+        setFiles(m);
+        return web ? resolveDesignFiles(designId, texts, kit) : undefined;
+      })
+      .then((m) => {
+        if (live && m) setFiles(m);
+      });
     return () => {
       live = false;
     };

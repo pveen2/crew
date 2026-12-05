@@ -3,31 +3,41 @@
 // out exactly as on the artboard. In a browser (the web app) the page is drawn into a canvas
 // through an SVG foreignObject. Either way the page carries its files with it as data: URLs, so
 // nothing has to be fetched while it is drawn: the design's images and the kit's files, and the
-// images from the web the frame shows, fetched for it by the conductor (as for its renders).
+// images from the web the frame shows, fetched for it by the conductor (as for the artboard and
+// its renders).
 
 import type { DesignFrame, DesignKit } from '@crew/protocol';
-import { designOutsideImages, designRefs, resolveOutsideImages } from '@crew/protocol';
-import { designFileDataUrl, outsideImageDataUrl } from './designs';
-import { canvasFrameDocument, designZipName, frameFileName } from './design-canvas';
+import { designFileDataUrl } from './designs';
+import { canvasFrameDocument, designFileRefs, designZipName, frameFileName } from './design-canvas';
+
+/** Files a frame names that could not be had for its export: web images that are gone, mostly. */
+export class MissingFilesError extends Error {
+  readonly missing: string[];
+  constructor(missing: string[]) {
+    super(missing.length === 1 ? `The image ${missing[0]} could not be had.` : `${missing.length} images could not be had: ${missing.join(', ')}.`);
+    this.missing = missing;
+  }
+}
 
 /**
  * The frame's page with every file inside it: `assets/…` and `kit/…` files, and the images from the
- * web it draws. One that cannot be had fails the export, naming it, rather than leaving a hole.
+ * web it draws (fetched through the conductor, the same bytes the artboard shows). One that cannot
+ * be had fails the frame, naming it, rather than leaving a hole; with `anyway` it is left out, as the
+ * artboard shows it.
  */
-async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit): Promise<string> {
-  const refs = [...new Set([...designRefs(frame.html), ...designRefs(kit.css, 'css')])];
-  const outside = [...new Set([...designOutsideImages(frame.html), ...designOutsideImages(kit.css, 'css')])];
-  const [urls, images] = await Promise.all([Promise.all(refs.map((r) => designFileDataUrl(designId, r, kit.version))), Promise.all(outside.map((u) => outsideImageDataUrl(designId, u)))]);
-  const files = new Map(refs.map((r, i) => [r, urls[i]]));
-  const web = new Map(outside.map((u, i) => [u, images[i]!]));
-  const inline = (text: string, kind: 'html' | 'css') => resolveOutsideImages(text, (u) => web.get(u), kind);
+async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway: boolean): Promise<string> {
+  const refs = [...new Set([...designFileRefs(frame.html), ...designFileRefs(kit.css, 'css')])];
+  const urls = await Promise.all(refs.map((r) => designFileDataUrl(designId, r, kit.version)));
+  const missing = refs.filter((_, i) => !urls[i]);
+  if (missing.length && !anyway) throw new MissingFilesError(missing);
+  const files = new Map(refs.flatMap((r, i) => (urls[i] ? [[r, urls[i]!] as const] : [])));
   // As the artboard draws it (no nested pages), with every address inside the page.
-  return canvasFrameDocument({ ...frame, html: inline(frame.html, 'html') }, { css: inline(kit.css, 'css') }, (ref) => files.get(ref));
+  return canvasFrameDocument(frame, kit, (ref) => files.get(ref));
 }
 
 /** One frame as a PNG of exactly width × height pixels. */
-export async function framePng(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit): Promise<Blob> {
-  const html = await selfContained(designId, frame, kit);
+export async function framePng(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway = false): Promise<Blob> {
+  const html = await selfContained(designId, frame, kit, anyway);
   const host = window.crewHost?.renderDesignFrame;
   if (host) {
     const bytes = await host(html, frame.width, frame.height);
@@ -54,16 +64,56 @@ async function foreignObjectPng(html: string, width: number, height: number): Pr
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not export the PNG.'))), 'image/png'));
 }
 
-/** Exports frames: one is a PNG, several a zip of PNGs named by their keys. */
-export async function exportFrames(designId: string, title: string, frames: Pick<DesignFrame, 'key' | 'width' | 'height' | 'html'>[], kit: DesignKit): Promise<void> {
+/** A frame an export left out, and the files it could not have. */
+export interface LeftOut {
+  key: string;
+  title: string;
+  missing: string[];
+}
+
+/**
+ * Exports frames: one is a PNG, several a zip of PNGs named by their keys. A single frame with an
+ * image that cannot be had fails (MissingFilesError: the owner may export it anyway). In a zip such
+ * a frame is left out and the rest still go: one dead link does not hold up thirty frames. Resolves
+ * the frames left out; with `anyway` none are, their missing images left out instead.
+ */
+export async function exportFrames(
+  designId: string,
+  title: string,
+  frames: Pick<DesignFrame, 'key' | 'title' | 'width' | 'height' | 'html'>[],
+  kit: DesignKit,
+  opts: { anyway?: boolean } = {},
+): Promise<LeftOut[]> {
+  const anyway = opts.anyway ?? false;
   if (frames.length === 1) {
     const f = frames[0]!;
-    return saveBlob(await framePng(designId, f, kit), frameFileName(f));
+    saveBlob(await framePng(designId, f, kit, anyway), frameFileName(f));
+    return [];
   }
   const files: { name: string; bytes: Uint8Array }[] = [];
+  const left: LeftOut[] = [];
   // One at a time: a design can hold long page mockups, and each is drawn at full size.
-  for (const f of frames) files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit)).arrayBuffer()) });
+  for (const f of frames) {
+    try {
+      files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit, anyway)).arrayBuffer()) });
+    } catch (err) {
+      if (!(err instanceof MissingFilesError)) throw err;
+      left.push({ key: f.key, title: f.title, missing: err.missing });
+    }
+  }
+  if (!files.length) throw new MissingFilesError([...new Set(left.flatMap((l) => l.missing))]);
   saveBlob(zipFiles(files), designZipName(title));
+  return left;
+}
+
+/** What the owner is told about frames an export left out. */
+export function leftOutNote(left: readonly LeftOut[], exported: number): { title: string; description: string } {
+  const names = left.map((l) => l.title || l.key);
+  const images = [...new Set(left.flatMap((l) => l.missing))];
+  return {
+    title: `Exported ${exported} of ${exported + left.length} frames`,
+    description: `Left out ${names.length === 1 ? names[0] : `${names.length} frames (${names.join(', ')})`}: ${images.length === 1 ? `the image ${images[0]} could not be had` : `${images.length} images could not be had (${images.join(', ')})`}.`,
+  };
 }
 
 function saveBlob(blob: Blob, name: string): void {

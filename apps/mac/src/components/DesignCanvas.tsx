@@ -13,7 +13,6 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { DesignFrame, DesignKit, DesignKitChoice, DesignResponse, MediaItem, Pin } from '@crew/protocol';
-import { designRefs } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Spinner, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { navigate, pinFile, useApp } from '../store';
 import { mediaBlob } from '../media';
@@ -37,6 +36,7 @@ import {
   DesignViews,
   boundsOf,
   canvasFrameDocument,
+  designFileRefs,
   clampCoord,
   isArtboardKeyTarget,
   colorChoice,
@@ -59,7 +59,7 @@ import {
   type HistoryStep,
   type View,
 } from '../design-canvas';
-import { exportFrames } from '../design-export';
+import { MissingFilesError, exportFrames, leftOutNote } from '../design-export';
 import { BoardNamePopover } from './Boards';
 import { AttachMediaPicker } from './MediaPicker';
 import { useDesignFiles } from './Designs';
@@ -230,6 +230,22 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
     if (!active || active === document.body || !active.closest('.pane-chat-beside, input, textarea, [contenteditable="true"]')) viewportRef.current?.focus({ preventScroll: true });
   }, [id]);
 
+  // The chat beside it closed: the focus it had (its close button, as the pane goes) comes back to the artboard.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!chatShown && (!active || active === document.body || active.closest('.pane-chat-beside'))) viewportRef.current?.focus({ preventScroll: true });
+  }, [chatShown]);
+
+  /** Where the owner last pressed, anywhere in the window: keys with the focus on the page go to the artboard only after a press on it. */
+  const lastPress = useRef<Element | null>(null);
+  useEffect(() => {
+    const onPress = (e: PointerEvent) => {
+      lastPress.current = e.target instanceof Element ? e.target : null;
+    };
+    document.addEventListener('pointerdown', onPress, true);
+    return () => document.removeEventListener('pointerdown', onPress, true);
+  }, []);
+
   // First open: everything in view (a design seen before this session opens where it was left).
   const fitted = useRef(views.has(id));
   useLayoutEffect(() => {
@@ -366,21 +382,33 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   );
 
   const doExport = useCallback(
-    async (keys: string[]) => {
+    async (keys: string[], anyway = false) => {
       commitEditingRef.current();
       const list = keys.map((k) => framesRef.current.find((f) => f.key === k)).filter((f): f is DesignFrame => Boolean(f));
       if (!list.length) return;
       setExporting(true);
+      // A frame whose web image is gone: exported without it only when the owner says so.
+      const anywayAction = (again: string[]) => ({ label: 'Export anyway', onAction: () => void doExportRef.current(again, true) });
       try {
-        await exportFrames(id, design.title, list, kit);
+        const left = await exportFrames(id, design.title, list, kit, { anyway });
+        if (left.length) toast({ ...leftOutNote(left, list.length - left.length), action: anywayAction(left.map((l) => l.key)) });
       } catch (err) {
-        toast.error({ title: 'Could not export', description: (err as Error).message });
+        const missing = err instanceof MissingFilesError;
+        toast.error({ title: 'Could not export', description: (err as Error).message, ...(missing ? { action: anywayAction(keys) } : {}) });
       } finally {
         setExporting(false);
       }
     },
     [design.title, id, kit],
   );
+  const doExportRef = useRef(doExport);
+  doExportRef.current = doExport;
+
+  /**
+   * Where focus goes as a menu or popover of the design's header closes: the artboard, so its keys
+   * work at once (back on the trigger, Space would press it again instead of panning).
+   */
+  const artboardFocus = useCallback(() => viewportRef.current, []);
 
   // ---------------------------------------------------------------------------
   // Keys
@@ -391,7 +419,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
       // Every artboard shortcut only with the focus on the design (or nowhere): ⌘Z, ⌘A, ⌘D or a
       // Backspace in the sidebar, a menu, a toast or the chat beside it is theirs, not the artboard's.
       // Opening a design puts the focus on its artboard, so they work from the start.
-      if (!isArtboardKeyTarget(e.target, document)) return;
+      if (!isArtboardKeyTarget(e.target, document, lastPress.current)) return;
       const mod = isModKey(e);
       const key = e.key.toLowerCase();
       const sel = selectedRef.current;
@@ -693,11 +721,24 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
     else iframes.current.delete(key);
   }, []);
 
-  /** A frame's page loaded again (an agent wrote it, or an undo): what was picked inside it is gone. */
+  /**
+   * A frame's page loaded again (an agent or a teammate wrote it, or an undo): what was picked inside
+   * it is gone. Words the owner was typing in it go with it (theirs is the newer version): said so.
+   */
   const onLoad = useCallback((key: string) => {
     const cur = innerRef.current;
     if (cur?.key !== key) return;
-    if (cur.editing) editStart.current = null;
+    if (cur.editing) {
+      const start = editStart.current;
+      editStart.current = null;
+      let typed = true;
+      try {
+        typed = !start || frameHtml(cur.element.ownerDocument, fileUrls) !== start.html;
+      } catch {
+        // The old page is gone already: say it anyway.
+      }
+      if (typed) toast({ title: 'This frame changed meanwhile', description: `${framesRef.current.find((f) => f.key === key)?.title ?? 'The frame'} shows the newer version. What you were typing in it was not kept.` });
+    }
     setInner(null);
   }, []);
 
@@ -793,7 +834,15 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
           </Text>
           <BoardNamePopover
             open={renaming}
-            onClose={() => setRenaming(false)}
+            onClose={() => {
+              setRenaming(false);
+              // Back on the artboard (after the popover hands focus to the title), so its keys work at
+              // once; not when the owner closed it by going somewhere else.
+              requestAnimationFrame(() => {
+                const at = document.activeElement;
+                if (!at || at === document.body || at === titleButton.current) artboardFocus()?.focus({ preventScroll: true });
+              });
+            }}
             anchor={titleButton}
             title="Rename design"
             placeholder="Design name"
@@ -808,6 +857,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
           <IconButton icon="minus" label="Zoom out" shortcut="mod+-" iconSize={13} onClick={() => zoomBy(1 / ZOOM_STEP)} />
           <ActionMenu
             label="Zoom"
+            finalFocus={artboardFocus}
             items={[
               { label: 'Zoom to fit', shortcut: 'shift+1', onSelect: fitAll },
               { label: 'Zoom to selection', shortcut: 'shift+2', disabled: !selected.size, onSelect: fitSelection },
@@ -830,6 +880,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
         </Tip>
         <ActionMenu
           label="Export"
+          finalFocus={artboardFocus}
           items={exportItems}
           trigger={
             <Button size="slim" icon="download" disabled={!frames.length || exporting}>
@@ -837,7 +888,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
             </Button>
           }
         />
-        <ActionMenu label="Design actions" items={menu} trigger={<IconButton icon="more" tone="outline" size="md" label="Design actions" />} />
+        <ActionMenu label="Design actions" finalFocus={artboardFocus} items={menu} trigger={<IconButton icon="more" tone="outline" size="md" label="Design actions" />} />
       </PanelHeader>
       <div
         ref={viewportRef}
@@ -970,7 +1021,7 @@ const FrameView = memo(function FrameView({
   onRenamed: (key: string, title: string) => void;
 }) {
   // The page is built again only when the html changed from elsewhere (an agent, an undo, a
-  // teammate), a file it names arrived, or the kit changed. The owner's edits are in it already.
+  // teammate), a file it names arrived (not while the owner types in it), or the kit changed. The owner's edits are in it already.
   // `rev` counts the builds: an undo can bring back exactly the page the frame was loaded with,
   // while the owner's typing is still in it; a new iframe then shows the page as it should be.
   const [page, setPage] = useState<{ srcDoc: string; missing: string[]; kit: string; rev: number } | null>(null);
@@ -980,9 +1031,11 @@ const FrameView = memo(function FrameView({
     (!page ||
       frame.html !== shown.get(frame.key) ||
       page.kit !== kit.version + kit.css ||
-      (page.missing.length > 0 && page.missing.some((r) => files.has(r))));
+      // A file that arrived late (a web image: fetched after the rest) waits while the owner types
+      // in the frame: drawing the page again would take their words with it.
+      (!editing && page.missing.length > 0 && page.missing.some((r) => files.has(r))));
   if (outdated) {
-    const missing = [...designRefs(frame.html), ...designRefs(kit.css, 'css')].filter((r) => !files.has(r));
+    const missing = [...designFileRefs(frame.html), ...designFileRefs(kit.css, 'css')].filter((r) => !files.has(r));
     shown.set(frame.key, frame.html);
     setPage({ srcDoc: canvasFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css, rev: (page?.rev ?? 0) + 1 });
   }

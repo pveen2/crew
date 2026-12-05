@@ -2,7 +2,7 @@
 // (the Mac app, the crew CLI and the try script). Keep this file free of
 // runtime dependencies so it can be imported anywhere.
 
-import { isImagePlace, mapCssUrls, mapHtmlUrls, type HtmlUrlPlace } from './design-html.ts';
+import { escapeHtmlAttr, isImagePlace, liftCrewBody, mapCssUrls, mapHtmlUrls, type HtmlUrlPlace } from './design-html.ts';
 export * from './design-html.ts';
 
 export type Engine = 'claude-code' | 'codex' | 'grok' | 'antigravity';
@@ -936,10 +936,19 @@ export function designFrameDocument(
   resolve: (ref: string) => string | undefined = () => undefined,
 ): string {
   const css = resolveDesignRefs(kit.css, resolve, 'css');
-  const html = resolveDesignRefs(frame.html, resolve);
+  let html = resolveDesignRefs(frame.html, resolve);
+  // A frame made from a page keeps its body's class and style on a wrapper: drawn, they are the
+  // body's again, so the page's own `body.dark h1` rules and its body padding and background apply
+  // as they did in the page. The app's editor wraps them back when it saves (data-crew-body).
+  let body = '<body>';
+  const lifted = liftCrewBody(html);
+  if (lifted) {
+    body = `<body data-crew-body${lifted.attrs.map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`).join('')}>`;
+    html = `${lifted.styles}\n${lifted.inner.trim()}`;
+  }
   return `<!doctype html><html><head><meta charset="utf-8"><style>${DESIGN_BASE_CSS}
 ${css}
-html,body{width:${frame.width}px;height:${frame.height}px}</style></head><body>${html}</body></html>`;
+html,body{width:${frame.width}px;height:${frame.height}px}</style></head>${body}${html}</body></html>`;
 }
 
 // ---------------------------------------------------------------------------

@@ -41,6 +41,11 @@ export interface HistoryStep {
    * as the saves are answered; a side without its stamp cannot be gone back to.
    */
   stamps?: { before: Map<string, number | null>; after: Map<string, number | null> };
+  /**
+   * Where steps were that someone else's change took out of the history: ⌘Z (or ⇧⌘Z) reaching it
+   * tells the owner why nothing is taken back, rather than doing nothing, or an older step, unasked.
+   */
+  dropped?: true;
 }
 
 /** Undo and redo for one design. A frame someone else wrote drops the steps that would undo its html. */
@@ -58,15 +63,16 @@ export class DesignHistory {
     this.undone = [];
   }
 
+  /** The step to take back; a dropped one's place is used up (it has nothing to redo). */
   undo(): HistoryStep | undefined {
     const step = this.done.pop();
-    if (step) this.undone.push(step);
+    if (step && !step.dropped) this.undone.push(step);
     return step;
   }
 
   redo(): HistoryStep | undefined {
     const step = this.undone.pop();
-    if (step) this.done.push(step);
+    if (step && !step.dropped) this.done.push(step);
     return step;
   }
 
@@ -101,12 +107,24 @@ export class DesignHistory {
     }
   }
 
-  /** Someone else (an agent, a teammate) wrote these frames: undoing an older text edit would overwrite their work. */
-  forgetHtml(keys: readonly string[]): void {
+  /**
+   * Someone else (an agent, a teammate) wrote these frames: undoing an older text edit would overwrite
+   * their work. The steps go; with `mark` (the owner has not been told) one marker stays where they
+   * were, so ⌘Z there says why instead of quietly doing nothing.
+   */
+  forgetHtml(keys: readonly string[], mark = true): void {
     if (!keys.length) return;
     const hit = (s: HistoryStep) => s.before.concat(s.after).some((f) => keys.includes(f.key) && (f.html !== undefined || f.frame !== undefined));
-    this.done = this.done.filter((s) => !hit(s));
-    this.undone = this.undone.filter((s) => !hit(s));
+    const drop = (list: HistoryStep[]) => {
+      const out: HistoryStep[] = [];
+      for (const s of list) {
+        if (!hit(s)) out.push(s);
+        else if (mark && !out.at(-1)?.dropped) out.push({ label: s.label, before: [], after: [], dropped: true });
+      }
+      return out;
+    };
+    this.done = drop(this.done);
+    this.undone = drop(this.undone);
   }
 }
 
@@ -257,6 +275,11 @@ export class DesignSync {
     this.histories.delete(id);
   }
 
+  /** Resolves once the saves queued for a design now are through (whatever their outcome). */
+  idle(id: string): Promise<void> {
+    return this.tracks.get(id)?.queue.then(() => undefined) ?? Promise.resolve();
+  }
+
   /** Designs kept now (for tests and bounds). */
   get size(): number {
     return this.tracks.size;
@@ -400,6 +423,10 @@ export class DesignSync {
     const h = this.history(id);
     const step = back ? h.undo() : h.redo();
     if (!step) return Promise.resolve(false);
+    if (step.dropped) {
+      this.deps.tell({ title: `Cannot ${back ? 'undo' : 'redo'} that`, description: 'Someone changed the frame since. It shows their version.' });
+      return Promise.resolve(false);
+    }
     const from = back ? 'after' : 'before';
     const to = back ? 'before' : 'after';
     const t = this.track(id);
@@ -417,7 +444,7 @@ export class DesignSync {
 
   /** A step that would write over someone's work: out of the history, and the owner is told. */
   private refuse(id: string, step: HistoryStep, keys: readonly string[]): void {
-    this.history(id).forgetHtml(keys);
+    this.history(id).forgetHtml(keys, false);
     this.deps.tell({ title: `Cannot ${step.label === 'Duplicate' ? 'take back the duplicate' : 'undo that'}`, description: 'Someone changed the frame since. It shows their version.' });
   }
 
@@ -503,7 +530,7 @@ export class DesignSync {
         release();
         if (r.status === 409) {
           const theirs = r.json.frame;
-          this.history(id).forgetHtml(theirs ? [theirs.key] : keys);
+          this.history(id).forgetHtml(theirs ? [theirs.key] : keys, false);
           const shown = this.deps.shown(id);
           if (theirs && shown) this.deps.show(id, { ...shown, frames: shown.frames.map((f) => (f.key === theirs.key ? theirs : f)) });
           this.deps.tell({ title: 'This frame changed meanwhile', description: theirs ? `${theirs.title} shows the newer version now.` : 'The newer version is shown now.' });
@@ -532,7 +559,10 @@ export class DesignSync {
       } catch (err) {
         release();
         // Whatever this change was, the history cannot count on it: its frames' html steps go.
-        this.history(id).forgetHtml(changes.filter(stamped).map((c) => c.key));
+        this.history(id).forgetHtml(
+          changes.filter(stamped).map((c) => c.key),
+          false,
+        );
         this.deps.tell({ title: 'Could not save the change', description: (err as Error).message, error: true });
         await this.load(id, { fresh: true });
         return false;

@@ -149,7 +149,9 @@ agent puts frames on it with `put_design_frames`, looks at them with
 `render_design` (headless Chrome, `CREW_CHROME_PATH` if it is not found), and
 reads your edits back with `get_design`. You see every frame live in the
 thread and under **Designs**, move them around, change their text and export
-PNGs.
+PNGs. Images from the web a frame shows are fetched by the Crew server, with
+its address checks, for the artboard, exports and renders alike: opening a
+design never has your Mac ask for an address an agent chose.
 
 Every frame is drawn with the team's design kit, the `design/` folder next to
 `crew.config.ts`:

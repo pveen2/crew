@@ -16,7 +16,11 @@ import {
   decodeHtml,
   designFrameDocument,
   designRefs,
+  CREW_BODY_ATTRS,
   escapeHtmlAttr,
+  liftCrewBody,
+  splitLeadingStyles,
+  wrapCrewBody,
   isImagePlace,
   mapHtmlUrls,
   tokenizeHtml,
@@ -222,6 +226,14 @@ function kitStylesheet(kit: DesignKit): string {
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** A frame's html as a page's body: a data-crew-body wrapper's class and style back on <body> (pageToFrameHtml wraps them again). */
+function pageBody(html: string): string {
+  const lifted = liftCrewBody(html);
+  if (!lifted) return `<body>\n${html.trim()}`;
+  const attrs = lifted.attrs.map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`).join('');
+  return `<body${attrs}>\n${lifted.styles ? `${lifted.styles}\n` : ''}${lifted.inner.trim()}`;
+}
+
 /** A frame as a page that opens on its own next to kit/ and assets/. */
 export function frameToPage(frame: Pick<DesignFrame, 'key' | 'row' | 'title' | 'width' | 'height' | 'html'>): string {
   const meta = escapeHtml(JSON.stringify({ key: frame.key, row: frame.row, width: frame.width, height: frame.height }));
@@ -234,8 +246,7 @@ export function frameToPage(frame: Pick<DesignFrame, 'key' | 'row' | 'title' | '
 <link rel="stylesheet" href="kit/kit.css">
 <style data-crew-frame>html,body{width:${frame.width}px;height:${frame.height}px}</style>
 </head>
-<body>
-${frame.html.trim()}
+${pageBody(frame.html)}
 </body>
 </html>
 `;
@@ -321,9 +332,6 @@ export function pageMeta(page: string): PageMeta {
   return out;
 }
 
-/** Attributes of a page's <body> that are kept on the wrapper it becomes (an event handler is not). */
-const BODY_ATTRS = new Set(['class', 'style', 'id', 'dir', 'lang']);
-
 /**
  * A whole page reduced to a frame's body content: its <style> blocks (not Crew's own size rule),
  * then the body, without scripts. A link to the kit's stylesheet is dropped (every frame has the
@@ -375,8 +383,12 @@ export function pageToFrameHtml(page: string): string {
     }
   }
   let body = withoutScripts(page.slice(bodyTag.end, bodyEnd)).trim();
-  const kept = bodyTag.attrs.filter((a) => BODY_ATTRS.has(a.name) && a.value.trim());
-  if (kept.length) body = `<div data-crew-body${kept.map((a) => ` ${a.name}="${escapeHtmlAttr(a.value)}"`).join('')}>\n${body}\n</div>`;
+  const kept = bodyTag.attrs.filter((a) => CREW_BODY_ATTRS.has(a.name) && a.value.trim());
+  // The body's own leading <style> blocks stay in front of the wrapper, as a frame keeps them.
+  if (kept.length) {
+    const lead = splitLeadingStyles(body);
+    body = wrapCrewBody(lead.styles, kept, lead.rest);
+  }
   return [...styles, body].join('\n').trim();
 }
 
