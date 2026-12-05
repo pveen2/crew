@@ -356,11 +356,22 @@ export function mediaBlob(id: string): Promise<Blob> {
   return fetchBlob(`/api/media/${encodeURIComponent(id)}/file`);
 }
 
-/** A generated image's bytes as a File, to attach it to a thread or composer. */
+/** A generated image or video's bytes as a File, to attach it to a thread or composer. */
 export async function mediaFile(item: MediaItem): Promise<File> {
   const blob = await mediaBlob(item.id);
-  const mime = blob.type || item.mime || 'image/png';
-  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png';
+  const mime = (blob.type || item.mime || (item.kind === 'video' ? 'video/mp4' : 'image/png')).split(';')[0]!.trim().toLowerCase();
+  const ext =
+    mime === 'image/jpeg'
+      ? 'jpg'
+      : mime === 'image/webp'
+        ? 'webp'
+        : mime === 'video/mp4'
+          ? 'mp4'
+          : mime === 'video/webm'
+            ? 'webm'
+            : mime === 'video/quicktime'
+              ? 'mov'
+              : 'png';
   const slug = item.prompt
     .trim()
     .replace(/\s+/g, ' ')
@@ -369,6 +380,7 @@ export async function mediaFile(item: MediaItem): Promise<File> {
     .trim()
     .replace(/\s+/g, '-')
     .toLowerCase();
-  const name = slug ? `${slug}-${item.id.slice(0, 6)}.${ext}` : `generated-${item.id}.${ext}`;
+  const prefix = item.kind === 'video' ? 'video' : 'generated';
+  const name = slug ? `${slug}-${item.id.slice(0, 6)}.${ext}` : `${prefix}-${item.id}.${ext}`;
   return new File([blob], name, { type: mime });
 }

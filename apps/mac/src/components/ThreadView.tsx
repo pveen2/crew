@@ -1424,7 +1424,7 @@ const ThreadComposer = memo(function ThreadComposer({
     return (
       <BlockStack gap="200">
         {/* The switch where Chat has it: under the picked pins, right above the composer. */}
-        <PickedPins board={threadId} />
+        <PickedPins board={threadId} imagesOnly />
         {modeSwitch}
         <GenerateComposer board={threadId} onGenerated={onSending} />
       </BlockStack>
