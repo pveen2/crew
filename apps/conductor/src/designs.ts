@@ -62,7 +62,7 @@ export class DesignConflictError extends Error {
 const newId = () => `g_${randomBytes(6).toString('base64url')}`;
 
 // ---------------------------------------------------------------------------
-// Checking input (ported from Studio's designs.ts)
+// Checking input: every field from an agent or the app, before it reaches the database
 
 function text(value: unknown, field: string, max: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new DesignInputError(`${field} is required.`);

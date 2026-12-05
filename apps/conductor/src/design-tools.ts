@@ -302,24 +302,103 @@ export function pageMeta(page: string): PageMeta {
  * A whole page reduced to a frame's body content: its <style> blocks (not Crew's own size rule),
  * then the body, without scripts. A link to the kit's stylesheet is dropped (every frame has the
  * kit); any other stylesheet link is refused, as it would not load. A fragment stays as it is.
+ * The body runs to the last </body>, so a stray one inside the frame does not cut it short.
  */
 export function pageToFrameHtml(page: string): string {
-  const noScripts = (s: string) => s.replace(/<script\b[\s\S]*?<\/script\s*>/gi, '').replace(/<script\b[^>]*\/>/gi, '');
-  const body = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(page);
-  if (!body) {
+  const open = /<body\b[^>]*>/i.exec(page);
+  const close = open ? [...page.slice(open.index + open[0].length).matchAll(/<\/body\s*>/gi)].at(-1) : undefined;
+  if (!open || !close) {
     if (/<(?:html|head)[\s>]|<!doctype/i.test(page)) throw new DesignInputError('The page has no <body>.');
-    return noScripts(page).trim();
+    return withoutScripts(page).trim();
   }
-  const head = page.slice(0, body.index);
+  const head = page.slice(0, open.index);
+  const body = page.slice(open.index + open[0].length, open.index + open[0].length + close.index!);
   const links = (head.match(/<link\b[^>]*>/gi) ?? []).filter((l) => !/href\s*=\s*["']?(?:\.\/)?(?:[^"'\s>]*\/)?kit(?:\/[^"'\s>]*)?\.css["'\s>]/i.test(l));
   const sheets = links.filter((l) => /rel\s*=\s*["']?stylesheet/i.test(l));
   if (sheets.length) throw new DesignInputError(`Frames only get the team's kit; put these styles in the page instead: ${sheets.join(' ')}`);
   const styles = (head.match(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi) ?? []).filter((s) => !/^<style\b[^>]*data-crew-/i.test(s));
-  return [...styles, noScripts(body[1]!).trim()].join('\n').trim();
+  return [...styles, withoutScripts(body).trim()].join('\n').trim();
 }
 
-/** src="…" / poster="…" values and url(…)s in html: where images are named. */
-const IMAGE_REF = /(\s(?:src|poster)\s*=\s*)(["'])(.*?)\2|(url\(\s*)(["']?)([^"')]+?)\5(\s*\))/gi;
+/** Elements whose content is text up to their own end tag, as a browser reads them. */
+const RAW_TEXT = new Set(['style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
+
+/**
+ * html without its <script> elements, read the way a browser tokenises it rather than with one
+ * pattern: a script runs to the first </script (so a "</script>" in its code ends it there, as in a
+ * browser), and "<script" inside a comment, an attribute value or a <style> is left alone. Stray
+ * </script> tags go too. Everything else comes out character for character.
+ */
+export function withoutScripts(html: string): string {
+  const tagName = /<(\/?)([A-Za-z][A-Za-z0-9-]*)/y;
+  let out = '';
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+    i = lt;
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      const stop = end < 0 ? html.length : end + 3;
+      out += html.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    tagName.lastIndex = i;
+    const m = tagName.exec(html);
+    if (!m) {
+      out += '<';
+      i += 1;
+      continue;
+    }
+    // The end of the tag: the first > outside a quoted attribute value.
+    let j = i + m[0].length;
+    let quote: string | null = null;
+    for (; j < html.length; j++) {
+      const c = html[j]!;
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') break;
+    }
+    const tagEnd = Math.min(j + 1, html.length);
+    const name = m[2]!.toLowerCase();
+    const closing = m[1] === '/';
+    if (name === 'script') {
+      if (closing) {
+        i = tagEnd;
+        continue;
+      }
+      const end = /<\/script[\s/>]/gi;
+      end.lastIndex = tagEnd;
+      const e = end.exec(html);
+      const gt = e ? html.indexOf('>', e.index) : -1;
+      i = gt < 0 ? html.length : gt + 1;
+      continue;
+    }
+    out += html.slice(i, tagEnd);
+    i = tagEnd;
+    if (!closing && RAW_TEXT.has(name)) {
+      const end = new RegExp(`</${name}[\\s/>]`, 'gi');
+      end.lastIndex = i;
+      const e = end.exec(html);
+      const stop = e ? e.index : html.length;
+      out += html.slice(i, stop);
+      i = stop;
+    }
+  }
+  return out;
+}
+
+/**
+ * src / poster values (quoted or not) and url(…)s in html: where images are named. A url() in a
+ * style attribute a browser rewrote has its quotes as &quot; (or &#39;).
+ */
+const IMAGE_REF = /(\s(?:src|poster)\s*=\s*)(?:(["'])(.*?)\2|([^\s"'=<>`]+))|(url\(\s*)(&quot;|&#39;|["']?)((?:(?!&quot;|&#39;)[^"')])+?)\6(\s*\))/gi;
 
 /**
  * Stores the images html names from the agent's folder (drafts/… or attachments/…, relative to
@@ -359,10 +438,10 @@ function storeLocalImages(deps: DesignToolDeps, ctx: DesignToolContext, designId
     stored.set(path, ref);
     return ref;
   };
-  const out = html.replace(IMAGE_REF, (match, attr: string, q: string, v: string, urlOpen: string, uq: string, uv: string, urlClose: string) => {
+  const out = html.replace(IMAGE_REF, (match, attr: string, q: string, v: string, bare: string, urlOpen: string, uq: string, uv: string, urlClose: string) => {
     if (attr !== undefined) {
-      const ref = swap(v);
-      return ref ? `${attr}${q}${ref}${q}` : match;
+      const ref = swap(v ?? bare);
+      return ref ? `${attr}${q ?? ''}${ref}${q ?? ''}` : match;
     }
     const ref = swap(uv);
     return ref ? `${urlOpen}${uq || '"'}${ref}${uq || '"'}${urlClose}` : match;

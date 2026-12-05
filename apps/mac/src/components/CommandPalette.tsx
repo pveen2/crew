@@ -9,6 +9,7 @@ import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, navigate, 
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 import { pinCount } from './Boards';
 import { designList, frameCount, loadDesigns, useDesigns } from '../designs';
+import { designsBeforeThreads } from '../design-canvas';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
 const RECENT = { threads: 6, boards: 4, designs: 4, docs: 4, done: 0 };
@@ -454,6 +455,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
     const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
+    // A design and its own thread under one title: Enter opens the design, not the thread.
+    const designsFirst =
+      typed &&
+      designsBeforeThreads(
+        designList(designs),
+        openAll.filter((t) => !t.board),
+        (title) => wordsFilter({ value: title, label: title }, query) > 0,
+      );
     return (built.current = [
       ...(settingNamed ? [settings] : []),
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
@@ -461,9 +470,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(goNamed && view.name !== 'thread' ? [go] : []),
       ...(hereEntries.length ? [{ label: view.name === 'thread' ? (here?.board ? 'This board' : 'This thread') : 'Selected thread', entries: hereEntries }] : []),
       ...(goNamed && view.name === 'thread' ? [go] : []),
+      ...(designsFirst ? [{ label: 'Designs', entries: designEntries }] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Boards', entries: boardEntries },
-      { label: 'Designs', entries: designEntries },
+      ...(designsFirst ? [] : [{ label: 'Designs', entries: designEntries }]),
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
       { label: 'Agents', entries: agentEntries },

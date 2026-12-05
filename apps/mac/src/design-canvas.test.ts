@@ -1,16 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DesignFrame } from '@crew/protocol';
+import { designFrameDocument, designRefs, type DesignFrame } from '@crew/protocol';
 import {
+  DesignFileCache,
+  DesignViews,
   DesignHistory,
   FRAME_GAP,
   ROW_GAP,
+  CANVAS_FRAME_CSP,
   boundsOf,
+  canvasFrameDocument,
   colorChoice,
   designFilePath,
+  designsBeforeThreads,
   designZipName,
   fitView,
   frameAt,
+  frameHtml,
+  framesChangedElsewhere,
   isNearView,
   marqueeHits,
   nearestChoice,
@@ -149,4 +156,145 @@ test('file names map to their API paths, and nothing else does', () => {
   assert.equal(designFilePath('d_1', 'other/x.png'), null);
   assert.equal(designZipName('Spring ads: v2!'), 'spring-ads-v2.zip');
   assert.equal(designZipName('***'), 'design.zip');
+});
+
+test('a frame drawn in the app loads no nested frames, plugins or local files', () => {
+  const doc = canvasFrameDocument({ width: 100, height: 100, html: '<img src="assets/a.png"><iframe src="file:///etc/hosts"></iframe>' }, { css: '' }, (r) => `blob:x/${r}`);
+  // The policy is the first thing in the page, before any of the frame's own markup.
+  assert.ok(doc.startsWith(`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`));
+  for (const rule of ["default-src 'none'", "frame-src 'none'", "object-src 'none'", "script-src 'none'", 'img-src blob: data: https:']) assert.ok(CANVAS_FRAME_CSP.includes(rule), rule);
+  assert.doesNotMatch(CANVAS_FRAME_CSP, /file:|'self'/);
+  assert.match(doc, /src="blob:x\/assets\/a\.png"/);
+});
+
+test('a style the toolbar changed keeps naming its image: Chromium\'s writing, saved, then drawn again', () => {
+  // What Chromium (the app's Electron) gives as body.innerHTML after the toolbar set a colour on elements
+  // whose background was url('<blob>') and url("<blob>"): it writes the quotes as &quot;.
+  const blob = 'blob:null/d6064848-2a32-47b8-b563-78f6cad8d300';
+  const serialised =
+    `<div style="background-image: url(&quot;${blob}&quot;); color: rgb(47, 91, 234);" contenteditable="true">Hi</div>` +
+    `<p style="background: url(&quot;${blob}&quot;) no-repeat; color: rgb(47, 91, 234);">B</p>`;
+  // A stand-in for the frame's document: frameHtml clones the body, drops contenteditable, reads innerHTML.
+  const editable = [{ removeAttribute: (name: string) => assert.equal(name, 'contenteditable') }];
+  const doc = { body: { cloneNode: () => ({ querySelectorAll: () => editable, innerHTML: serialised.replace(' contenteditable="true"', '') }) } } as unknown as Document;
+  const saved = frameHtml(doc, new Map([[blob, 'assets/x-0123456789ab.png']]));
+  assert.equal(saved, serialised.replace(' contenteditable="true"', '').split(blob).join('assets/x-0123456789ab.png'));
+  assert.deepEqual(designRefs(saved), ['assets/x-0123456789ab.png']);
+  // Drawn again on another device: the name resolves to that device's address, quotes intact.
+  const page = designFrameDocument({ width: 10, height: 10, html: saved }, { css: '' }, (r) => (r === 'assets/x-0123456789ab.png' ? 'blob:null/new' : undefined));
+  assert.equal((page.match(/url\(&quot;blob:null\/new&quot;\)/g) ?? []).length, 2);
+});
+
+test('file URLs: fetched once, let go when no view holds the design, or no frame names them, and 404s are remembered', async () => {
+  const fetched: string[] = [];
+  const revoked: string[] = [];
+  const timers: Array<() => void> = [];
+  let n = 0;
+  const cache = new DesignFileCache({
+    fetch: async (path) => {
+      fetched.push(path);
+      if (path.includes('missing')) throw new Error('HTTP 404');
+      if (path.includes('flaky')) throw new Error('Failed to fetch');
+      return new Blob([path]);
+    },
+    createUrl: () => `blob:u${++n}`,
+    revokeUrl: (url) => revoked.push(url),
+    later: (fn) => timers.push(fn),
+  });
+  const a = await cache.get('s', 'g_1', 'assets/a.png', 'k1');
+  assert.equal((await cache.get('s', 'g_1', 'assets/a.png', 'k1'))?.url, a?.url);
+  assert.equal(fetched.length, 1);
+
+  // A missing kit file is asked for once per kit version, however often frames redraw.
+  assert.equal(await cache.get('s', 'g_1', 'kit/missing.woff2', 'k1'), undefined);
+  assert.equal(await cache.get('s', 'g_1', 'kit/missing.woff2', 'k1'), undefined);
+  assert.equal(fetched.filter((p) => p.includes('missing')).length, 1);
+  await cache.get('s', 'g_1', 'kit/missing.woff2', 'k2');
+  assert.equal(fetched.filter((p) => p.includes('missing')).length, 2);
+  // A network failure is not a miss: asked again next time.
+  await cache.get('s', 'g_1', 'assets/flaky.png', 'k1');
+  await cache.get('s', 'g_1', 'assets/flaky.png', 'k1');
+  assert.equal(fetched.filter((p) => p.includes('flaky')).length, 2);
+
+  // Replace photo: the new image is named, the old one no longer; Undo names the old one again.
+  const b = await cache.get('s', 'g_1', 'assets/b.png', 'k1');
+  const font = await cache.get('s', 'g_1', 'kit/f.woff2', 'k1');
+  cache.prune('g_1', new Set(['assets/b.png', 'kit/f.woff2']), 'k1');
+  assert.deepEqual(revoked, [a!.url]);
+  assert.equal(cache.names.get(a!.url), 'assets/a.png', 'a revoked URL still reads back as its name');
+  const again = await cache.get('s', 'g_1', 'assets/a.png', 'k1');
+  assert.notEqual(again?.url, a!.url);
+  // A new kit version lets go of the old version's files.
+  cache.prune('g_1', new Set(['assets/a.png', 'assets/b.png', 'kit/f.woff2']), 'k2');
+  assert.deepEqual(revoked.slice(1), [font!.url]);
+
+  // Two views hold the design; when the last lets go (and none comes back in the grace time), all its URLs go.
+  const other = await cache.get('s', 'g_2', 'assets/c.png', 'k1');
+  const canvas = cache.hold('g_1');
+  const cover = cache.hold('g_1');
+  canvas();
+  assert.equal(timers.length, 0);
+  cover();
+  cache.hold('g_1')(); // a remount meanwhile: only its own, later release counts
+  timers[0]!();
+  assert.ok(!revoked.includes(again!.url));
+  timers[1]!();
+  assert.ok(revoked.includes(again!.url) && revoked.includes(b!.url));
+  assert.ok(!revoked.includes(other!.url));
+  assert.equal(cache.size, 1);
+});
+
+test("a teammate's edit of a frame drops my html undo for it, keeps my moves, and my own saves do not count", () => {
+  const h = new DesignHistory();
+  h.push({ label: 'Move', before: [{ key: 'a', x: 0, y: 0 }], after: [{ key: 'a', x: 10, y: 0 }] });
+  h.push({ label: 'Edit text', before: [{ key: 'a', html: '<p>old</p>' }], after: [{ key: 'a', html: '<p>mine</p>' }] });
+  h.push({ label: 'Edit text', before: [{ key: 'b', html: '<p>b0</p>' }], after: [{ key: 'b', html: '<p>b1</p>' }] });
+  h.push({ label: 'Delete', before: [{ key: 'c', frame: frame('c', 'r', 0, 0) }], after: [{ key: 'c', frame: null }] });
+  const own = new Set(['b|20']);
+  const isOwn = (key: string, at: number) => own.has(`${key}|${at}`);
+  const before = new Map([['a', 10], ['b', 10], ['d', 10]]);
+  // a: a teammate's edit (a stamp this app did not make). b: my own save. c: my delete (ours). d: taken off elsewhere. e: put on elsewhere.
+  const after = [{ key: 'a', updatedAt: 30 }, { key: 'b', updatedAt: 20 }, { key: 'e', updatedAt: 5 }];
+  const elsewhere = framesChangedElsewhere(before, after, isOwn, new Set(['c']));
+  assert.deepEqual(elsewhere.sort(), ['a', 'd', 'e']);
+  h.forgetHtml(elsewhere);
+  // Undo now goes past a's text edit (it would overwrite the teammate) to my delete, my b edit, then a's move.
+  assert.deepEqual([h.undo()?.label, h.undo()?.label, h.undo()?.label, h.canUndo], ['Delete', 'Edit text', 'Move', false]);
+  // The first load has nothing to compare with; an unchanged state changes nothing.
+  assert.deepEqual(framesChangedElsewhere(undefined, after, isOwn), []);
+  assert.deepEqual(framesChangedElsewhere(new Map([['a', 30]]), [{ key: 'a', updatedAt: 30 }], isOwn), []);
+});
+
+test('⌘K: a design and its own thread under one title list the design first', () => {
+  const designs = [{ threadId: 't_1', title: 'Spring ads' }, { threadId: 't_9', title: 'Other' }];
+  const has = (q: string) => (title: string) => title.toLowerCase().includes(q);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring Ads' }], has('spring')), true);
+  // A thread of another name, or the design's thread not among the matches: the usual order.
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring ads: chat' }], has('spring')), false);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_2', title: 'Spring ads' }], has('spring')), false);
+  assert.equal(designsBeforeThreads(designs, [{ id: 't_1', title: 'Spring ads' }], has('other')), false);
+});
+
+test('a design reopens where it was left, after a restart too, saved over what another window stored', () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
+  const a = new DesignViews(storage, 'v', 2);
+  a.set('g_1', { x: 10, y: 20, zoom: 0.5 });
+  a.flush();
+  // Another window saved its own meanwhile; ours is written over it, not instead of it.
+  const b = new DesignViews(storage, 'v', 2);
+  b.set('g_2', { x: 1, y: 2, zoom: 2 });
+  b.flush();
+  a.set('g_3', { x: 3, y: 3, zoom: 1 });
+  a.flush();
+  const after = new DesignViews(storage, 'v', 2);
+  // Only the two most recent are kept.
+  assert.equal(after.has('g_1'), false);
+  assert.deepEqual(after.get('g_2'), { x: 1, y: 2, zoom: 2 });
+  assert.deepEqual(after.get('g_3'), { x: 3, y: 3, zoom: 1 });
+  // Broken storage reads as nothing kept.
+  data.set('v', '{"g_9":{"x":"no"}}');
+  assert.equal(new DesignViews(storage, 'v').has('g_9'), false);
+  data.set('v', 'not json');
+  assert.equal(new DesignViews(storage, 'v').has('g_1'), false);
 });

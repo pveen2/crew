@@ -3,7 +3,8 @@
 // catches, the owner's undo history, and turning resolved file addresses back into the names
 // frames store. Frames are placed freely; rows only come back with Tidy up.
 
-import type { DesignFrame, DesignKitChoice } from '@crew/protocol';
+import type { DesignFrame, DesignKit, DesignKitChoice } from '@crew/protocol';
+import { designFrameDocument } from '@crew/protocol';
 
 export const FRAME_GAP = 96;
 export const ROW_GAP = 600;
@@ -68,6 +69,74 @@ export function tidyLayout(frames: readonly (Placed & Pick<DesignFrame, 'row'>)[
 
 export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+}
+
+/**
+ * Where each design was left on screen (pan and zoom), kept on this device: a design reopens where
+ * it was left, also after the app quit. Saved a moment after the last move, over what is stored now
+ * (another window of the app may have saved its own), and only the most recent designs are kept.
+ */
+export class DesignViews {
+  private readonly views = new Map<string, View>();
+  private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  private readonly key: string;
+  private readonly max: number;
+  private pending = new Map<string, View>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(storage: Pick<Storage, 'getItem' | 'setItem'> | null, key = 'crew.design.views', max = 100) {
+    this.storage = storage;
+    this.key = key;
+    this.max = max;
+    for (const [id, v] of Object.entries(this.read())) this.views.set(id, v);
+  }
+
+  private read(): Record<string, View> {
+    try {
+      const raw = JSON.parse(this.storage?.getItem(this.key) ?? '{}') as unknown;
+      if (!raw || typeof raw !== 'object') return {};
+      const ok = (v: unknown): v is View =>
+        !!v && typeof v === 'object' && ['x', 'y', 'zoom'].every((k) => Number.isFinite((v as Record<string, unknown>)[k])) && (v as View).zoom > 0;
+      return Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter((e): e is [string, View] => ok(e[1])).map(([id, v]) => [id, { x: v.x, y: v.y, zoom: clampZoom(v.zoom) }]));
+    } catch {
+      return {};
+    }
+  }
+
+  get(id: string): View | undefined {
+    return this.views.get(id);
+  }
+
+  has(id: string): boolean {
+    return this.views.has(id);
+  }
+
+  set(id: string, view: View): void {
+    this.views.delete(id);
+    this.views.set(id, view);
+    this.pending.set(id, view);
+    if (this.timer === null) this.timer = setTimeout(() => this.flush(), 400);
+  }
+
+  /** Writes what changed now (also when the window closes). */
+  flush(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.pending.size || !this.storage) return;
+    const stored = this.read();
+    for (const [id, v] of this.pending) {
+      delete stored[id];
+      stored[id] = v;
+    }
+    this.pending.clear();
+    const ids = Object.keys(stored);
+    for (const id of ids.slice(0, Math.max(0, ids.length - this.max))) delete stored[id];
+    try {
+      this.storage.setItem(this.key, JSON.stringify(stored));
+    } catch {
+      /* storage unavailable: the views last for this session */
+    }
+  }
 }
 
 /** Fits a box into the viewport, never past 100% so small frames stay sharp. */
@@ -247,12 +316,37 @@ export class DesignHistory {
     return this.undone.length > 0;
   }
 
-  /** An agent wrote these frames: undoing an older text edit would overwrite its work. */
+  /** Someone else (an agent, a teammate) wrote these frames: undoing an older text edit would overwrite their work. */
   forgetHtml(keys: readonly string[]): void {
     const hit = (s: HistoryStep) => s.before.concat(s.after).some((f) => keys.includes(f.key) && (f.html !== undefined || f.frame !== undefined));
     this.done = this.done.filter((s) => !hit(s));
     this.undone = this.undone.filter((s) => !hit(s));
   }
+}
+
+/**
+ * The frames someone else changed between two states from the server: html this app instance did
+ * not write (a new updatedAt that is not one of its own saves), or a frame put on or taken off by
+ * someone else. `before` is each frame's updatedAt as last seen (undefined: the first load, nothing
+ * to compare); `ours` are keys this instance itself just changed (its own delete, duplicate). Their
+ * html steps leave this instance's undo history (DesignHistory.forgetHtml); moves stay undoable.
+ */
+export function framesChangedElsewhere(
+  before: ReadonlyMap<string, number> | undefined,
+  after: readonly Pick<DesignFrame, 'key' | 'updatedAt'>[],
+  own: (key: string, updatedAt: number) => boolean,
+  ours: ReadonlySet<string> = new Set(),
+): string[] {
+  if (!before) return [];
+  const out: string[] = [];
+  const now = new Set<string>();
+  for (const f of after) {
+    now.add(f.key);
+    if (ours.has(f.key)) continue;
+    if (before.get(f.key) !== f.updatedAt && !own(f.key, f.updatedAt)) out.push(f.key);
+  }
+  for (const key of before.keys()) if (!now.has(key) && !ours.has(key)) out.push(key);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +393,151 @@ export function designFilePath(designId: string, ref: string): string | null {
   const m = /^(assets|kit)\/(.+)$/.exec(ref);
   if (!m || m[2]!.split('/').some((p) => !p || p === '.' || p === '..')) return null;
   return `/api/designs/${encodeURIComponent(designId)}/${m[1]}/${m[2]!.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/**
+ * What a frame drawn in the app may load: its files (blob: and data: URLs the app made), https
+ * images, inline styles. No scripts, no nested frames or plugins: an <iframe src="file:///…"> in a
+ * frame would otherwise show a file of this Mac on the artboard (the app itself is a file: page).
+ */
+export const CANVAS_FRAME_CSP =
+  "default-src 'none'; img-src blob: data: https:; media-src blob: data: https:; font-src blob: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/** A frame's page for an iframe in the app (the artboard, a cover), with CANVAS_FRAME_CSP in front. */
+export function canvasFrameDocument(frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: Pick<DesignKit, 'css'>, resolve: (ref: string) => string | undefined): string {
+  return designFrameDocument(frame, kit, resolve).replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="${CANVAS_FRAME_CSP}">`);
+}
+
+// ---------------------------------------------------------------------------
+// The files frames name, fetched once and handed out as blob: URLs
+
+interface CachedFile {
+  designId: string;
+  ref: string;
+  kitVersion: string | null;
+  file: Promise<{ blob: Blob; url: string }>;
+  url?: string;
+}
+
+/**
+ * Frames' files by design: fetched once each and given a blob: URL, which is let go (revoked) when
+ * nothing on screen shows the design any more (a while after the last view of it lets go: the chat
+ * opening beside it remounts the canvas), and, while it is shown, when no frame and not the kit
+ * names the file any more. A file the server does not have (404) is not asked for again: a kit file
+ * per kit version, an image (named by its bytes) at all. Every URL ever handed out stays known by
+ * its name, so a frame's html read back from the page never keeps a URL, even a revoked one.
+ */
+export class DesignFileCache {
+  /** blob: URL → the `assets/…` or `kit/…` name it stood for. */
+  readonly names = new Map<string, string>();
+  private readonly entries = new Map<string, CachedFile>();
+  private readonly misses = new Set<string>();
+  private readonly holds = new Map<string, { count: number; gen: number }>();
+  private readonly deps: {
+    fetch(path: string): Promise<Blob>;
+    createUrl(blob: Blob): string;
+    revokeUrl(url: string): void;
+    later(fn: () => void, ms: number): void;
+  };
+  private readonly graceMs: number;
+
+  constructor(deps: DesignFileCache['deps'], graceMs = 30_000) {
+    this.deps = deps;
+    this.graceMs = graceMs;
+  }
+
+  private key(scope: string, designId: string, ref: string, kitVersion: string): string {
+    // Images are stored by content (a new image is a new name); kit files change with the kit.
+    return `${scope}|${designId}|${ref}${ref.startsWith('kit/') ? `|${kitVersion}` : ''}`;
+  }
+
+  /** A file with its blob: URL, fetched the first time; undefined when it cannot be had. */
+  get(scope: string, designId: string, ref: string, kitVersion: string): Promise<{ blob: Blob; url: string } | undefined> {
+    const path = designFilePath(designId, ref);
+    const key = this.key(scope, designId, ref, kitVersion);
+    if (!path || this.misses.has(key)) return Promise.resolve(undefined);
+    let entry = this.entries.get(key);
+    if (!entry) {
+      const e: CachedFile = {
+        designId,
+        ref,
+        kitVersion: ref.startsWith('kit/') ? kitVersion : null,
+        file: this.deps.fetch(path).then((blob) => {
+          const url = this.deps.createUrl(blob);
+          this.names.set(url, ref);
+          // Let go before it arrived: not kept.
+          if (this.entries.get(key) !== e) this.deps.revokeUrl(url);
+          else e.url = url;
+          return { blob, url };
+        }),
+      };
+      e.file.catch((err: Error) => {
+        if (this.entries.get(key) === e) this.entries.delete(key);
+        if (/\bHTTP 404\b/.test(err.message)) this.misses.add(key);
+      });
+      this.entries.set(key, e);
+      entry = e;
+    }
+    return entry.file.catch((err: Error) => {
+      console.warn(`[designs] ${ref}: ${err.message}`);
+      return undefined;
+    });
+  }
+
+  /** A view shows this design's files until the function it answers is called. */
+  hold(designId: string): () => void {
+    const h = this.holds.get(designId) ?? { count: 0, gen: 0 };
+    h.count += 1;
+    h.gen += 1;
+    this.holds.set(designId, h);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      h.count -= 1;
+      if (h.count > 0) return;
+      const gen = ++h.gen;
+      this.deps.later(() => {
+        if (h.count === 0 && h.gen === gen) this.release(designId, () => false);
+      }, this.graceMs);
+    };
+  }
+
+  /** Lets go of a design's files no frame or kit names now (`refs`), and kit files of another kit version. */
+  prune(designId: string, refs: ReadonlySet<string>, kitVersion: string): void {
+    this.release(designId, (e) => refs.has(e.ref) && (e.kitVersion === null || e.kitVersion === kitVersion));
+  }
+
+  private release(designId: string, keep: (e: CachedFile) => boolean): void {
+    for (const [key, e] of this.entries) {
+      if (e.designId !== designId || keep(e)) continue;
+      this.entries.delete(key);
+      if (e.url) this.deps.revokeUrl(e.url);
+    }
+  }
+
+  /** Files held right now (for tests). */
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ⌘K
+
+/**
+ * Whether ⌘K lists Designs before Threads: a design made from Designs gets a thread of its own under
+ * the same title, so typing that title finds both, and the design is what was meant (its chat opens
+ * beside it). True when a design and its own thread of the same title are both among the matches.
+ */
+export function designsBeforeThreads(
+  designs: readonly { threadId: string; title: string }[],
+  threads: readonly { id: string; title: string }[],
+  matches: (title: string) => boolean,
+): boolean {
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const shown = new Map(threads.filter((t) => matches(t.title)).map((t) => [t.id, t.title]));
+  return designs.some((d) => matches(d.title) && shown.has(d.threadId) && same(shown.get(d.threadId)!, d.title));
 }
 
 // ---------------------------------------------------------------------------

@@ -362,12 +362,14 @@ if (HAS_DESIGNS) {
     {
       description:
         "Get a design's frames with their html and who last changed them (updatedBy \"owner\": the owner's edits). Read it before you change frames, so you build on the owner's edits instead of overwriting them. " +
-        'With saveTo (a folder in drafts/), each frame is written there as a page that opens on its own (with kit/ and assets/ beside it) instead of returning html: edit those files, then put them back with put_design_frames { file }.',
+        'With saveTo (a folder in drafts/), each frame is written there as a page that opens on its own (with kit/ and assets/ beside it) instead of returning html: edit those files, then put them back with put_design_frames { file }. ' +
+        'saveTo overwrites what is already in that folder under the same names (<key>.html for each frame, kit/, assets/): save to a new folder to keep earlier pages.',
       inputSchema: {
         design: designRef,
-        saveTo: z.string().max(300).optional().describe('A folder in drafts/, e.g. "drafts/spring-ads". Only for agents with a drafts/ folder.'),
+        saveTo: z.string().max(300).optional().describe('A folder in drafts/, e.g. "drafts/spring-ads". Overwrites pages of the same name there. Only for agents with a drafts/ folder.'),
       },
-      annotations: local,
+      // Not read-only: with saveTo it writes, and overwrites, files in drafts/.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     forward('get_design'),
   );

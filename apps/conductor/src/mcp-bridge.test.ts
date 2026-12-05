@@ -14,7 +14,7 @@ import { describe, it } from 'node:test';
 const BRIDGE = join(dirname(fileURLToPath(import.meta.url)), 'mcp-bridge.ts');
 
 /** Start the bridge, list its tools over stdio, and stop it. */
-async function listTools(env: Record<string, string>): Promise<{ tools: Array<{ name: string; description?: string }>; stderr: string }> {
+async function listTools(env: Record<string, string>): Promise<{ tools: Array<{ name: string; description?: string; annotations?: Record<string, boolean> }>; stderr: string }> {
   const child = spawn(process.execPath, [BRIDGE], {
     env: { ...process.env, CREW_URL: 'http://127.0.0.1:1', CREW_SESSION_ID: 's_1', CREW_THREAD_ID: 't_1', CREW_AGENT: 'lead', CREW_BRIDGE_TOKEN: 'x', ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -67,6 +67,15 @@ describe('crew bridge', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("says get_design can write (saveTo overwrites pages in drafts/), unlike the design tools that only read", async () => {
+    const { tools } = await listTools({ CREW_HAS_DESIGNS: '1' });
+    const get = tools.find((t) => t.name === 'get_design')!;
+    assert.equal(get.annotations?.readOnlyHint, false);
+    assert.equal(get.annotations?.destructiveHint, true);
+    assert.match(get.description ?? '', /saveTo overwrites/);
+    assert.equal(tools.find((t) => t.name === 'list_designs')?.annotations?.readOnlyHint, true);
   });
 
   it('a cancelled MCP call drops its request to the conductor (which then stops what it was doing)', async () => {

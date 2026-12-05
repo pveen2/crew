@@ -20,7 +20,7 @@ import type {
 } from '@crew/protocol';
 import { designRefs } from '@crew/protocol';
 import { apiCall, apiRaw, conductorUrl, fetchBlob, getState, loadThread } from './store';
-import { DesignHistory, designFilePath } from './design-canvas';
+import { DesignFileCache, DesignHistory, framesChangedElsewhere } from './design-canvas';
 
 export type FrameChange = UpdateDesignFramesRequest['frames'][number];
 
@@ -175,6 +175,7 @@ export async function loadCover(design: Pick<DesignSummary, 'id' | 'cover'>): Pr
     // An older conductor sends every frame: only the cover's are kept.
     const frames = d.frames.filter((f) => keys.includes(f.key));
     set((s) => ({ covers: { ...s.covers, [design.id]: { sig, frames, kit: d.kit } } }));
+    pruneDesignFiles(design.id);
   } catch (err) {
     console.warn('[designs] cover:', (err as Error).message);
   } finally {
@@ -182,9 +183,16 @@ export async function loadCover(design: Pick<DesignSummary, 'id' | 'cover'>): Pr
   }
 }
 
-/** A design as the server has it, with the owner's changes still on their way kept on top. */
-function keepDesign(d: DesignResponse): void {
+/**
+ * A design as the server has it, with the owner's changes still on their way kept on top. A frame
+ * whose html someone else changed meanwhile (a teammate's edit arrives only as a reload, without
+ * `frames`) leaves this instance's undo history, so an undo never writes over their work.
+ * `ours`: keys this instance just changed itself.
+ */
+function keepDesign(d: DesignResponse, ours: Iterable<string> = []): void {
   const stamps = new Map(d.frames.map((f) => [f.key, f.updatedAt]));
+  const elsewhere = framesChangedElsewhere(serverStamps.get(d.id), d.frames, (key, at) => ownStamps.has(`${d.id}|${key}|${at}`), new Set(ours));
+  if (elsewhere.length) historyOf(d.id).forgetHtml(elsewhere);
   serverStamps.set(d.id, stamps);
   set((s) => {
     const here = s.open[d.id];
@@ -204,6 +212,7 @@ function keepDesign(d: DesignResponse): void {
       list: s.list && !d.archivedAt ? { ...s.list, [d.id]: summary } : s.list,
     };
   });
+  pruneDesignFiles(d.id);
 }
 
 /** After a reconnect: the list, the designs on screen, and the thread beside the open one. */
@@ -386,6 +395,7 @@ export function changeFrames(id: string, changes: FrameChange[]): Promise<boolea
     else if (next) frames = [...frames, next];
   }
   set((s) => ({ open: { ...s.open, [id]: { ...s.open[id]!, frames } }, saving: s.saving + 1 }));
+  pruneDesignFiles(id);
   const keys = sent.map((c) => c.key);
   hold(id, keys, 1);
   const run = async (): Promise<boolean> => {
@@ -406,7 +416,7 @@ export function changeFrames(id: string, changes: FrameChange[]): Promise<boolea
         const f = c.html !== undefined || c.restore ? r.json.frames.find((x) => x.key === c.key) : undefined;
         if (f) ownStamps.add(`${id}|${f.key}|${f.updatedAt}`);
       }
-      keepDesign(r.json);
+      keepDesign(r.json, keys);
       return true;
     } catch (err) {
       hold(id, keys, -1);
@@ -430,7 +440,7 @@ export async function duplicateFrame(id: string, key: string): Promise<string | 
   try {
     await queues.get(id);
     const r = await apiCall<DuplicateDesignFrameResponse>('POST', `/api/designs/${encodeURIComponent(id)}/frames/${encodeURIComponent(key)}/duplicate`);
-    keepDesign(r);
+    keepDesign(r, [r.key]);
     return r.key;
   } catch (err) {
     toast.error({ title: 'Could not duplicate the frame', description: (err as Error).message });
@@ -449,34 +459,46 @@ export async function uploadDesignAsset(id: string, blob: Blob, name: string): P
 // ---------------------------------------------------------------------------
 // Files frames name
 
-/** Every blob: URL handed out, back to the name it stands for (to save frames with their names). */
-export const fileUrls = new Map<string, string>();
-const files = new Map<string, Promise<{ blob: Blob; url: string }>>();
+const fileCache = new DesignFileCache({
+  fetch: fetchBlob,
+  createUrl: (blob) => URL.createObjectURL(blob),
+  revokeUrl: (url) => URL.revokeObjectURL(url),
+  later: (fn, ms) => void window.setTimeout(fn, ms),
+});
 
-function fileKey(designId: string, ref: string, kitVersion: string): string {
-  // Assets are stored by content (a new image is a new name); kit files change with the kit.
-  return `${conductorUrl()}|${designId}|${ref}${ref.startsWith('kit/') ? `|${kitVersion}` : ''}`;
-}
+/** Every blob: URL handed out, back to the name it stands for (to save frames with their names). */
+export const fileUrls: ReadonlyMap<string, string> = fileCache.names;
 
 /** A frame's file, fetched signed in once, with its blob: URL. */
 function designFile(designId: string, ref: string, kitVersion: string): Promise<{ blob: Blob; url: string } | undefined> {
-  const path = designFilePath(designId, ref);
-  if (!path) return Promise.resolve(undefined);
-  const key = fileKey(designId, ref, kitVersion);
-  let p = files.get(key);
-  if (!p) {
-    p = fetchBlob(path).then((blob) => {
-      const url = URL.createObjectURL(blob);
-      fileUrls.set(url, ref);
-      return { blob, url };
-    });
-    p.catch(() => files.delete(key));
-    files.set(key, p);
-  }
-  return p.catch((err: Error) => {
-    console.warn(`[designs] ${ref}: ${err.message}`);
-    return undefined;
-  });
+  return fileCache.get(conductorUrl(), designId, ref, kitVersion);
+}
+
+/** A view (the canvas, a cover) shows a design's files until the answer is called. */
+export function holdDesignFiles(designId: string): () => void {
+  return fileCache.hold(designId);
+}
+
+const pruneTimers = new Map<string, number>();
+/**
+ * After a design changed: files no frame on screen or in a cover names any more (a replaced photo,
+ * a frame taken off) are let go. A few seconds later, so a page being rebuilt has its new files.
+ * Undo of Replace photo names the old image again and simply fetches it again.
+ */
+function pruneDesignFiles(designId: string): void {
+  window.clearTimeout(pruneTimers.get(designId));
+  pruneTimers.set(
+    designId,
+    window.setTimeout(() => {
+      pruneTimers.delete(designId);
+      const open = state.open[designId];
+      const cover = state.covers[designId];
+      const kit = open?.kit ?? cover?.kit;
+      if (!kit) return;
+      const texts = [kit.css, ...(open?.frames ?? []).map((f) => f.html), ...(cover?.frames ?? []).map((f) => f.html)];
+      fileCache.prune(designId, new Set(texts.flatMap((t) => designRefs(t))), kit.version);
+    }, 5000),
+  );
 }
 
 /** A frame's file as a blob: URL (cached), or undefined when it cannot be had. */

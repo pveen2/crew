@@ -866,9 +866,11 @@ img{display:block;max-width:none}`;
 /**
  * `assets/<file>` and `kit/<file>` names in html or css, after a quote, a bracket, a comma or a
  * space. Also after `&quot;` or `&#39;`: a browser writes an inline style it changed (the app's text
- * toolbar) as style="background: url(&quot;assets/…&quot;)".
+ * toolbar) as style="background: url(&quot;assets/…&quot;)". And as an unquoted attribute value
+ * (<img src=assets/x.png>), but only right after the attribute's name: a bare `=` would also match
+ * inside a link such as https://example.com/?next=assets/x.png and rewrite it.
  */
-const DESIGN_REF = /(["'(,\s]|&quot;|&#39;)((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
+const DESIGN_REF = /(["'(,\s]|&quot;|&#39;|\s(?:src|SRC|poster|POSTER|href|HREF|data|DATA)\s*=\s*)((?:assets|kit)\/[A-Za-z0-9][A-Za-z0-9._\/-]*)/g;
 
 /** Every `assets/…` and `kit/…` file a piece of html or css names. */
 export function designRefs(text: string): string[] {

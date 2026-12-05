@@ -2439,7 +2439,7 @@ export class Runtime {
       case 'delete_design_frames':
       case 'render_design':
         if (!this.designsFor(crew, agent, session)) throw new Error(`Unknown tool ${tool}`);
-        return this.designTool(session, agent, tool, args);
+        return this.designTool(session, agent, tool, args, signal);
       case 'theme_preview':
       case 'code_review':
       case 'open_pull_request':
@@ -2920,7 +2920,8 @@ export class Runtime {
     return !clashes.length;
   }
 
-  private designTool(session: SessionRow, agent: LoadedAgent, tool: string, args: Record<string, unknown>): Promise<ToolResult> {
+  /** `signal`: the agent went away; a render it started stops and its Chrome goes. */
+  private designTool(session: SessionRow, agent: LoadedAgent, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const thread = this.store.thread(session.threadId);
     const owner = thread?.createdBy ?? null;
     return runDesignTool(
@@ -2938,7 +2939,7 @@ export class Runtime {
           if (session.workdir) syncAttachments(threadId, session.workdir);
           return `attachments/${name}`;
         },
-        render: (jobs, opts) => renderQueued(jobs, opts),
+        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal }),
         announce: (design, frames) => {
           this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'design', designId: design.id, title: design.title, frames });
         },
@@ -2969,13 +2970,14 @@ export class Runtime {
     return this.designs.create(name, newThread);
   }
 
-  /** One frame of a design as a full-size PNG (headless Chrome). */
-  async designFramePng(designId: string, key: string): Promise<Buffer | undefined> {
+  /** One frame of a design as a full-size PNG (headless Chrome). `signal`: whoever asked went away. */
+  async designFramePng(designId: string, key: string, signal?: AbortSignal): Promise<Buffer | undefined> {
     const frame = this.designs.frame(designId, key);
     if (!frame) return undefined;
     const loaded = this.designKit();
     const [png] = await renderQueued([{ frame }], {
       kit: loaded.kit,
+      signal,
       file: (ref) => {
         const [top, ...rest] = ref.split('/');
         return top === 'assets' ? this.designs.assetFile(designId, rest.join('/')) : loaded.file(rest.join('/'));

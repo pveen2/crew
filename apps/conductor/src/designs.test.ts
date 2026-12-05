@@ -211,6 +211,22 @@ describe('Images stored with a design', () => {
   });
 });
 
+describe('Image names without quotes', () => {
+  it('finds src=assets/… and poster=kit/…, but not assets/… inside a link or text', () => {
+    assert.deepEqual(designRefs('<img src=assets/a.png alt=x><video poster = kit/logo.svg></video>'), ['assets/a.png', 'kit/logo.svg']);
+    assert.equal(resolveDesignRefs('<img src=assets/a.png>', () => 'blob:x/1'), '<img src=blob:x/1>');
+    for (const t of ['<a href="https://example.com/?next=assets/a.png">', '<img src="https://example.com/x?y=assets/a.png">', 'a=assets/a.png', 'ASSETS/a.png'])
+      assert.deepEqual(designRefs(t), [], t);
+    const { designs, cleanup } = setupDesigns();
+    try {
+      const d = designs.create('Ads', 't_1');
+      assert.throws(() => designs.putFrames(d.id, [frame('x', 'r', { html: '<img src=assets/gone.png>' })]), /assets\/gone\.png is not stored/);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
 describe('The design kit', () => {
   it('rewrites relative urls to kit/ and drops those that leave design/', () => {
     const w: string[] = [];

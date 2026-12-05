@@ -706,7 +706,12 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
               return send(res, 200, { ...design, key });
             }
             if (req.method === 'GET' && rest1?.endsWith('.png') && !rest2) {
-              const png = await runtime.designFramePng(id, rest1.slice(0, -4));
+              // The app moved on before the render finished: its Chrome stops rather than finish for no one.
+              const gone = new AbortController();
+              res.on('close', () => {
+                if (!res.writableEnded) gone.abort();
+              });
+              const png = await runtime.designFramePng(id, rest1.slice(0, -4), gone.signal);
               if (!png) return send(res, 404, { error: 'No such frame' });
               res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(png.length), 'cache-control': 'private, no-store' });
               res.end(png);

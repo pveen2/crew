@@ -4,10 +4,10 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CrewEvent, DesignKit, DesignSummary } from '@crew/protocol';
-import { designFrameDocument } from '@crew/protocol';
 import { Icon, IconButton, NavItem, Panel, Text, cx } from '@crew/ui';
 import { navigate, personName, sameEmail, useApp } from '../store';
-import { DESIGNS_NEED_UPDATE, coverSig, createDesign, designList, frameCount, loadCover, loadDesigns, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
+import { DESIGNS_NEED_UPDATE, coverSig, createDesign, designList, frameCount, holdDesignFiles, loadCover, loadDesigns, resolveDesignFiles, setDesignsScope, useDesigns, type DesignsScope } from '../designs';
+import { canvasFrameDocument } from '../design-canvas';
 import { BoardNamePopover } from './Boards';
 import { PersonFace, age, useNow } from './common';
 import { LibraryBar, LibraryColumns, LibraryHeader, moveLibraryFocus, useLibraryLayout } from './Library';
@@ -202,6 +202,8 @@ export function NewDesignButton() {
 export function useDesignFiles(designId: string, texts: string[], kit: DesignKit | undefined): Map<string, string> | null {
   const [files, setFiles] = useState<Map<string, string> | null>(null);
   const key = texts.join('\u0000') + (kit ? `\u0000${kit.version}\u0000${kit.css}` : '');
+  // Its files stay while this view shows the design (designs.ts lets go of them after).
+  useEffect(() => holdDesignFiles(designId), [designId]);
   useEffect(() => {
     if (!kit) return;
     let live = true;
@@ -278,7 +280,7 @@ export const DesignCover = memo(function DesignCover({
                     title=""
                     tabIndex={-1}
                     sandbox="allow-same-origin"
-                    srcDoc={designFrameDocument(f, full.kit, (r) => files.get(r))}
+                    srcDoc={canvasFrameDocument(f, full.kit, (r) => files.get(r))}
                     width={c.width}
                     height={c.height}
                     style={{ transform: `scale(${scale})` }}

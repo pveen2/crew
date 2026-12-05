@@ -1,17 +1,16 @@
 // node --test: the design tools agents use (design-tools.ts) against a real store: pages in drafts/
 // to frames and back, local and attachments/ images stored with the design, writing only inside
 // drafts/, the refusal to overwrite an owner's edit, designs of threads the owner cannot see, and
-// rendering (with a real Chrome when one is installed).
+// what render_design does with the images (the renderer itself: design-render.test.ts).
 
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { DesignSummary } from '@crew/protocol';
+import { designRefs, resolveDesignRefs, type DesignSummary } from '@crew/protocol';
 import { defaultKit } from '@crew/sdk/design-kit';
-import { chromePath, privateHost, renderFrames } from './design-render.ts';
-import { DESIGN_TOOLS, designGuide, designToolClashes, frameToPage, pageMeta, pageToFrameHtml, runDesignTool, type DesignToolDeps } from './design-tools.ts';
+import { DESIGN_TOOLS, designGuide, designToolClashes, frameToPage, pageMeta, pageToFrameHtml, runDesignTool, withoutScripts, type DesignToolDeps } from './design-tools.ts';
 import { Store } from './db.ts';
 import { Designs } from './designs.ts';
 
@@ -67,6 +66,18 @@ describe('Pages to frames', () => {
     assert.equal(pageToFrameHtml('<p>fragment</p><script>x</script>'), '<p>fragment</p>');
   });
 
+  it('reads a body to its last </body>, and drops scripts the way a browser reads them', () => {
+    // A stray </body> inside the frame does not cut it short.
+    assert.equal(pageToFrameHtml('<!doctype html><html><head></head><body><p>a</p></body><p>b</p>\n</body></html>'), '<p>a</p></body><p>b</p>');
+    // A script ends at its first </script, as in a browser; "<script" in a comment, an attribute or a <style> is text.
+    assert.equal(withoutScripts('<p>a</p><script>var s = 1;</script ><p>b</p>'), '<p>a</p><p>b</p>');
+    assert.equal(withoutScripts('<p title="<script>x</script>">t</p>'), '<p title="<script>x</script>">t</p>');
+    assert.equal(withoutScripts('<!-- <script>x</script> --><style>/* <script> */ p{color:red}</style>'), '<!-- <script>x</script> --><style>/* <script> */ p{color:red}</style>');
+    assert.equal(withoutScripts('<SCRIPT src="a.js"></SCRIPT><script\ntype="module">import "x"</script>ok</script>'), 'ok');
+    assert.equal(withoutScripts('<p>a</p><script>never closed'), '<p>a</p>');
+    assert.equal(withoutScripts('a < b, <3 and <!x>'), 'a < b, <3 and <!x>');
+  });
+
   it('lists the team kit in the guide and lets a team tool of the same name win', () => {
     const guide = designGuide(defaultKit().kit);
     assert.match(guide, /var\(--type-48\)/);
@@ -109,6 +120,59 @@ describe('Design tools', () => {
       const after = s.designs.get(design.id)!.frames[0]!;
       assert.equal(after.html, html);
       assert.deepEqual([after.row, after.width, after.height], ['Story 1080×1920', 1080, 1920]);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('stores images named without quotes (src=photos/x.png), and knows the design\'s own that way', async () => {
+    const s = setup();
+    try {
+      mkdirSync(join(s.workdir, 'drafts', 'p'), { recursive: true });
+      writeFileSync(join(s.workdir, 'drafts', 'p', 'hero.png'), PNG);
+      writeFileSync(join(s.workdir, 'drafts', 'p', 'a.html'), '<body><img src=hero.png alt=x><a href="https://example.com/?next=assets/none.png">l</a></body>');
+      const put = await s.run('put_design_frames', { title: 'U', frames: [{ key: 'a', row: 'r', title: 't', width: 100, height: 100, file: 'drafts/p/a.html' }] });
+      const html = s.designs.get(put.json.design.id)!.frames[0]!.html;
+      assert.match(html, /^<img src=assets\/hero-[0-9a-f]+\.png alt=x>/);
+      // A link that only contains assets/… is left alone.
+      assert.match(html, /\?next=assets\/none\.png/);
+      // Put back as it is: the unquoted name is the design's own image.
+      writeFileSync(join(s.workdir, 'drafts', 'p', 'b.html'), `<body>${html}</body>`);
+      await s.run('put_design_frames', { design: put.json.design.id, frames: [{ key: 'a', row: 'r', title: 't', width: 100, height: 100, file: 'drafts/p/b.html' }] });
+      assert.equal(s.designs.get(put.json.design.id)!.frames[0]!.html, html);
+      writeFileSync(join(s.workdir, 'drafts', 'p', 'c.html'), '<body><img src=nope.png></body>');
+      await assert.rejects(s.run('put_design_frames', { design: put.json.design.id, frames: [{ key: 'a', row: 'r', title: 't', width: 100, height: 100, file: 'drafts/p/c.html' }] }), /Images not found: nope\.png/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('gives back an awkward frame unchanged through a saved page, an owner\'s toolbar style included', async () => {
+    const s = setup();
+    try {
+      const d = s.designs.create('R', THREAD);
+      const a = s.designs.saveAsset(d.id, 'a.png', PNG).ref;
+      const b = s.designs.saveAsset(d.id, 'b.png', PNG2).ref;
+      // What Chromium writes for an inline style the app's toolbar changed (url with &quot;), next to
+      // entities, &amp; in links, srcset, url() in <style>, comments, CDATA-like text, an attribute
+      // holding "<script>", and a stray </body>.
+      const html = [
+        `<style>.h{background:url('${b}') no-repeat} /* </body> <script> */</style>`,
+        `<div class="h" style="background-image: url(&quot;${a}&quot;); color: rgb(47, 91, 234);">Fish &amp; chips &lt;b&gt; &#8217;</div>`,
+        `<a href="https://example.com/?a=1&amp;b=2">link</a><img srcset="${a} 1x, ${b} 2x" src=${a} alt="">`,
+        `<!-- a note </body> <script>x</script> --><p title="<script>">t</p><p><![CDATA[ x < y ]]></p></body><i>after</i>`,
+      ].join('\n');
+      s.designs.putFrames(d.id, [{ key: 'r', row: 'r', title: 'R', width: 300, height: 300, html }]);
+      const stored = s.designs.get(d.id)!.frames[0]!.html;
+      assert.equal(stored, html);
+      await s.run('get_design', { design: d.id, saveTo: 'drafts/r' });
+      for (const ref of [a, b]) assert.ok(existsSync(join(s.workdir, 'drafts', 'r', ref)), ref);
+      await s.run('put_design_frames', { design: d.id, frames: [{ file: 'drafts/r/r.html' }] });
+      const back = s.designs.get(d.id)!.frames[0]!.html;
+      assert.equal(back, html);
+      // The style the browser wrote still names the image, and it resolves.
+      assert.ok(designRefs(back).includes(a));
+      assert.match(resolveDesignRefs(back, (r) => (r === a ? 'blob:x' : undefined)), /url\(&quot;blob:x&quot;\)/);
     } finally {
       s.cleanup();
     }
@@ -202,40 +266,5 @@ describe('Design tools', () => {
     } finally {
       s.cleanup();
     }
-  });
-});
-
-describe('Rendering with Chrome', () => {
-  it('keeps renders off private hosts', () => {
-    for (const h of ['localhost', '127.0.0.1', '10.0.0.2', '192.168.1.1', '[::1]', 'metadata', '169.254.169.254', 'printer.local']) assert.ok(privateHost(h), h);
-    for (const h of ['cdn.example.com', '8.8.8.8']) assert.ok(!privateHost(h), h);
-  });
-
-  let chrome: string | undefined;
-  try {
-    chrome = chromePath();
-  } catch {
-    chrome = undefined;
-  }
-  it('renders a frame at its size with its images, and no script or local file gets in', { skip: chrome ? false : 'no Chrome installed' }, async () => {
-    const red = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
-      'base64',
-    );
-    const [png] = await renderFrames(
-      [
-        {
-          frame: {
-            width: 200,
-            height: 100,
-            html: '<style>img{width:200px;height:100px}</style><img src="assets/red.png"><iframe src="file:///etc/hosts"></iframe><script>document.body.style.background="blue"</script>',
-          },
-        },
-      ],
-      { kit: defaultKit().kit, file: (ref) => (ref === 'assets/red.png' ? { mime: 'image/png', data: red } : undefined), chrome },
-    );
-    // A 200x100 PNG: the size is in the IHDR chunk.
-    assert.equal(png!.readUInt32BE(16), 200);
-    assert.equal(png!.readUInt32BE(20), 100);
   });
 });

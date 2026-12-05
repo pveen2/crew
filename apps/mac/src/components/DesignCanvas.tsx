@@ -13,7 +13,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { DesignFrame, DesignKit, DesignKitChoice, DesignResponse, MediaItem, Pin } from '@crew/protocol';
-import { designFrameDocument, designRefs } from '@crew/protocol';
+import { designRefs } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Panel, PanelHeader, Spinner, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { navigate, pinFile, useApp } from '../store';
 import { mediaBlob } from '../media';
@@ -34,7 +34,9 @@ import {
 import {
   SNAP_PX,
   ZOOM_STEP,
+  DesignViews,
   boundsOf,
+  canvasFrameDocument,
   colorChoice,
   fitView,
   frameAt,
@@ -84,8 +86,9 @@ type Drag =
     }
   | { kind: 'marquee'; start: { x: number; y: number }; additive: Set<string> };
 
-/** Where each design was left on screen, for this session. */
-const views = new Map<string, View>();
+/** Where each design was left on screen, kept on this device (design-canvas.ts). */
+const views = new DesignViews(typeof localStorage === 'undefined' ? null : localStorage);
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => views.flush());
 
 /** Fields a frame took and gives back, for the history. */
 const pick = (f: DesignFrame, fields: (keyof FrameState)[]): FrameState => {
@@ -995,7 +998,7 @@ const FrameView = memo(function FrameView({
   if (outdated) {
     const missing = [...designRefs(frame.html), ...designRefs(kit.css)].filter((r) => !files.has(r));
     shown.set(frame.key, frame.html);
-    setPage({ srcDoc: designFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css, rev: (page?.rev ?? 0) + 1 });
+    setPage({ srcDoc: canvasFrameDocument(frame, kit, (r) => files.get(r)), missing, kit: kit.version + kit.css, rev: (page?.rev ?? 0) + 1 });
   }
   const label = (
     <div className="design-frame__label" data-design-label="">
