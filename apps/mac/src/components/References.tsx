@@ -497,7 +497,7 @@ function ModelCard({ model, onUse }: { model: ModelReference; onUse: () => void 
       <div className="ref-card__media">
         {thumb ? <img src={thumb} alt={model.name} draggable={false} /> : <span className="ref-card__empty"><Spinner size={14} label="Loading" /></span>}
         <UseInCreate name={model.name} onUse={onUse} />
-        <IconButton icon="trash" iconSize={13} label={`Delete ${model.name}`} className="ref-card__delete" disabled={busy} onClick={() => void remove()} />
+        <IconButton icon="trash" iconSize={13} label={busy ? `Deleting ${model.name}…` : `Delete ${model.name}`} className="ref-card__delete" disabled={busy} onClick={() => void remove()} />
       </div>
       <div className="ref-card__body">
         <Text variant="bodyMd" weight="medium" truncate>

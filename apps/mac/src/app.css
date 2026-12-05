@@ -5275,9 +5275,16 @@ body,
 .create-output-pop .cr-segmented__item {
   flex: 1 1 0;
 }
+/* One row that scrolls sideways: however many are picked, the composer keeps its height. */
 .create-refs {
   align-items: center;
-  padding: 0 var(--cr-space-100);
+  flex-wrap: nowrap;
+  padding: 2px var(--cr-space-100);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.create-refs > * {
+  flex: 0 0 auto;
 }
 .create-ref {
   width: 52px;
@@ -5447,6 +5454,9 @@ body,
   backdrop-filter: none;
   color: var(--cr-color-text-secondary);
   box-shadow: none;
+}
+.create-detail__primary .create-save:focus-visible {
+  box-shadow: var(--cr-focus-ring);
 }
 .create-detail__primary .create-save:hover {
   background: var(--cr-color-bg-fill-hover);
@@ -5960,6 +5970,8 @@ body,
   color: var(--cr-color-text-tertiary);
 }
 .ref-card__badge {
+  pointer-events: none;
+  transition: opacity var(--cr-duration-fast) var(--cr-easing);
   position: absolute;
   right: var(--cr-space-200);
   bottom: var(--cr-space-200);
@@ -5999,6 +6011,10 @@ body,
   cursor: default;
   transition: opacity var(--cr-duration-fast) var(--cr-easing);
 }
+.ref-card:hover .ref-card__badge,
+.ref-card:focus-within .ref-card__badge {
+  opacity: 0;
+}
 .ref-card:hover .ref-card__use,
 .ref-card__use:focus-visible,
 .ref-card:has(.ref-card__delete:focus-visible) .ref-card__use {
@@ -6036,8 +6052,14 @@ body,
 .ref-card__delete:focus-visible {
   opacity: 1;
 }
+.ref-card__delete.cr-icon-button:disabled {
+  /* Busy deleting: still the target, so a second click cannot land on Use in Create beneath. */
+  pointer-events: auto;
+  opacity: 1;
+  cursor: progress;
+}
 .ref-card__delete.cr-icon-button:hover:not(:disabled) {
-  background: var(--cr-color-bg-overlay-control-hover);
+  background: linear-gradient(var(--cr-color-bg-overlay-control-hover), var(--cr-color-bg-overlay-control-hover)), var(--cr-color-bg-overlay-control);
   color: var(--cr-color-text-on-overlay);
 }
 @media (hover: none) {

@@ -1015,8 +1015,18 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
 function VersionThumb({ item, current, onOpen }: { item: MediaItem; current: boolean; onOpen: () => void }) {
   const poster = useMedia((s) => posterOf(item, s.items));
   const thumb = useThumb(item.status === 'ready' ? poster : undefined);
+  // The filmstrip scrolls sideways: the one open is brought into it.
+  const self = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const el = self.current;
+    const strip = el?.parentElement;
+    if (!current || !el || !strip) return;
+    // Sideways only: scrollIntoView would also move the side panel up or down.
+    const left = el.getBoundingClientRect().left - strip.getBoundingClientRect().left + strip.scrollLeft;
+    if (left < strip.scrollLeft || left + el.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left - (strip.clientWidth - el.offsetWidth) / 2;
+  }, [current]);
   return (
-    <button type="button" className={cx('create-version cr-focusable', current && 'is-current')} aria-label={mediaTitle(item)} aria-current={current || undefined} onClick={onOpen} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
+    <button ref={self} type="button" className={cx('create-version cr-focusable', current && 'is-current')} aria-label={mediaTitle(item)} aria-current={current || undefined} onClick={onOpen} style={{ aspectRatio: ratioCss(item.aspectRatio) }}>
       {item.status === 'pending' ? <Spinner size={11} label="Making" /> : thumb ? <img src={thumb} alt="" /> : null}
       {item.kind === 'video' ? (
         <span className="create-version__badge">
