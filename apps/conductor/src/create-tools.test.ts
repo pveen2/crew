@@ -243,6 +243,46 @@ describe('Create tools for agents', () => {
     }
   });
 
+  it('drafts that grew past the limit together while the owner decided are refused before any is sent', async () => {
+    const big = (mb: number) => Buffer.concat([PNG_BYTES, Buffer.alloc(Math.round(mb * 1048576))]);
+    const t = setup({
+      canReadDrafts: true,
+      onApprove: () => {
+        writeFileSync(join(t.workdir, 'drafts', 'a.png'), big(9.5));
+        writeFileSync(join(t.workdir, 'drafts', 'b.png'), big(9.5));
+      },
+    });
+    try {
+      writeFileSync(join(t.workdir, 'drafts', 'a.png'), PNG_BYTES);
+      writeFileSync(join(t.workdir, 'drafts', 'b.png'), PNG_BYTES);
+      await assert.rejects(
+        runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'drafts/a.png', references: ['drafts/b.png'] }, new AbortController().signal),
+        /more than 18 MB together/,
+      );
+      assert.equal(t.approvals.length, 1);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('a draft swapped for a link while the owner decided is refused', async () => {
+    const t = setup({
+      canReadDrafts: true,
+      onApprove: () => {
+        rmSync(join(t.workdir, 'drafts', 'mock.png'));
+        symlinkSync(join(t.attachments, OTHER, 'secret.png'), join(t.workdir, 'drafts', 'mock.png'));
+      },
+    });
+    try {
+      writeFileSync(join(t.workdir, 'drafts', 'mock.png'), PNG_BYTES);
+      await assert.rejects(runCreateTool(t.deps, t.ctx, 'generate_image', { prompt: 'x', source: 'drafts/mock.png' }, new AbortController().signal), /inside drafts/);
+      assert.equal(t.media.list({ filter: 'all' }).items.length, 0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('stopped while products are looked up (after the owner said yes): nothing reaches the provider', async () => {
     let fetches = 0;
     const counting = (async (...a: Parameters<typeof fetch>) => {
@@ -382,15 +422,26 @@ describe('Create and the approvals of a thread', () => {
   it('an earlier "approve everything" does not cover a call that spends money', () => {
     assert.equal(grantCovers(['*'], 'lead:save_artifact', plain), true);
     assert.equal(grantCovers(['*'], 'lead:generate_image', spends), false);
-    assert.equal(grantCovers(['*', 'lead:generate_image'], 'lead:generate_image', spends), true);
-    assert.equal(grantCovers(['lead:generate_image'], 'designer:generate_image', spends), false);
+    assert.equal(grantCovers(['*', 'paid:lead:generate_image'], 'lead:generate_image', spends), true);
+    assert.equal(grantCovers(['paid:lead:generate_image'], 'designer:generate_image', spends), false);
     assert.equal(grantCovers(['*', 'lead:post'], 'lead:post', ask), false);
   });
 
+  it("a grant for a team's own tool of the same name never covers Create's paid one", () => {
+    // The owner allowed the team's tools/generate_image.ts in this thread; a team update removed it,
+    // and Crew's Create took the name: its first call still asks.
+    const allowed = grantsFor('tool', { key: 'lead:generate_image', ...plain });
+    assert.deepEqual(allowed, ['lead:generate_image']);
+    assert.equal(grantCovers(allowed, 'lead:generate_image', plain), true);
+    assert.equal(grantCovers(allowed, 'lead:generate_image', spends), false);
+    // And the other way round: allowing Create's paid call does not allow a plain tool of that name.
+    assert.equal(grantCovers(grantsFor('tool', { key: 'lead:generate_image', ...spends }), 'lead:generate_image', plain), false);
+  });
+
   it('approve everything on a spending prompt allows that tool by name, and releases only its own waiting calls', () => {
-    assert.deepEqual(grantsFor('all', { key: 'lead:generate_image', ...spends }), ['*', 'lead:generate_image']);
+    assert.deepEqual(grantsFor('all', { key: 'lead:generate_image', ...spends }), ['*', 'paid:lead:generate_image']);
     assert.deepEqual(grantsFor('all', { key: 'lead:save_artifact', ...plain }), ['*']);
-    assert.deepEqual(grantsFor('tool', { key: 'lead:generate_image', ...spends }), ['lead:generate_image']);
+    assert.deepEqual(grantsFor('tool', { key: 'lead:generate_image', ...spends }), ['paid:lead:generate_image']);
     const image = { key: 'lead:generate_image', ...spends };
     const derive = { key: 'lead:derive_media', ...spends };
     const save = { key: 'lead:save_artifact', ...plain };

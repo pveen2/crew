@@ -473,6 +473,14 @@ function alwaysAskGrant(key: string): string {
   return `ask:${key}`;
 }
 
+/**
+ * The thread grant for a call that spends money: its own key, so a plain grant never covers it
+ * (not even one for a team tool of the same name that Crew's Create took over later).
+ */
+function paidGrant(key: string): string {
+  return `paid:${key}`;
+}
+
 /** What kind of approval a call needs: asks every time, spends money (Create), or a plain one. */
 export interface ApprovalKind {
   alwaysAsk: boolean;
@@ -486,7 +494,7 @@ export interface ApprovalKind {
  */
 export function grantCovers(allowed: readonly string[], key: string, kind: ApprovalKind): boolean {
   if (kind.alwaysAsk) return allowed.includes(alwaysAskGrant(key));
-  if (kind.spends) return allowed.includes(key);
+  if (kind.spends) return allowed.includes(paidGrant(key));
   return allowed.includes(key) || allowed.includes('*');
 }
 
@@ -495,8 +503,8 @@ export function grantCovers(allowed: readonly string[], key: string, kind: Appro
  * everything on a call that spends money also allows that tool by name: that prompt said it spends.
  */
 export function grantsFor(always: 'tool' | 'all', waiter: { key: string } & ApprovalKind): string[] {
-  if (always === 'tool') return [waiter.alwaysAsk ? alwaysAskGrant(waiter.key) : waiter.key];
-  return waiter.spends ? ['*', waiter.key] : ['*'];
+  if (always === 'tool') return [waiter.alwaysAsk ? alwaysAskGrant(waiter.key) : waiter.spends ? paidGrant(waiter.key) : waiter.key];
+  return waiter.spends ? ['*', paidGrant(waiter.key)] : ['*'];
 }
 
 /** Whether a grant saved for `decided` also releases `other`, waiting in the same thread. */
@@ -1874,7 +1882,7 @@ export class Runtime {
           .filter((a) => !a.isLead && !this.benchedIn(session.threadId).includes(a.name))
           .map((a) => ({ tool: subagentToolName(a.name), name: a.name, label: a.label, description: a.description }))
       : [];
-    const create = this.createFor(agent);
+    const create = this.createFor(crew, agent);
     const servers: Record<string, McpServerSpec> = {
       crew: {
         command: process.execPath,
@@ -2048,7 +2056,7 @@ export class Runtime {
         if (fresh) this.emit(session, turnId, { type: 'status', text: `Getting a fresh copy of ${crew.config.code?.repo ?? 'the code repo'}…` });
         await ensureCheckout(codeSettings(crew.config.code), session.workdir, session.id, title);
       }
-      const create = this.createFor(agent, true);
+      const create = this.createFor(crew, agent, true);
       translateAgent({
         crew,
         agent,
@@ -2261,9 +2269,23 @@ export class Runtime {
     }
 
     // Create asks for its own approvals: after its inputs are checked, and the owner's OK for what spends money.
-    if (CREATE_TOOLS.has(tool)) {
-      if (!this.createFor(agent).hasMedia) throw new Error(`${tool} is not available to the ${agent.label}.`);
-      return this.createTool(session, agent, tool, args, signal);
+    // (A team's own tool or specialist of that name wins: then the call goes on below.)
+    if (CREATE_TOOLS.has(tool) && this.createFor(crew, agent).hasMedia) {
+      // Stopped either way, nothing more is spent: the bridge's call gone, or the owner's Stop on the turn
+      // (which ends the call only once the engine notices).
+      const stop = new AbortController();
+      const turn = this.running.get(sessionId)?.controller.signal;
+      const onStop = () => stop.abort(new Error('The owner stopped this.'));
+      const sources = [signal, ...(turn ? [turn] : [])];
+      for (const s of sources) {
+        if (s.aborted) onStop();
+        else s.addEventListener('abort', onStop, { once: true });
+      }
+      try {
+        return await this.createTool(session, agent, tool, args, stop.signal);
+      } finally {
+        for (const s of sources) s.removeEventListener('abort', onStop);
+      }
     }
 
     await this.requireApproval(session, agent, tool, args, undefined, signal);
@@ -2702,12 +2724,16 @@ export class Runtime {
 
   /**
    * Whether the agent gets Create's tools: the server has an image model, and none of the agent's
-   * own tools/*.ts has the same name (the team's tool wins; two tools of one name would stop the bridge).
+   * own tools/*.ts, nor (for the lead) a specialist's tool, has the same name. The team's name wins.
    */
-  private createFor(agent: LoadedAgent, warn = false): { hasMedia: boolean; hasVideo: boolean } {
+  private createFor(crew: LoadedCrew, agent: LoadedAgent, warn = false): { hasMedia: boolean; hasVideo: boolean } {
     const models = this.media.models();
     if (!models.image.length) return { hasMedia: false, hasVideo: false };
-    const clashes = createToolClashes(agent.tools.map((t) => t.name));
+    const teamNames = [
+      ...agent.tools.map((t) => t.name),
+      ...(agent.isLead ? Object.values(crew.agents).filter((a) => !a.isLead).map((a) => subagentToolName(a.name)) : []),
+    ];
+    const clashes = createToolClashes(teamNames);
     if (clashes.length) {
       if (warn) console.warn(`[create] ${agent.name} has its own ${clashes.join(', ')}: Crew's Create tools are off for this agent.`);
       return { hasMedia: false, hasVideo: false };

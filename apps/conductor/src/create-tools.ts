@@ -4,7 +4,7 @@
 // thread's attachments/ folder (so every agent in the thread can use them), and returned inline so
 // the agent can look at them before it answers.
 
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import type { DeriveMediaRequest, GenerateImagesRequest, MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, ProductsResponse, ModelReference } from '@crew/protocol';
 import type { Media } from './media.ts';
@@ -159,10 +159,19 @@ export function sniffImageMime(buf: Buffer): string | undefined {
   return undefined;
 }
 
-/** An image the agent named, checked; its bytes are read only by `load`, once the owner said yes. */
+/** An image the agent named, checked; its bytes are read only after the owner said yes. */
 export interface CheckedImage {
   bytes: number;
+  /** After the owner's OK: checked again and held open (its size now), not read yet. */
+  open(): OpenedImage;
+}
+
+export interface OpenedImage {
+  bytes: number;
+  /** Read it (once), and let go of it. */
   load(): MediaRef;
+  /** Let go of it without reading. */
+  close(): void;
 }
 
 /**
@@ -173,71 +182,119 @@ export interface CheckedImage {
 export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw: string): CheckedImage {
   const value = raw.trim();
   if (!value) throw new Error('An image reference cannot be empty.');
-  const sized = (bytes: number, load: () => MediaRef): CheckedImage => {
+  const tooBig = (bytes: number) => {
     if (bytes > MAX_REF_BYTES) throw new Error(`"${value}" is larger than ${MAX_REF_BYTES / 1048576} MB.`);
-    return { bytes, load };
+  };
+  // Create items and attachments are read by Create itself, which checks them again.
+  const byCreate = (bytes: number, ref: MediaRef): CheckedImage => {
+    tooBig(bytes);
+    return { bytes, open: () => ({ bytes, load: () => ref, close: () => undefined }) };
   };
   if (/^m_[\w-]+$/.test(value)) {
     const item = deps.media.item(value);
     if (!item) throw new Error(`Create item "${value}" was not found.`);
-    return sized(item.size ?? 0, () => ({ media: value }));
+    return byCreate(item.size ?? 0, { media: value });
   }
   const att = /^(?:\.\/)?(?:attachments\/)?([\w][\w.-]*)$/.exec(value);
   if (att) {
     const file = att[1]!;
     const found = deps.attachmentFile(ctx.threadId, file);
     if (!found) throw new Error(`"${value}" is not in this thread's attachments/.`);
-    return sized(found.data.length, () => ({ thread: ctx.threadId, file }));
+    return byCreate(found.data.length, { thread: ctx.threadId, file });
   }
   const draft = /^(?:\.\/)?drafts\/(.+)$/.exec(value);
   if (draft) {
     if (!ctx.canReadDrafts) throw new Error('You have no drafts/ folder. Use an attachments/<file> path or a Create id (m_...).');
     const rel = draft[1]!;
-    const first = draftFile(ctx, rel, value);
-    if (!sniffImageMime(readHead(first.path))) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
-    return sized(first.size, () => {
-      // Read now, after the owner's OK, and checked again: the file may have changed meanwhile.
-      const { path, size } = draftFile(ctx, rel, value);
-      if (size > MAX_REF_BYTES) throw new Error(`"${value}" is larger than ${MAX_REF_BYTES / 1048576} MB.`);
-      const data = readFileSync(path);
-      const mime = sniffImageMime(data);
-      if (!mime) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
-      return { upload: { name: basename(path), mime, data: data.toString('base64') } };
-    });
+    const first = openDraft(ctx, rel, value);
+    try {
+      tooBig(first.size);
+      if (!sniffImageMime(readFrom(first.fd, Math.min(12, first.size)))) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
+    } finally {
+      closeSync(first.fd);
+    }
+    return {
+      bytes: first.size,
+      open: () => {
+        // Opened again after the owner's OK (the file may have changed meanwhile) and read from
+        // this same open file, so what is checked is what is read.
+        const { fd, size, name } = openDraft(ctx, rel, value);
+        let closed = false;
+        const close = () => {
+          if (!closed) closeSync(fd);
+          closed = true;
+        };
+        try {
+          tooBig(size);
+        } catch (err) {
+          close();
+          throw err;
+        }
+        return {
+          bytes: size,
+          close,
+          load: () => {
+            try {
+              const data = readFrom(fd, size);
+              const mime = sniffImageMime(data);
+              if (!mime) throw new Error(`"${value}" is not a PNG, JPEG or WebP image.`);
+              return { upload: { name, mime, data: data.toString('base64') } };
+            } finally {
+              close();
+            }
+          },
+        };
+      },
+    };
   }
   throw new Error(`Image "${value}" was not found. Use attachments/<file> from this thread, a Create id (m_...), or drafts/<path>.`);
 }
 
 /**
- * A file inside the agent's drafts/ folder. The folder is found from the session's own folder and
- * must be a real folder there (not a link to somewhere else); the file, links followed, must stay in it.
+ * Opens a file inside the agent's drafts/ folder. The folder is found from the session's own folder
+ * and must be a real folder there (not a link to somewhere else); the file, links followed, must
+ * stay in it. The file is opened without following a link and must be the very file checked (same
+ * device and inode), so swapping it between the check and the open does not work.
  */
-function draftFile(ctx: CreateToolContext, rel: string, value: string): { path: string; size: number } {
+function openDraft(ctx: CreateToolContext, rel: string, value: string): { fd: number; size: number; name: string } {
   let target: string;
+  let checked: ReturnType<typeof lstatSync>;
   try {
     const draftsDir = join(realpathSync(ctx.workdir), 'drafts');
     const dir = lstatSync(draftsDir);
     if (dir.isSymbolicLink() || !dir.isDirectory() || realpathSync(draftsDir) !== draftsDir) throw new Error(`"${value}" must stay inside drafts/.`);
     target = realpathSync(join(draftsDir, rel));
     if (!target.startsWith(draftsDir + sep)) throw new Error(`"${value}" must stay inside drafts/.`);
+    checked = lstatSync(target);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code) throw new Error(`"${value}" was not found.`);
     throw err;
   }
-  const st = statSync(target);
-  if (!st.isFile()) throw new Error(`"${value}" is not a file.`);
-  return { path: target, size: st.size };
+  if (!checked.isFile()) throw new Error(`"${value}" is not a file.`);
+  let fd: number;
+  try {
+    fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    throw new Error(`"${value}" changed while it was read. Try again.`);
+  }
+  const st = fstatSync(fd);
+  if (!st.isFile() || st.dev !== checked.dev || st.ino !== checked.ino) {
+    closeSync(fd);
+    throw new Error(`"${value}" changed while it was read. Try again.`);
+  }
+  return { fd, size: st.size, name: basename(target) };
 }
 
-/** The first bytes of a file, enough to tell its image type. */
-function readHead(path: string): Buffer {
-  const fd = openSync(path, 'r');
-  try {
-    const buf = Buffer.alloc(12);
-    return buf.subarray(0, readSync(fd, buf, 0, 12, 0));
-  } finally {
-    closeSync(fd);
+/** Up to `length` bytes from the start of an open file. */
+function readFrom(fd: number, length: number): Buffer {
+  const buf = Buffer.alloc(length);
+  let got = 0;
+  while (got < length) {
+    const n = readSync(fd, buf, got, length - got, got);
+    if (n === 0) break;
+    got += n;
   }
+  return buf.subarray(0, got);
 }
 
 /** Stopped while the owner was asked: nothing is sent. */
@@ -320,14 +377,29 @@ async function generateImage(deps: CreateToolDeps, ctx: CreateToolContext, args:
   const what = `${count === 1 ? '1 image' : `${count} images`}, ${aspectRatio}${imageSize && imageSize !== '1K' ? `, ${imageSize}` : ''}, ${label}`;
   await deps.approve(args, { title: `Spends money: ${source ? 'edit' : 'generate'} ${what}: ${snip(prompt)}` });
   checkStopped(signal);
+  // All opened and sized again before any is read: together they must still fit.
+  const opened: OpenedImage[] = [];
+  let sourceRef: MediaRef | undefined;
+  let referenceRefs: MediaRef[];
+  try {
+    for (const r of [...(source ? [source] : []), ...references]) opened.push(r.open());
+    if (opened.reduce((n, o) => n + o.bytes, 0) > MAX_REFS_TOTAL) {
+      throw new Error(`Those images are more than ${MAX_REFS_TOTAL / 1048576} MB together. Use fewer or smaller ones.`);
+    }
+    const refs = opened.map((o) => o.load());
+    sourceRef = source ? refs.shift() : undefined;
+    referenceRefs = refs;
+  } finally {
+    for (const o of opened) o.close();
+  }
   const req: GenerateImagesRequest = {
     prompt,
     model,
     aspectRatio,
     ...(imageSize ? { imageSize } : {}),
     count,
-    ...(source ? { source: source.load() } : {}),
-    ...(references.length ? { references: references.map((r) => r.load()) } : {}),
+    ...(sourceRef ? { source: sourceRef } : {}),
+    ...(referenceRefs.length ? { references: referenceRefs } : {}),
     ...(productIds.length ? { productIds } : {}),
     ...(modelIds.length ? { modelIds } : {}),
     thread: ctx.threadId,

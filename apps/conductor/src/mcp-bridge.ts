@@ -43,9 +43,9 @@ const HAS_VIDEO = process.env.CREW_HAS_VIDEO === '1';
 resolveTeamImportsFrom(import.meta.url);
 
 const TOOL_FILES = JSON.parse(process.env.CREW_TOOL_FILES ?? '[]') as string[];
-/** The agent's own tools by name: one of Crew's optional tools with the same name is left out (the team's wins). */
-const TEAM_TOOLS = new Set(TOOL_FILES.map((f) => basename(f, '.ts')));
 const SUBAGENTS = JSON.parse(process.env.CREW_SUBAGENTS ?? '[]') as Array<{ tool: string; name: string; label: string; description: string }>;
+/** The team's names here (its tools/*.ts and specialists): one of Crew's Create tools with the same name is left out. */
+const TEAM_NAMES = new Set([...TOOL_FILES.map((f) => basename(f, '.ts')), ...SUBAGENTS.map((s) => s.tool)]);
 
 interface ToolImage {
   data: string;
@@ -130,8 +130,22 @@ function forward(tool: string) {
 const server = new McpServer({ name: 'crew', version: '0.2.0' });
 const local = { readOnlyHint: true, openWorldHint: false };
 
+/**
+ * Every tool goes through here. The MCP SDK throws on a second tool of one name, which would stop
+ * the whole bridge: the first one registered keeps the name, a later one is left out with a warning.
+ */
+const registered = new Set<string>();
+const register: typeof server.registerTool = ((name: string, config: never, cb: never) => {
+  if (registered.has(name)) {
+    console.error(`crew bridge: two tools are named "${name}"; the second one is left out.`);
+    return undefined;
+  }
+  registered.add(name);
+  return server.registerTool(name, config, cb);
+}) as typeof server.registerTool;
+
 for (const sub of SUBAGENTS) {
-  server.registerTool(
+  register(
     sub.tool,
     {
       description: `Call the ${sub.label}: ${sub.description}`,
@@ -142,7 +156,7 @@ for (const sub of SUBAGENTS) {
   );
 }
 
-server.registerTool(
+register(
   'ask_owner',
   {
     description:
@@ -170,7 +184,7 @@ server.registerTool(
   forward('ask_owner'),
 );
 
-server.registerTool(
+register(
   'show_preview',
   {
     description:
@@ -192,7 +206,7 @@ server.registerTool(
   forward('show_preview'),
 );
 
-server.registerTool(
+register(
   'save_artifact',
   {
     description: 'Optional: save long work as an artifact. Returns an id for show_preview or a colleague. Markdown by default; html as in show_preview.',
@@ -206,7 +220,7 @@ server.registerTool(
   forward('save_artifact'),
 );
 
-server.registerTool(
+register(
   'list_docs',
   {
     description:
@@ -218,7 +232,7 @@ server.registerTool(
   forward('list_docs'),
 );
 
-server.registerTool(
+register(
   'read_artifact',
   {
     description: 'Read an artifact from this thread by id (for example one a colleague saved).',
@@ -228,13 +242,13 @@ server.registerTool(
   forward('read_artifact'),
 );
 
-/** Register one of Crew's optional tools unless the agent has its own tool of that name (the MCP SDK refuses a second one). */
+/** Register one of Crew's Create tools unless the team has that name (its tool or specialist wins). */
 const registerUnlessTeamHas: typeof server.registerTool = ((name: string, config: never, cb: never) => {
-  if (TEAM_TOOLS.has(name)) {
-    console.error(`crew bridge: the agent's own tool "${name}" replaces Crew's.`);
+  if (TEAM_NAMES.has(name)) {
+    console.error(`crew bridge: the team's own "${name}" replaces Crew's.`);
     return undefined;
   }
-  return server.registerTool(name, config, cb);
+  return register(name, config, cb);
 }) as typeof server.registerTool;
 
 if (HAS_MEDIA) {
@@ -314,7 +328,7 @@ if (HAS_MEDIA) {
 
 if (CAN_CODE) {
   if (HAS_THEME) {
-    server.registerTool(
+    register(
       'theme_preview',
       {
         description:
@@ -333,7 +347,7 @@ if (CAN_CODE) {
       forward('theme_preview'),
     );
   }
-  server.registerTool(
+  register(
     'code_review',
     {
       description:
@@ -344,7 +358,7 @@ if (CAN_CODE) {
     },
     forward('code_review'),
   );
-  server.registerTool(
+  register(
     'open_pull_request',
     {
       description:
@@ -367,7 +381,7 @@ for (const file of TOOL_FILES) {
   const mod = (await import(pathToFileURL(file).href)) as { default: ToolDefinition };
   const def = mod.default;
   const name = basename(file, '.ts');
-  server.registerTool(name, { description: def.description, inputSchema: def.inputSchema.shape }, async (input: Record<string, unknown>) => {
+  register(name, { description: def.description, inputSchema: def.inputSchema.shape }, async (input: Record<string, unknown>) => {
     try {
       // The conductor applies the agent's approval policy; it may wait for the owner or refuse.
       await call('approve', { tool: name, input });

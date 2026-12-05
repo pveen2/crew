@@ -124,6 +124,7 @@ export async function loadThreadMedia(threadId: string, opts: { fresh?: boolean;
       set((s) => ({ items: mergePage(s.items, r.items), models: r.models, counts: r.counts }));
       before = r.more ? r.cursor : null;
       if (!before) break;
+      if (page === THREAD_PAGES - 1) console.warn(`[media] ${threadId}: only the newest ${THREAD_PAGES} pages of its Create history are shown.`);
     }
     set((s) => ({
       boardLoaded: { ...s.boardLoaded, [threadId]: true },
