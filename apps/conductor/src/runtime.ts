@@ -127,6 +127,10 @@ interface SteeredMessage extends QueuedMessage {
   delivered: Promise<boolean>;
   /** Counts its changes, so a correction that failed knows whether a newer one replaced it. */
   version: number;
+  /** Counts edits as they are asked for: a slow one finishing after a newer one is dropped. */
+  editSeq: number;
+  /** The text the engine has: corrections name the message by it. */
+  sent: string;
 }
 
 /** Normalize media MIME types (including .mov/.m4v and extension fallback when MIME is missing or octet-stream). */
@@ -1553,6 +1557,8 @@ export class Runtime {
         read: false,
         delivered: read.then(() => true, () => false),
         version: 0,
+        editSeq: 0,
+        sent: text,
         replyTo: answers,
         held: held.map((h) => h.id),
         heldRefs: heldRefIds,
@@ -1765,13 +1771,18 @@ export class Runtime {
   }
 
   /** A message taken back before the agent had it: what it carried goes back to how it was. */
-  private takenBack(q: QueuedMessage): void {
+  private takenBack(q: QueuedMessage, opts: { rehold?: boolean } = {}): void {
     const session = this.store.session(q.sessionId)!;
     this.emit(session, null, { type: 'message_delivery', messageId: q.eventId, state: 'removed' });
     // It carried held messages to the agent: they wait again, with the references they were sent with.
-    for (const [id, refs] of q.heldRefs ?? []) this.heldRefIds.set(id, refs);
-    for (const id of q.held ?? []) this.emit(session, null, { type: 'message_delivery', messageId: id, state: 'rehold' });
-    if (q.held?.length) this.refreshThread(session.threadId);
+    // Not for a steered message: the engine has them already, and Go ahead would send them twice.
+    if (opts.rehold !== false) {
+      for (const [id, refs] of q.heldRefs ?? []) this.heldRefIds.set(id, refs);
+      for (const id of q.held ?? []) this.emit(session, null, { type: 'message_delivery', messageId: id, state: 'rehold' });
+      if (q.held?.length) this.refreshThread(session.threadId);
+    }
+    // A closed thread stays closed: no question opens in it again.
+    if (this.store.thread(session.threadId)?.archived) return;
     // The answer was taken back: the question is open again.
     // Not when the agent has since asked it again: that newer card has the current choices.
     const answered = q.replyTo ? this.store.inboxItem(q.replyTo) : undefined;
@@ -1804,18 +1815,21 @@ export class Runtime {
    */
   private correctSteered(s: SteeredMessage, steer: Steer, correction: string, images: string[] = []): void {
     const session = this.store.session(s.sessionId)!;
-    if (images.length) syncAttachments(s.threadId, session.workdir);
     const run = this.running.get(s.sessionId);
     const version = ++s.version;
+    const gen = this.stopGen.get(s.sessionId) ?? 0;
     steer(correction, images.map((f) => join(session.workdir, 'attachments', f))).catch(async () => {
       const read = await s.delivered;
       if (!read || version !== s.version || (run?.controller.signal.reason as AbortReason | undefined) === 'stop') return;
+      // Stopped since (also while a timed-out turn was still exiting): nothing new starts.
+      if ((this.stopGen.get(s.sessionId) ?? 0) !== gen || this.store.thread(s.threadId)?.archived) return;
       void this.enqueueTurn(s.sessionId, correction, { images });
     });
   }
 
   private async editSteered(s: SteeredMessage, text: string): Promise<void> {
     this.steerOf(s);
+    const seq = ++s.editSeq;
     let prompt: string;
     let images: string[] = [];
     try {
@@ -1825,9 +1839,12 @@ export class Runtime {
     }
     // The turn ended while the references were looked up: it now waits in the queue, and is changed there.
     if (!this.steeredMessages.has(s.eventId) && this.queuedMessages.has(s.eventId)) return this.editQueued(s.eventId, text);
+    // A newer edit was saved while this one looked up its references: that one stands.
+    if (seq !== s.editSeq) return;
     // Looked up again: the agent may have read it in the meantime.
     const steer = this.steerOf(s);
-    const before = s.text;
+    // The images first: if they cannot be copied, nothing has changed yet.
+    if (images.length) syncAttachments(s.threadId, this.store.session(s.sessionId)!.workdir);
     s.text = text;
     s.edited = true;
     this.emit(this.store.session(s.sessionId)!, null, { type: 'message_delivery', messageId: s.eventId, state: 'edited', text });
@@ -1836,7 +1853,7 @@ export class Runtime {
     this.correctSteered(
       s,
       steer,
-      `[${s.who} changed their message "${snippet(before)}" before you read it. Ignore that version: this is what ${who === 'the owner' ? 'they' : who} meant instead.]\n\n${prompt}`,
+      `[${s.who} changed their message "${snippet(s.sent)}" before you read it. Ignore that version and any earlier change to it: this is what ${who === 'the owner' ? 'they' : who} meant instead.]\n\n${prompt}`,
       images,
     );
   }
@@ -1845,8 +1862,8 @@ export class Runtime {
     const steer = this.steerOf(s);
     s.removed = true;
     this.steeredMessages.delete(s.eventId);
-    this.takenBack(s);
-    this.correctSteered(s, steer, `[${s.who} took back their message "${snippet(s.text)}" before you read it. Ignore it and carry on with what you were doing.]`);
+    this.takenBack(s, { rehold: false });
+    this.correctSteered(s, steer, `[${s.who} took back their message "${snippet(s.sent)}" before you read it. Ignore it, and any earlier change to it, and carry on with what you were doing.]`);
   }
 
   private takeQueued(eventId: number): QueuedMessage {
