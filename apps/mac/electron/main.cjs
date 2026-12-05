@@ -9,6 +9,9 @@
 
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, session, shell, nativeTheme, webContents } = require('electron');
 const { setupPageNotes } = require('./page-notes.cjs');
+// 1Password in the browser tab (browser-extensions.cjs). Required before the app is ready: the
+// extension library registers its icon scheme then.
+const { setupBrowserExtensions } = require('./browser-extensions.cjs');
 // Comments on a page in the browser tab (page-notes.cjs).
 const pageNotes = setupPageNotes({ ipcMain, webContents });
 const { execFile, execFileSync, spawn } = require('node:child_process');
@@ -25,6 +28,11 @@ const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
 const { ensureAccess, accessToken, forgetAccess, loginEmail, resetAccess, signOut } = require('./access.cjs');
 const { createServer } = require('node:http');
+
+// "Sign in with Google" buttons ask the browser for its own account picker (FedCM) when it says it
+// has one. Electron says so but shows no picker, so a click did nothing. Without FedCM, Google opens
+// its sign-in pop-up instead (see browserWindowOpen). Set before the app is ready.
+app.commandLine.appendSwitch('disable-features', 'FedCm');
 
 const CREW_HOME = process.env.CREW_HOME || join(homedir(), '.crew');
 const APP_FILE = join(__dirname, '..', 'dist', 'index.html');
@@ -214,6 +222,8 @@ async function restartConductor() {
 app.on('before-quit', () => {
   // The conductor stops its running turns on SIGTERM; they can be resumed later.
   conductorChild?.kill('SIGTERM');
+  // The 1Password app's helper, if an extension had it running.
+  browserExtensions?.stop();
 });
 
 // The Team screen.
@@ -571,11 +581,110 @@ ipcMain.handle('crew:close-window', (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
-/** The browser tab's session: pages get no permissions (camera, notifications, location, …). */
+/** Extensions in the browser tab (1Password); set up when the app is ready. */
+let browserExtensions = null;
+/** What an installed extension's own pages may use: copying a password from its popup. */
+const EXTENSION_PERMISSIONS = new Set(['clipboard-sanitized-write']);
+function isExtensionPage(url) {
+  try {
+    return Boolean(browserExtensions?.isExtensionOrigin(new URL(url).origin));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The browser tab's session: pages get no permissions (camera, notifications, location, …). Only an
+ * installed extension's own pages may write to the clipboard.
+ */
 function hardenBrowserSession() {
   const ses = session.fromPartition(BROWSER_PARTITION);
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) =>
+    callback(EXTENSION_PERMISSIONS.has(permission) && isExtensionPage(details?.requestingUrl ?? '')),
+  );
+  ses.setPermissionCheckHandler((_wc, permission, origin) => EXTENSION_PERMISSIONS.has(permission) && isExtensionPage(origin));
+  // Pages see Chrome, as the browser underneath is: Google turns away sign-ins from a browser that
+  // says it is Electron (or an app), and some sites show less to one.
+  const ua = ses.getUserAgent().replace(new RegExp(` (Electron|${app.getName().replace(/\W/g, '\\$&')})/\\S+`, 'g'), '');
+  ses.setUserAgent(ua);
+}
+
+/** A page's pop-up (window.open with a size): sign-in with Google, Apple, Microsoft and the like. */
+const POPUP_OPTIONS = {
+  width: 520,
+  height: 680,
+  minWidth: 320,
+  minHeight: 240,
+  autoHideMenuBar: true,
+  webPreferences: { partition: BROWSER_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+};
+
+/**
+ * New windows from a page in the browser tab. A pop-up ("Continue with Google") opens as a small
+ * window of its own, still linked to the page that opened it, so the sign-in can hand its result
+ * back; as a tab it would be cut off from that page. Links to a new tab open in a browser tab, and
+ * cmd-click goes to the system browser, as in the rest of the app.
+ */
+function browserWindowOpen(openUrl) {
+  return ({ url, disposition }) => {
+    if (isWebUrl(url)) {
+      if (disposition === 'new-window') return { action: 'allow', overrideBrowserWindowOptions: POPUP_OPTIONS };
+      if (disposition === 'background-tab') shell.openExternal(url);
+      else openUrl(url);
+    } else if (/^mailto:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  };
+}
+
+/**
+ * A pop-up window from the browser tab: web pages only, its address in the title (it has no address
+ * bar), and 1Password can fill it. Its own pop-ups get the same.
+ */
+function watchPopup(popup, openUrl) {
+  const contents = popup.webContents;
+  const title = () => {
+    try {
+      const host = new URL(contents.getURL()).host;
+      popup.setTitle(`${host} — ${contents.getTitle()}`);
+    } catch {}
+  };
+  contents.on('page-title-updated', (e) => {
+    e.preventDefault();
+    title();
+  });
+  contents.on('did-navigate', title);
+  contents.setWindowOpenHandler(browserWindowOpen(openUrl));
+  contents.on('did-create-window', (child) => watchPopup(child, openUrl));
+  const onlyWeb = (e) => {
+    if (!e.isMainFrame || isWebUrl(e.url)) return;
+    e.preventDefault();
+    if (/^mailto:/i.test(e.url)) shell.openExternal(e.url);
+  };
+  contents.on('will-frame-navigate', onlyWeb);
+  contents.on('will-redirect', onlyWeb);
+  contents.on('context-menu', (_e, params) => showContextMenu(popup, contents, params, openUrl, true));
+  browserExtensions?.attachTab(contents, popup);
+}
+
+/** The app's package.json (in the DMG, with what the release build added, like crewSigned). */
+function appPackage() {
+  try {
+    return JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/** The app's windows (not a page that failed to load in one). */
+function appWindows() {
+  return BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && isAppUrl(w.webContents.getURL()));
+}
+
+/** A web page an extension opens: in the browser tab of the window in front, as a clicked link would. */
+function openInFrontWindow(url) {
+  const win = appWindows().find((w) => w.isFocused()) ?? appWindows()[0];
+  if (!win || needsOwnBrowser(url)) return void shell.openExternal(url);
+  win.webContents.send('crew:open-url', url);
 }
 
 /**
@@ -612,6 +721,11 @@ function showContextMenu(win, contents, params, openInCrew, inBrowserTab = false
       { label: 'Copy Link', click: () => clipboard.writeText(link) },
       { type: 'separator' },
     );
+  }
+  // An extension's own items (1Password: fill, generate a password), as in Chrome.
+  if (inBrowserTab) {
+    const extensionItems = browserExtensions?.contextMenuItems(contents, params) ?? [];
+    if (extensionItems.length) items.push(...extensionItems, { type: 'separator' });
   }
   const { editFlags } = params;
   if (params.isEditable) {
@@ -664,6 +778,9 @@ function createWindow(openHash) {
     },
   });
 
+  // Extensions (1Password) see the window from the start, before its first browser tab.
+  browserExtensions?.attachWindow(win);
+
   // Notifications can show someone's DM, and their click goes to the page that made them: they
   // go when that page does (sign-out, another server, a reload) or the window closes.
   win.webContents.on('did-start-navigation', (details) => {
@@ -675,7 +792,8 @@ function createWindow(openHash) {
   // tab) still opens the system browser, and so does a link when no thread is on screen.
   const openUrl = (url) => (needsOwnBrowser(url) ? shell.openExternal(url) : win.webContents.send('crew:open-url', url));
   // A link clicked in the app itself (a message, not a preview) asks where to open, unless the owner
-  // chose for good: the browser tab has no password manager (1Password) or passkeys.
+  // chose for good: the browser tab has no password manager unless the owner added 1Password
+  // (Settings → Browser tab), and no passkeys of the Mac's own.
   const askUrl = (url) => (needsOwnBrowser(url) ? shell.openExternal(url) : chooseLinkTarget(win, url, openUrl));
   win.webContents.setWindowOpenHandler(({ url, disposition, frameName }) => {
     if (/^https?:/.test(url)) {
@@ -708,11 +826,16 @@ function createWindow(openHash) {
   // The browser tab is a <webview> in its own persistent session (sign-ins stay), with no preload
   // and no Node, and only web pages.
   // Preferences are rebuilt rather than trusted: the <webview> attributes could ask for more.
+  // (With 1Password added, the extension library's preload is registered on the session, but it only
+  // acts in the extension's own pages, never in a web page: browser-extensions.cjs.)
+  /** Each attaching tab's first address, in order, for did-attach-webview. */
+  const attaching = [];
   win.webContents.on('will-attach-webview', (e, prefs, params) => {
     if (params.partition !== BROWSER_PARTITION || !isWebUrl(params.src || '')) {
       e.preventDefault();
       return;
     }
+    attaching.push(params.src);
     for (const key of ['preload', 'enableBlinkFeatures', 'disableBlinkFeatures', 'additionalArguments']) delete prefs[key];
     Object.assign(prefs, {
       partition: BROWSER_PARTITION,
@@ -728,6 +851,8 @@ function createWindow(openHash) {
   });
   win.webContents.on('did-attach-webview', (_e, guest) => {
     pageNotes.watchKeys(guest, win.webContents);
+    // Extensions see it as a tab (1Password fills it); one an extension opened gets its tab.
+    browserExtensions?.attachTab(guest, win, attaching.shift());
     guest.on('context-menu', (_ev, params) => showContextMenu(win, guest, params, openUrl, true));
     // ⌘T and ⌘W in a browser tab: a page could take the keys before the menu sees them, so they are caught here.
     guest.on('before-input-event', (e, input) => {
@@ -737,15 +862,9 @@ function createWindow(openHash) {
       e.preventDefault();
       if (!input.isAutoRepeat && !win.isDestroyed()) win.webContents.send(channel);
     });
-    // A page's new tab or window becomes another browser tab in the panel; cmd-click goes to the
-    // system browser, as in the rest of the app.
-    guest.setWindowOpenHandler(({ url, disposition }) => {
-      if (isWebUrl(url)) {
-        if (disposition === 'background-tab') shell.openExternal(url);
-        else openUrl(url);
-      } else if (/^mailto:/i.test(url)) shell.openExternal(url);
-      return { action: 'deny' };
-    });
+    // A page's new tab becomes another browser tab in the panel, a pop-up (sign-in) a small window.
+    guest.setWindowOpenHandler(browserWindowOpen(openUrl));
+    guest.on('did-create-window', (popup) => watchPopup(popup, openUrl));
     // The page itself stays on web pages, also after a redirect. Its own iframes may be about:blank.
     const onlyWeb = (e) => {
       if (!e.isMainFrame || isWebUrl(e.url)) return;
@@ -1007,6 +1126,18 @@ app.whenReady().then(() => {
   }
   if (process.platform === 'darwin') app.dock?.setIcon(ICON);
   hardenBrowserSession();
+  browserExtensions = setupBrowserExtensions({
+    session: session.fromPartition(BROWSER_PARTITION),
+    userData: app.getPath('userData'),
+    openWebUrl: openInFrontWindow,
+    openExternal: (url) => void shell.openExternal(url),
+    appContents: () => appWindows().map((w) => w.webContents),
+    fromAppFrame,
+    // A signed release: the only kind the 1Password app agrees to talk to.
+    appSigned: app.isPackaged && appPackage().crewSigned === true,
+    electron: require('electron'),
+  });
+  void browserExtensions.start().catch((err) => console.error('[crew] browser extensions:', err.message));
   setMenu();
   createWindow();
   app.on('activate', () => {

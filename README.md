@@ -19,6 +19,8 @@ a live system, like your Shopify store or your Meta ads, wait for your approval
   whose work shows as a card you can open and step into.
 - **Needs you.** Approvals, questions from agents and failed turns gather at
   the top of the sidebar. You answer them in the thread.
+- **A browser tab in the thread.** Open a page next to the chat. Add 1Password in
+  **Settings → Browser tab** to sign in to sites there.
 - **Docs in the thread.** Longer work opens as a document beside the chat.
   Agents can also draw a visual right in the thread.
 - **Any model, per thread.** Pick the lead's model when you start a thread.

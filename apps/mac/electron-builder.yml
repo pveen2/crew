@@ -13,6 +13,8 @@ files:
   - dist/**
   - build/main.cjs
   - build/preload.cjs
+  # electron-chrome-extensions' preload for extension pages (1Password), found next to build/main.cjs.
+  - build/chrome-extension-api.preload.js
   - electron/assets/**
   - package.json
 extraMetadata:

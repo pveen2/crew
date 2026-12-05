@@ -3,7 +3,7 @@ import type { ConnectionStatus } from '@crew/protocol';
 import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text, toast } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
 import { askNotificationPermission, notificationPermission } from '../notify';
-import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, signOutOfWeb, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
+import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, signOutOfWeb, useApp, UPDATE_FOUND_EVENT, type BrowserExtension, type Theme, type UpdateCheck } from '../store';
 import { PersonFace, formatList } from './common';
 import type { TouchIcon } from '../touchIcon';
 import { SpendOverview } from './SpendOverview';
@@ -125,6 +125,8 @@ export function SettingsView() {
           <DefaultModelCard />
 
           <ConnectionsCard />
+
+          {window.crewHost?.browserExtensions && <BrowserExtensionsCard />}
 
           <Card>
             <InlineStack gap="400" className="settings-row">
@@ -354,6 +356,79 @@ function ConnectionsCard() {
                 {c.onServer ? ' on the server' : ''}
               </Text>
             )}
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
+
+/**
+ * Extensions for the browser tab in a thread: 1Password, so the owner signs in to sites there as in
+ * their own browser. Only the owner's browser tab has it; agents' browsers never do.
+ */
+function BrowserExtensionsCard() {
+  const host = window.crewHost!;
+  const [list, setList] = useState<BrowserExtension[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      void host.browserExtensions!()
+        .then((l) => live && setList(l))
+        .catch(() => undefined);
+    load();
+    const off = host.onBrowserExtensionsChanged?.(load);
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [host]);
+  if (!list?.length) return null;
+
+  const act = async (e: BrowserExtension) => {
+    const adding = !e.version;
+    if (!adding && !window.confirm(`Remove ${e.name} from the browser tab? You sign in to it again when you add it back.`)) return;
+    const error = await (adding ? host.installBrowserExtension : host.removeBrowserExtension)?.(e.id).catch((err: unknown) => String(err));
+    if (error) toast.error({ title: adding ? `Could not add ${e.name}` : `Could not remove ${e.name}`, description: error });
+    else if (adding) toast.success({ title: `${e.name} is in the browser tab`, description: 'Its button is next to the address.' });
+  };
+
+  return (
+    <Card>
+      <div className="settings-head">
+        <Text variant="bodyLg" weight="medium">
+          Browser tab
+        </Text>
+        <Text variant="bodySm" tone="secondary">
+          Sign in to sites in a thread's browser tab with your password manager. It sees the pages you open there, as in Chrome. Agents
+          never use this browser.
+        </Text>
+      </div>
+      {list.map((e) => {
+        let status: string;
+        if (e.busy) status = e.version ? 'Working…' : 'Downloading from the Chrome Web Store…';
+        else if (!e.version) status = 'Not added. Crew downloads it from the Chrome Web Store.';
+        else {
+          status = `Version ${e.version}. `;
+          status += e.appSigned
+            ? e.setup
+            : 'This copy of Crew is not a signed release, so the 1Password app does not connect to it: sign in with your account in the extension itself.';
+          if (e.nextVersion) status += ` Version ${e.nextVersion} is used after Crew restarts.`;
+        }
+        return (
+          <div key={e.id} className="connection-row">
+            <span className={`connection-row__dot connection-row__dot--${e.version ? 'ok' : 'off'}`} aria-hidden="true" />
+            <div className="connection-row__text">
+              <Text as="span" variant="bodyMd" weight="medium">
+                {e.name}
+              </Text>
+              <Text as="span" variant="bodySm" tone="secondary">
+                {status}
+              </Text>
+            </div>
+            <Button size="slim" variant={e.version ? undefined : 'primary'} disabled={e.busy} onClick={() => void act(e)}>
+              {e.busy ? <Spinner size={11} label="Working" /> : e.version ? 'Remove' : 'Add'}
+            </Button>
           </div>
         );
       })}

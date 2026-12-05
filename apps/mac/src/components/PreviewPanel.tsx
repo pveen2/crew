@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import type { DocSummary } from '@crew/protocol';
 import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip, toast } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
-import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
+import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type BrowserExtension, type PreviewDoc } from '../store';
 import { Markdown, RoleFace, ago, useRoleLabel } from './common';
 import { DocShareButton } from './ShareDialog';
 import { usePageNotes } from './PageNotes';
@@ -117,6 +117,81 @@ function toUrl(input: string): string {
   if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(text) && valid(`https://${text}`)) return `https://${text}`;
   // Anything else (also a half-typed "https://") is a search.
   return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+}
+
+/** A badge colour from an extension: a CSS colour, or [r, g, b, a] as chrome.action takes it. */
+function badgeColor(color: unknown) {
+  if (Array.isArray(color) && color.length >= 3) return `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${(color[3] ?? 255) / 255})`;
+  return typeof color === 'string' ? color : undefined;
+}
+
+/**
+ * The buttons of the extensions added in Settings → Browser tab (1Password), after the address. A click
+ * opens the extension's popup under its button, for this tab. Nothing until one is added.
+ */
+function ExtensionButtons({ view, active }: { view: RefObject<WebviewElement | null>; active: boolean }) {
+  const host = window.crewHost;
+  const [tabId, setTabId] = useState<number | null>(null);
+  const [items, setItems] = useState<BrowserExtension[]>([]);
+  // The tab's id, once its page is attached.
+  useEffect(() => {
+    const el = view.current;
+    if (!el) return;
+    const ready = () => {
+      try {
+        setTabId(el.getWebContentsId());
+      } catch {}
+    };
+    ready();
+    el.addEventListener('dom-ready', ready);
+    return () => el.removeEventListener('dom-ready', ready);
+  }, [view]);
+  useEffect(() => {
+    if (!host?.browserExtensions || tabId == null) return;
+    let live = true;
+    const load = () =>
+      void host.browserExtensions!(tabId)
+        .then((list) => live && setItems(list.filter((e) => e.action)))
+        .catch(() => undefined);
+    load();
+    const off = host.onBrowserExtensionsChanged?.(load);
+    return () => {
+      live = false;
+      off?.();
+    };
+  }, [host, tabId]);
+  // The tab on screen is the one an extension's popup reads and fills.
+  useEffect(() => {
+    if (active && tabId != null) void host?.browserTabActive?.(tabId);
+  }, [host, active, tabId]);
+  if (tabId == null) return null;
+  return (
+    <>
+      {items.map((e) => {
+        const action = e.action!;
+        return (
+          <Tip key={e.id} content={action.title}>
+            <button
+              type="button"
+              aria-label={action.title}
+              className="cr-icon-button web-extension"
+              onClick={(ev) => {
+                const r = ev.currentTarget.getBoundingClientRect();
+                void host?.openBrowserExtensionPopup?.(e.id, tabId, { x: r.x, y: r.y, width: r.width, height: r.height });
+              }}
+            >
+              {action.icon ? <img src={action.icon} alt="" width={16} height={16} /> : <Icon name="more" size={14} />}
+              {action.badge ? (
+                <span className="web-extension__badge" style={{ background: badgeColor(action.badgeColor) }}>
+                  {action.badge}
+                </span>
+              ) : null}
+            </button>
+          </Tip>
+        );
+      })}
+    </>
+  );
 }
 
 /**
@@ -234,6 +309,7 @@ function WebDoc({
             }}
           />
         </form>
+        <ExtensionButtons view={ref} active={!hidden} />
         {notes.button}
         <IconButton
           icon="arrowUpRight"

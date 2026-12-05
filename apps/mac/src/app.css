@@ -1729,6 +1729,30 @@ body,
 .web-address input:focus {
   box-shadow: 0 0 0 2px var(--cr-color-border-focus);
 }
+/* An extension's button (1Password), after the address: its own icon, and its badge. */
+.web-extension {
+  position: relative;
+}
+.web-extension img {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.web-extension__badge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  min-width: 12px;
+  padding: 0 2px;
+  border-radius: var(--cr-radius-200);
+  background: var(--cr-red-700);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 12px;
+  text-align: center;
+  pointer-events: none;
+}
 .web-tab {
   flex: 1 1 auto;
   min-height: 0;
