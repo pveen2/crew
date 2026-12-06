@@ -127,3 +127,25 @@ Signed in as a Google Cloud service account with `GOOGLE_SEARCH_CONSOLE_KEY`
 (its JSON key, or base64 of it; the setup steps are in `.env.example`), scope
 `webmasters.readonly`, the access token kept in memory only. The service
 account must be a user of the property in Search Console; it sees nothing else.
+
+## Google Analytics 4 (`@crew/kit/ga4`)
+
+```ts
+ga4Connection({ propertyId: '123456789' }) // numeric Property ID, not G-...
+```
+
+Three reading tools for that one property:
+
+- `ga4_run_report`: traffic, page paths, landing pages, UTMs/channels,
+  engagement time, bounce/engagement rate, `scroll` events and custom CTA/click
+  events, with dimension and metric filters.
+- `ga4_run_realtime_report`: live activity and events from the last 30 minutes.
+- `ga4_get_metadata`: standard and custom dimensions and metrics configured on
+  the property (`customEvent:*`, `customUser:*`, `customItem:*`).
+
+Signed in as a Google Cloud service account with `GOOGLE_ANALYTICS_KEY` (its
+JSON key, or base64 of it; setup steps are in `.env.example`), scope
+`analytics.readonly`, the access token kept in memory only. Pass
+`keyEnv: 'GOOGLE_SEARCH_CONSOLE_KEY'` to reuse the same service account key as
+Search Console. The service account must be added to the property in Google
+Analytics with role **Viewer**; it sees nothing else.
