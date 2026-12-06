@@ -1370,6 +1370,44 @@ export class Store {
       return state === undefined || state === 'rehold';
     });
   }
+  /**
+   * Owner messages a queued turn was to deliver: sent with it, or requeued into it after
+   * the turn they were steered into ended. Not the ones already read or taken back.
+   */
+  messagesOfQueuedTurn(sessionId: string, turnId: string): number[] {
+    const ids = this.all(
+      `SELECT id FROM events WHERE session_id = ? AND type = 'message' AND turn_id = ? AND json_extract(body, '$.delivery') = 'queue'
+       UNION SELECT json_extract(body, '$.messageId') AS id FROM events
+       WHERE session_id = ? AND type = 'message_delivery' AND json_extract(body, '$.state') = 'requeued' AND json_extract(body, '$.nextTurnId') = ?`,
+      sessionId, turnId, sessionId, turnId,
+    ).map((r) => Number(r.id));
+    if (!ids.length) return [];
+    const settled = new Set(
+      this.all(
+        `SELECT json_extract(body, '$.messageId') AS id FROM events WHERE session_id = ? AND type = 'message_delivery'
+         AND json_extract(body, '$.state') IN ('read', 'removed') AND json_extract(body, '$.messageId') IN (${ids.map(() => '?').join(',')})`,
+        sessionId, ...ids,
+      ).map((r) => Number(r.id)),
+    );
+    return ids.filter((id) => !settled.has(id));
+  }
+  /**
+   * Repairs a message replayed on a resume from before that marked it read: the app showed it
+   * as waiting for good. It becomes a plain message where it was sent, with its last edit.
+   */
+  settleReplayedMessage(id: number): void {
+    const r = this.get("SELECT body FROM events WHERE id = ? AND type = 'message'", id);
+    if (!r) return;
+    const { delivery, ...body } = JSON.parse(r.body as string) as Record<string, unknown>;
+    if (!delivery) return;
+    const edit = this.get(
+      `SELECT json_extract(body, '$.text') AS text FROM events WHERE type = 'message_delivery'
+       AND json_extract(body, '$.messageId') = ? AND json_extract(body, '$.state') = 'edited' ORDER BY id DESC LIMIT 1`,
+      id,
+    );
+    if (typeof edit?.text === 'string') body.text = edit.text;
+    this.run('UPDATE events SET body = ? WHERE id = ?', JSON.stringify(body), id);
+  }
   /** The event a queued message is, to find its thread. */
   event(id: number): CrewEvent | undefined {
     const r = this.get('SELECT * FROM events WHERE id = ?', id);
