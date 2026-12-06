@@ -3,28 +3,30 @@ import { describe, it } from 'node:test';
 import { asResponse, authScopes, isMutation, isReadOnlyQuery, missingAuthScopes, readScopes, rootFields, writeScopes } from './cli.ts';
 
 describe('Shopify scopes', () => {
-  it('requests read_reports in readScopes and authScopes', () => {
-    assert.ok(readScopes.split(',').includes('read_reports'));
-    assert.ok(authScopes.split(',').includes('read_reports'));
+  it('requests read_reports and read_pixels in readScopes and authScopes', () => {
+    for (const scope of ['read_reports', 'read_pixels']) {
+      assert.ok(readScopes.split(',').includes(scope));
+      assert.ok(authScopes.split(',').includes(scope));
+    }
   });
 
-  it('reports read_reports as missing on a pre-analytics sign-in that only has writeScopes', () => {
+  it('reports read_reports and read_pixels as missing on a pre-analytics sign-in that only has writeScopes', () => {
     const granted = writeScopes.split(',');
-    assert.deepEqual(missingAuthScopes(granted), ['read_reports']);
+    assert.deepEqual(missingAuthScopes(granted), ['read_reports', 'read_pixels']);
   });
 
-  it('considers all scopes satisfied when writeScopes + read_reports are granted (even without explicit read_* duplicates)', () => {
-    const granted = [...writeScopes.split(','), 'read_reports'];
+  it('considers all scopes satisfied when writeScopes + read_reports + read_pixels are granted (even without explicit read_* duplicates)', () => {
+    const granted = [...writeScopes.split(','), 'read_reports', 'read_pixels'];
     assert.deepEqual(missingAuthScopes(granted), []);
   });
 
-  it('treats write_reports as satisfying read_reports', () => {
-    const granted = [...writeScopes.split(','), 'write_reports'];
+  it('treats write_reports and write_pixels as satisfying read_reports and read_pixels', () => {
+    const granted = [...writeScopes.split(','), 'write_reports', 'write_pixels'];
     assert.deepEqual(missingAuthScopes(granted), []);
   });
 
   it('does not double-report read_products when write_products is missing', () => {
-    const granted = [...writeScopes.split(',').filter((s) => s !== 'write_products'), 'read_reports'];
+    const granted = [...writeScopes.split(',').filter((s) => s !== 'write_products'), 'read_reports', 'read_pixels'];
     assert.deepEqual(missingAuthScopes(granted), ['write_products']);
   });
 });

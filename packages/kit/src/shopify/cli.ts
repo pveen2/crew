@@ -7,9 +7,9 @@ import { userInfo } from 'node:os';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { Kind, OperationTypeNode, parse } from 'graphql';
 
-/** What the store manager can look at. Markets, languages, locations, discounts and reports/analytics are read so questions about them can be answered. */
+/** What the store manager can look at. Markets, languages, locations, discounts, reports/analytics and web pixels are read so questions about them can be answered. */
 export const readScopes =
-  'read_products,read_inventory,read_orders,read_customers,read_markets,read_locales,read_locations,read_discounts,read_reports';
+  'read_products,read_inventory,read_orders,read_customers,read_markets,read_locales,read_locations,read_discounts,read_reports,read_pixels';
 /**
  * Full control over the store. Every change still waits for the owner's approval in the Inbox
  * (shopify_mutate), so the token can do whatever the owner could do in Shopify Admin.
