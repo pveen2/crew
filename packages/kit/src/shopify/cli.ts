@@ -7,7 +7,7 @@ import { userInfo } from 'node:os';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { Kind, OperationTypeNode, parse } from 'graphql';
 
-/** What the store manager can look at. Markets, languages, locations, discounts, reports and web pixels are read so questions about them can be answered. */
+/** What the store manager can look at. Markets, languages, locations, discounts, reports/analytics and web pixels are read so questions about them can be answered. */
 export const readScopes =
   'read_products,read_inventory,read_orders,read_customers,read_markets,read_locales,read_locations,read_discounts,read_reports,read_pixels';
 /**
@@ -39,6 +39,28 @@ export const authScopes = `${readScopes},${writeScopes}`;
 const requested = new Set(authScopes.split(','));
 /** Whether Crew's sign-in asks for `scope` (a write scope implies its read scope). */
 const requests = (scope: string) => requested.has(scope) || requested.has(scope.replace(/^read_/, 'write_'));
+
+/**
+ * Which scopes from `authScopes` a sign-in is missing, given the scope handles
+ * Shopify granted it. A `write_*` scope implies its `read_*` counterpart, so
+ * read scopes covered by a requested write scope are checked via the write
+ * scope, while read-only scopes (such as `read_reports`) are checked directly.
+ */
+export function missingAuthScopes(granted: Iterable<string>): string[] {
+  const have = new Set(granted);
+  const has = (scope: string) => have.has(scope) || (scope.startsWith('read_') && have.has(scope.replace(/^read_/, 'write_')));
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  for (const scope of [...writeScopes.split(','), ...readScopes.split(',')]) {
+    if (!scope || seen.has(scope)) continue;
+    seen.add(scope);
+    if (!has(scope)) {
+      if (scope.startsWith('read_') && requested.has(scope.replace(/^read_/, 'write_'))) continue;
+      missing.push(scope);
+    }
+  }
+  return missing;
+}
 const timeoutMs = 30_000;
 const execShopify = promisify(execFile);
 

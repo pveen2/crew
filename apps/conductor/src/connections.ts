@@ -9,7 +9,7 @@ import { loadCrew } from '@crew/sdk/load';
 import { paths, sharedEngineHome } from './config.ts';
 import { engines } from './engines/index.ts';
 
-import { authScopes, writeScopes } from '@crew/kit/shopify';
+import { authScopes, missingAuthScopes } from '@crew/kit/shopify';
 import type { ServerLogin } from '@crew/protocol';
 import { startLogin } from './server-login.ts';
 
@@ -152,8 +152,9 @@ const defs: Def[] = [
       const c = common(r, 'The Shopify CLI');
       if (c) return c;
       if (r.ok) {
-        // A sign-in from before the scopes were widened still works for reads; ask for a new one.
-        const missing = writeScopes.split(',').filter((s) => !r.out.includes(`"${s}"`));
+        // A sign-in from before the scopes were widened still works for older queries; ask for a new one.
+        const granted = new Set(Array.from(r.out.matchAll(/"handle"\s*:\s*"([^"]+)"/g), (m) => m[1]!));
+        const missing = missingAuthScopes(granted);
         if (missing.length) {
           return { status: 'signed_out', detail: `${shopifyStore}: sign in again for full store access (missing ${missing.join(', ')})` };
         }
