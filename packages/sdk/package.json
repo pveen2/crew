@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@crew/protocol": "workspace:*",
+    "yaml": "^2.9.1",
     "zod": "^3.25.76"
   }
 }

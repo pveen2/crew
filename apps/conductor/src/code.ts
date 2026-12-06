@@ -309,12 +309,17 @@ export async function stagedTree(workdir: string, sessionId: string, signal?: Ab
 }
 
 /** Files that make tools run code or change where they write. Left out of every snapshot. */
-const UNSAFE_NAMES = new Set(['.claude', '.codex', '.gemini', '.grok', '.cursor', '.mcp.json', 'shopify.theme.toml', '.shopify']);
+// .agents (and the other names Antigravity reads its customizations from): it runs plugin hooks
+// from there, and Claude Code loads .agents as a plugin. Compared without case: a macOS volume
+// opens .Agents as .agents.
+const UNSAFE_NAMES = new Set(
+  ['.agents', '.agent', '_agents', '_agent', '.claude', '.codex', '.gemini', '.grok', '.cursor', '.mcp.json', 'shopify.theme.toml', '.shopify'],
+);
 
 function scrub(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, entry.name);
-    if (entry.isSymbolicLink() || UNSAFE_NAMES.has(entry.name)) rmSync(p, { recursive: true, force: true });
+    if (entry.isSymbolicLink() || UNSAFE_NAMES.has(entry.name.toLowerCase())) rmSync(p, { recursive: true, force: true });
     else if (entry.isDirectory()) scrub(p);
   }
 }

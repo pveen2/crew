@@ -161,6 +161,9 @@ export const codex: EngineAdapter = {
       cfg.push(['shell_environment_policy.set', { HOME: scratch, TMPDIR: scratch }]);
     }
     if (!opts.webAccess) cfg.push(['web_search', 'disabled']);
+    // Codex's own sub-agents are on by default (multi_agent, codex-cli 0.172): always off, both
+    // versions (engineSubagents is Claude Code only).
+    cfg.push(['features.multi_agent', false], ['features.multi_agent_v2', false]);
     if (opts.reasoning) cfg.push(['model_reasoning_effort', opts.reasoning]);
     for (const [name, s] of Object.entries(opts.mcpServers)) {
       Object.assign(env, s.secretEnv);

@@ -63,6 +63,11 @@ export interface EngineRunOptions {
   oneShot?: boolean;
   /** Web search and fetch. Off for roles that can read store or customer data. */
   webAccess: boolean;
+  /**
+   * Claude Code's own helper agents (the Agent tool), from the agent's engineSubagents. The other
+   * engines turn their own subagents off explicitly whatever this says.
+   */
+  engineSubagents?: boolean;
   signal: AbortSignal;
   onEvent: (e: EngineEvent) => void;
   onSpawn?: (pid: number) => void;

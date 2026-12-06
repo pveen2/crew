@@ -16,11 +16,12 @@
 //   read_file(<session folder>), mcp(crew/*), mcp(<connection>/<allowed tool>),
 //   write_file(<session folder>/drafts) for draft agents,
 // plus deny rules for shell commands, Crew's deny paths and (without web
-// access) every URL.
+// access) every URL. Some tools run whatever these rules say (subagents, web
+// search, the browser): a PreToolUse hook in .agents/hooks.json refuses those.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { paths, sharedEngineHome } from '../config.ts';
+import { nodeChildEnv, paths, sharedEngineHome } from '../config.ts';
 import { agentBaseEnv, runJsonl, truncate } from './process.ts';
 import { addUsage, readUsage, type EngineAdapter, type EngineEvent, type EngineResult, type EngineRunOptions } from './types.ts';
 import type { Usage } from '@crew/protocol';
@@ -45,6 +46,100 @@ function infoText(info: unknown): string {
   const o = info as Json;
   for (const k of ['output', 'result', 'response', 'text', 'content']) if (typeof o[k] === 'string') return o[k] as string;
   return JSON.stringify(info);
+}
+
+/**
+ * Tools agy runs whatever the permission rules say (checked with agy 1.5.23, Dec 2026:
+ * invoke_subagent and search_web ran with deny rules and request-review), refused by a PreToolUse
+ * hook in .agents/hooks.json instead, which agy does enforce. Always: the browser, tools that
+ * message, schedule or start work outside the turn, and agy's own subagents (Crew's helper agents
+ * run on Claude Code only). Without web access, web search and fetch as well.
+ */
+export function blockedTools(opts: Pick<EngineRunOptions, 'webAccess'>): string[] {
+  const blocked = [
+    'browser_.*', '.*_browser_.*', 'send_message', 'schedule', 'manage_inbox', 'run_workflow', 'search_marketplace',
+    'invoke_subagent', 'run_subagent', 'define_subagent', 'manage_subagents',
+  ];
+  if (!opts.webAccess) blocked.push('search_web', 'read_url_content');
+  return blocked;
+}
+
+/**
+ * Tools that write files. agy's headless mode can default to `auto`, which approves workspace
+ * edits whatever the allow rules say, so the hook checks them too: a read-only agent may not
+ * write at all, a draft agent only inside its drafts/ folder.
+ */
+export const WRITE_TOOLS = [
+  'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit',
+  // Any other tool whose name says it changes files, including ones a later agy adds.
+  '.*(write|edit|replace|delete|remove|move|rename|mkdir|create_file|create_dir).*',
+];
+
+/**
+ * The hook: reads agy's tool call on stdin and answers deny for a blocked tool, or for a write
+ * that is not wholly inside `drafts` (null: no writes at all). Every argument whose name says
+ * file or path must resolve inside it, and there must be one.
+ */
+export const GUARD_SCRIPT = `
+const { basename, dirname, join, resolve, sep } = require('node:path');
+const { lstatSync, realpathSync } = require('node:fs');
+const [blockedRe, writeRe, given] = JSON.parse(process.argv[2]);
+// By the path as given and by its real one (/var is /private/var on macOS).
+const roots = given ? [...new Set([given, realpathSync(given)])] : [];
+let input = '';
+process.stdin.on('data', (c) => (input += c)).on('end', () => {
+  let call = {};
+  try { call = JSON.parse(input).toolCall ?? {}; } catch {}
+  const name = String(call.name ?? '');
+  const deny = (reason) => process.stdout.write(JSON.stringify({ decision: 'deny', reason }));
+  if (new RegExp(blockedRe).test(name)) return deny('This tool is not available in Crew.');
+  if (new RegExp(writeRe).test(name)) {
+    if (!roots.length) return deny('This agent may not write files.');
+    const args = call.args && typeof call.args === 'object' ? call.args : {};
+    const paths = Object.entries(args).filter(([k, v]) => /file|path/i.test(k) && typeof v === 'string').map(([, v]) => resolve(String(JSON.parse(input).cwd ?? roots[0]), v));
+    // The real path of the nearest folder that exists, so a symlink cannot lead out of drafts/.
+    // A link whose target does not exist yet (lstat finds it, realpath cannot) gives null: refused.
+    const real = (p) => {
+      let dir = p;
+      const rest = [];
+      for (;;) {
+        try { return join(realpathSync(dir), ...rest); } catch {}
+        try { lstatSync(dir); return null; } catch {}
+        const up = dirname(dir);
+        if (up === dir) return p;
+        rest.unshift(basename(dir));
+        dir = up;
+      }
+    };
+    const inside = (p) => [p, real(p)].every((q) => q !== null && roots.some((r) => q === r || q.startsWith(r + sep)));
+    if (!paths.length || !paths.every(inside)) return deny('Write only inside your drafts/ folder.');
+    return process.stdout.write(JSON.stringify({ decision: 'allow' }));
+  }
+  process.stdout.write('{}');
+});
+`;
+
+const nodeEnvPrefix = Object.entries(nodeChildEnv).map(([k, v]) => `${k}=${v} `).join('');
+
+const anchored = (names: string[]) => `^(${names.join('|')})$`;
+
+function toolGuard(opts: Pick<EngineRunOptions, 'webAccess' | 'permissions' | 'workdir' | 'runDir'>) {
+  const script = join(opts.runDir, 'agy-guard.cjs');
+  writeFileSync(script, GUARD_SCRIPT, { mode: 0o600 });
+  const drafts = opts.permissions === 'draft' ? join(opts.workdir, 'drafts') : null;
+  const config = JSON.stringify([anchored(blockedTools(opts)), anchored(WRITE_TOOLS), drafts]);
+  const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  return {
+    'crew-tool-guard': {
+      PreToolUse: [
+        {
+          matcher: anchored([...blockedTools(opts), ...WRITE_TOOLS]),
+          // In the installed Mac app process.execPath is Electron, which runs a script as Node only with ELECTRON_RUN_AS_NODE.
+          hooks: [{ type: 'command', command: `${nodeEnvPrefix}${q(process.execPath)} ${q(script)} ${q(config)}`, timeout: 10 }],
+        },
+      ],
+    },
+  };
 }
 
 export const antigravity: EngineAdapter = {
@@ -78,6 +173,8 @@ export const antigravity: EngineAdapter = {
     const deny = ['command(*)', `write_file(${agentsDir})`, `write_file(${join(opts.workdir, 'AGENTS.md')})`];
     for (const p of opts.denyPaths) deny.push(`read_file(${p})`, `write_file(${p})`);
     if (!opts.webAccess) deny.push('read_url(*)');
+    if (opts.permissions === 'draft') mkdirSync(join(opts.workdir, 'drafts'), { recursive: true });
+    writeFileSync(join(agentsDir, 'hooks.json'), JSON.stringify(toolGuard(opts), null, 2) + '\n', { mode: 0o600 });
     const settingsFile = join(opts.runDir, 'agy-settings.json');
     writeFileSync(
       settingsFile,
@@ -85,7 +182,8 @@ export const antigravity: EngineAdapter = {
       { mode: 0o600 },
     );
 
-    const args = ['-p', opts.prompt, '--output-format', 'stream-json', '--settings', settingsFile, '--model', opts.model];
+    // No slash commands: a message starting with /plugin … must not change agy's setup, outside the tool guard.
+    const args = ['-p', opts.prompt, '--output-format', 'stream-json', '--settings', settingsFile, '--model', opts.model, '--disable-slash-commands'];
     if (opts.reasoning) args.push('--effort', opts.reasoning);
     if (opts.resumeId) args.push('--conversation', opts.resumeId);
 

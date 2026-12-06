@@ -58,7 +58,14 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
   settings); nothing from `.env.local`. Codex shells get only the core set.
 - Agents with a connection get no web search or web fetch by default, so store
   and customer data cannot be sent out. An agent's `webAccess: true` turns them
-  back on: never set it on an agent with store or customer data.
+  back on: never set it on an agent with store or customer data. On Antigravity,
+  whose `search_web` ignores permission rules, a `PreToolUse` hook refuses it,
+  and file writes outside a draft agent's `drafts/` (see `docs/engines.md`).
+- Every engine's own subagents are off. A specialist on Claude Code may turn
+  them on with `engineSubagents: true`; helpers keep its tools, sandbox and web
+  access.
+- Code review snapshots leave out tool config the branch could plant, including
+  `.agents/` and the other folders Antigravity reads customizations from.
 
 ## Code agents
 

@@ -107,6 +107,37 @@ with their argument schemas) and `<name>_call(tool, arguments)` instead of
 every schema (`apps/conductor/src/lazy-mcp.ts`, the same on every engine). Only
 allowed tools that the server marks read-only can be called.
 
+## Engine subagents
+
+Each CLI can start helper agents of its own. Crew turns them off, so the lead
+delegates only to the team's specialists and every hand-off shows as a card. A
+specialist on Claude Code may get them back with `engineSubagents: true` in its
+`agent.ts` (never the lead), for example a Developer searching a big repo
+without filling its own context. Helpers run in the specialist's process with
+its tools, sandbox and web access, and finish within its turn; their steps stay
+inside its card, which shows "Helper: …" while one works. A skill with
+`context: fork` also starts a helper, so the loader allows one only on such an
+agent.
+
+| Engine | Subagents |
+| --- | --- |
+| Claude Code | `Agent` tool only with `engineSubagents`; `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` keeps helpers in the turn (2.1.332 starts them in the background otherwise) |
+| Codex | always off: `features.multi_agent=false` (on by default in 0.172) |
+| Grok | always off: `--no-subagents` (its helpers run in the background with a toolset of their own) |
+| Antigravity | always off: refused by the tool guard below |
+
+**Antigravity's tool guard.** agy runs some tools whatever its permission rules
+say (`invoke_subagent` and `search_web` ran with deny rules in place), and its
+headless mode can default to `auto`, which approves workspace edits. A
+`PreToolUse` hook in `.agents/hooks.json` runs a small script
+(`run/<session>/agy-guard.cjs`) before those tools: it refuses agy's subagents,
+the browser, tools that message, schedule or start work outside the turn,
+`search_web` and `read_url_content` without web access, and every file write
+except a draft agent's writes inside its `drafts/` folder (by real path, so a
+symlink cannot lead out). In the installed Mac app the script runs with
+`ELECTRON_RUN_AS_NODE=1`. Slash commands in the
+prompt are off (`--disable-slash-commands`).
+
 ## Thread titles
 
 A new thread first shows its opening line. In the background a small model on
