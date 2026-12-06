@@ -72,5 +72,8 @@ describe('messagePreview', () => {
     assert.equal(messagePreview('```ts\nconst a = 1;\n```'), 'const a = 1;');
     assert.equal(messagePreview('', [{ file: 'a.pdf', name: 'a.pdf', mime: 'application/pdf', size: 1 }, { file: 'b.png', name: 'b.png', mime: 'image/png', size: 1 }]), 'Sent 2 files');
     assert.equal(messagePreview('x'.repeat(250)).length, 201);
+    assert.equal(messagePreview('Use `List<T>` and `a_b_c`, <b>bold</b>'), 'Use List<T> and a_b_c, bold');
+    assert.equal(messagePreview('<https://example.com>'), 'https://example.com');
+    assert.equal(messagePreview('See [the brief][1] and *this*.\n\n[1]: https://x.test/brief'), 'See the brief and this.');
   });
 });

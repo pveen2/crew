@@ -883,20 +883,30 @@ const ThreadRow = memo(function ThreadRow({
 
   const tone = strong || thread?.status === 'needs_you' ? 'ask' : thread?.status === 'running' ? 'working' : thread?.status === 'error' ? 'failed' : null;
   const last = thread?.lastMessage;
+  // Unread shows here, on the second line; the dot beside the title (with its label) is hidden.
+  const newDot = <span className="thread-row__dot thread-row__dot--new" role="img" aria-label="Unread" />;
   let line: React.ReactNode;
   if (status) {
     line = (
       <>
-        {tone === 'working' ? <Spinner size={11} label="Working" /> : tone ? <span className={`thread-row__dot thread-row__dot--${tone}`} aria-hidden /> : null}
+        {tone === 'working' ? (
+          <Spinner size={11} label="Working" />
+        ) : tone ? (
+          <span className={`thread-row__dot thread-row__dot--${tone}`} aria-hidden />
+        ) : unread ? (
+          newDot
+        ) : null}
         <span className={cx('thread-row__text', tone && `thread-row__status--${tone}`)}>{status}</span>
         {since !== undefined ? <RowAge ts={since} live /> : null}
       </>
     );
   } else if (last) {
-    const author = last.from === 'owner' ? (!last.by || sameEmail(last.by, me) ? 'You' : personName(last.by, people)) : roleLabel(labels, last.from);
+    // A person's message without a sender is from before sign-ins: whoever started the thread, else this Mac's owner.
+    const by = last.by ?? thread?.createdBy;
+    const author = last.from === 'owner' ? (!by || sameEmail(by, me) ? 'You' : personName(by, people)) : roleLabel(labels, last.from);
     line = (
       <>
-        {unread ? <span className="thread-row__dot thread-row__dot--new" aria-hidden /> : null}
+        {unread ? newDot : null}
         <span className="thread-row__text">
           <span className="thread-row__who">{author}:</span> {last.text}
         </span>
@@ -907,7 +917,7 @@ const ThreadRow = memo(function ThreadRow({
     // From a conductor without lastMessage: what is new, and when.
     line = unread ? (
       <>
-        <span className="thread-row__dot thread-row__dot--new" aria-hidden />
+        {newDot}
         <span className="thread-row__text thread-row__who">New reply</span>
         <RowAge ts={thread.updatedAt} />
       </>

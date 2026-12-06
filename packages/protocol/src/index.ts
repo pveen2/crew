@@ -37,16 +37,27 @@ const PREVIEW_CHARS = 200;
 export function messagePreview(text: string, attachments: Attachment[] = []): string {
   const plain = text
     .replace(/```[^\n]*\n?/g, ' ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>\n]+>/g, ' ')
+    // Reference link definitions ("[1]: https://…") are addresses only.
+    .replace(/^ {0,3}\[[^\]\n]+\]:\s+\S.*$/gm, '')
+    // Code spans keep their text as it is (`List<T>`, `snake_case`); the rest loses its marks.
+    .split(/(`+[^`\n]+?`+)/)
+    .map((part, i) =>
+      i % 2
+        ? part.replace(/^`+|`+$/g, '')
+        : part
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
+            .replace(/<((?:https?|mailto):[^>\s]+)>/g, '$1')
+            .replace(/<\/?[a-zA-Z][\w-]*(?:\s[^<>\n]*)?\/?>/g, ' ')
+            .replace(/(\*\*|__|~~)/g, '')
+            .replace(/(^|[\s(])[*_](\S(?:[^*_\n]*\S)?)[*_](?=[\s).,!?:;]|$)/gm, '$1$2'),
+    )
+    .join('')
     .split('\n')
     // Table rules and heading underlines say nothing.
     .filter((line) => !/^[\s|:=-]+$/.test(line) || !/[-=]/.test(line))
     .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '').replace(/\|/g, ' '))
     .join(' ')
-    .replace(/(\*\*|__|~~|`)/g, '')
-    .replace(/(^|[\s(])[*_](\S(?:[^*_]*\S)?)[*_](?=[\s).,!?:;]|$)/g, '$1$2')
     .replace(/\s+/g, ' ')
     .trim();
   if (plain) return plain.length > PREVIEW_CHARS ? `${plain.slice(0, PREVIEW_CHARS).trimEnd()}…` : plain;

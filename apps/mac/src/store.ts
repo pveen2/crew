@@ -1585,7 +1585,12 @@ export async function loadThread(threadId: string): Promise<void> {
       },
       // A closed (archived) thread can be viewed by link, but never rejoins the active list; nor
       // does one whose close waits for its Undo moment.
-      threads: d.thread.archived || s.closing[threadId] ? s.threads : { ...s.threads, [threadId]: d.thread },
+      // Nor does a reply older than the thread update the socket already brought (its agent finished
+      // while this loaded): the sidebar would show it working again.
+      threads:
+        d.thread.archived || s.closing[threadId] || (s.threads[threadId]?.updatedAt ?? 0) > d.thread.updatedAt
+          ? s.threads
+          : { ...s.threads, [threadId]: d.thread },
       preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
     };
   });

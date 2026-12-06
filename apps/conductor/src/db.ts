@@ -499,6 +499,8 @@ export class Store {
     // update) is read by session: without this it walks the whole events table backwards.
     this.db.exec('CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id)');
     this.db.exec('CREATE INDEX IF NOT EXISTS events_thread_type ON events(thread_id, type, id)');
+    // A session's newest message, and the deliveries of one (lastMessages), without walking its tool calls.
+    this.db.exec('CREATE INDEX IF NOT EXISTS events_session_type ON events(session_id, type, id)');
     // The messages an agent holds off on are few: found here instead of by reading every message of
     // the thread (once per thread, each time the app asks for its state). heldMessages() repeats this
     // WHERE word for word, which is what lets SQLite use it.
@@ -1340,16 +1342,19 @@ export class Store {
   lastMessages(threads: Array<Pick<Thread, 'id' | 'rootSessionId'>>): Map<string, ThreadLastMessage> {
     const out = new Map<string, ThreadLastMessage>();
     if (!threads.length) return out;
+    // Only a message sent while the agent worked (queued, steered, held) can be taken back or edited,
+    // and its deliveries are found through events_session_type, not by walking the session's history.
     const delivery = (state: string, alias: string, message: string) =>
-      `SELECT ${alias === 'd' ? "json_extract(d.body, '$.text')" : '1'} FROM events ${alias} WHERE ${alias}.session_id = ${message}.session_id
-        AND ${alias}.id > ${message}.id AND ${alias}.type = 'message_delivery'
-        AND json_extract(${alias}.body, '$.messageId') = ${message}.id AND json_extract(${alias}.body, '$.state') = '${state}'`;
+      `SELECT ${alias === 'd' ? "json_extract(d.body, '$.text')" : '1'} FROM events ${alias}
+        WHERE ${alias}.session_id = ${message}.session_id AND ${alias}.type = 'message_delivery' AND ${alias}.id > ${message}.id
+          AND json_extract(${alias}.body, '$.messageId') = ${message}.id AND json_extract(${alias}.body, '$.state') = '${state}'`;
     const rows = this.all(
-      `SELECT m.thread_id, m.body, m.ts, (${delivery('edited', 'd', 'm')} ORDER BY d.id DESC LIMIT 1) AS edited
+      `SELECT m.thread_id, m.body, m.ts,
+         CASE WHEN json_extract(m.body, '$.delivery') IS NOT NULL THEN (${delivery('edited', 'd', 'm')} ORDER BY d.id DESC LIMIT 1) END AS edited
        FROM events m WHERE m.id IN (
          SELECT (SELECT e.id FROM events e
-                 WHERE e.thread_id = json_extract(r.value, '$.t') AND e.session_id = json_extract(r.value, '$.s') AND e.type = 'message'
-                   AND NOT EXISTS (${delivery('removed', 'x', 'e')})
+                 WHERE e.session_id = json_extract(r.value, '$.s') AND e.type = 'message' AND e.thread_id = json_extract(r.value, '$.t')
+                   AND (json_extract(e.body, '$.delivery') IS NULL OR NOT EXISTS (${delivery('removed', 'x', 'e')}))
                  ORDER BY e.id DESC LIMIT 1)
          FROM json_each(?) r)`,
       JSON.stringify(threads.map((t) => ({ t: t.id, s: t.rootSessionId }))),
