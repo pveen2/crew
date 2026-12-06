@@ -1442,12 +1442,14 @@ export async function connect(): Promise<void> {
   knownMe = state.me?.toLowerCase() ?? null;
   const buffered = pending;
   pending = null;
-  for (const msg of buffered) onMessage(msg);
   window.clearTimeout(startTimeout);
   window.clearTimeout(offlineTimer);
   attempts = 0;
   wasOnline = true;
+  // Go online before replaying buffered socket messages so notifications prime on the initial
+  // snapshot first and any reply that landed while connecting still notifies.
   set({ connection: 'online', conductorStarting: false, conductorStartError: null });
+  for (const msg of buffered) onMessage(msg);
   // The app was opened with an old link to a doc: open it now that docs can be loaded.
   if (linkedDocHash) {
     void openLinkedDoc(linkedDocHash, linkedDocSince);

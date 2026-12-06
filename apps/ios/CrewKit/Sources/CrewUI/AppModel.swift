@@ -62,6 +62,8 @@ public final class AppModel {
   @ObservationIgnored private var dmEarly: [String: [DmMessage]] = [:]
   /// When I last read each DM (its updatedAt then).
   var dmSeen: [String: Double] = (UserDefaults.standard.dictionary(forKey: "crew.dm.seen") as? [String: Double]) ?? [:]
+  /// When I last read each thread (its updatedAt then), plus the baseline per team/user (`since:<owner>`).
+  var threadSeen: [String: Double] = (UserDefaults.standard.dictionary(forKey: "crew.threads.seen") as? [String: Double]) ?? [:]
 
   /// The thread or DM on screen, for presence ("Juliette is looking at this").
   private var openId: String?
@@ -256,6 +258,13 @@ public final class AppModel {
     people = s.people ?? []
     // A snapshot taken before a DM's latest message must not undo it.
     for d in s.dms ?? [] { dms[d.id] = newer(dms[d.id], d) }
+    // Baseline for unread threads on this device (per team and sign-in): older threads do not start unread.
+    let sinceKey = threadSinceKey
+    if threadSeen[sinceKey] == nil {
+      let latest = (s.threads + s.done).map(\.updatedAt).max() ?? 0
+      threadSeen[sinceKey] = latest
+      UserDefaults.standard.set(threadSeen, forKey: "crew.threads.seen")
+    }
     loaded = true
   }
 
@@ -533,6 +542,31 @@ public final class AppModel {
 
   /// Read markers are per person: someone else signing in on this phone has their own.
   private func seenKey(_ id: String) -> String { "\(me ?? "")|\(id)" }
+  private var threadSinceKey: String { "since|\(teamName)|\((me ?? "").lowercased())" }
+
+  func isMine(_ t: CrewThread) -> Bool {
+    guard let me else { return true }
+    let low = me.lowercased()
+    if (t.left ?? []).contains(where: { $0.lowercased() == low }) { return false }
+    return t.createdBy?.lowercased() == low || (t.people ?? []).contains(where: { $0.lowercased() == low })
+  }
+
+  func markThreadSeen(_ id: String) {
+    guard let t = threads[id] ?? done[id] ?? details[id]?.thread else { return }
+    let key = seenKey(id)
+    if (threadSeen[key] ?? 0) >= t.updatedAt { return }
+    threadSeen[key] = t.updatedAt
+    UserDefaults.standard.set(threadSeen, forKey: "crew.threads.seen")
+  }
+
+  func threadUnread(_ t: CrewThread) -> Bool {
+    guard !t.archived, t.status == .idle, isMine(t), let since = threadSeen[threadSinceKey] else { return false }
+    return t.updatedAt > max(since, threadSeen[seenKey(t.id)] ?? 0)
+  }
+
+  var unreadThreadCount: Int {
+    threads.values.filter { threadUnread($0) && $0.id != openId }.count
+  }
 
   func markDmSeen(_ id: String) {
     guard let dm = dms[id] else { return }

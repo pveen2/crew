@@ -1868,22 +1868,6 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   const me = useApp((s) => s.me);
   const starter = usePersonName(me && thread?.createdBy && !sameEmail(thread.createdBy, me) ? thread.createdBy : null);
 
-  // Looking at a thread reads it, including a turn that finishes while it is open; not while another
-  // app is in front (visible but not focused counts as away, as for DMs and notifications). Before
-  // paint, so the open thread does not flash unread in the sidebar when its turn ends.
-  useLayoutEffect(() => {
-    const look = () => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) markThreadSeen(threadId);
-    };
-    look();
-    document.addEventListener('visibilitychange', look);
-    window.addEventListener('focus', look);
-    return () => {
-      document.removeEventListener('visibilitychange', look);
-      window.removeEventListener('focus', look);
-    };
-  }, [threadId, thread?.updatedAt]);
-
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
   // Rows that did not change stay the objects they were (keepItems), so they do not render again.
@@ -1984,6 +1968,23 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   }, [boardChat, boardChatMounted]);
   const chatBeside = useApp((s) => s.chatBeside);
   const chatShown = designMode ? designChat : boardMode ? boardChat : !reading || chatBeside;
+
+  // Looking at a thread's chat reads it, including a turn that finishes while it is open; not while
+  // another app is in front, or while reading a full-screen doc/design with the chat closed. Before
+  // paint, so the open thread does not flash unread in the sidebar when its turn ends.
+  useLayoutEffect(() => {
+    if (!chatShown) return;
+    const look = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) markThreadSeen(threadId);
+    };
+    look();
+    document.addEventListener('visibilitychange', look);
+    window.addEventListener('focus', look);
+    return () => {
+      document.removeEventListener('visibilitychange', look);
+      window.removeEventListener('focus', look);
+    };
+  }, [threadId, thread?.updatedAt, chatShown]);
 
   // The chat slides out from the left; on hide it stays mounted while it slides back.
   const [chatMounted, setChatMounted] = useState(false);

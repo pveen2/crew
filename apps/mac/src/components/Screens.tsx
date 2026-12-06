@@ -17,7 +17,7 @@ import {
   type MentionOption,
 } from '@crew/ui';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
-import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, isPhone, navigate, sameEmail, setSelectedListRow, useApp } from '../store';
+import { clearFailedStart, createThread, getSelectedListRow, getState, isMine, isPhone, navigate, sameEmail, setSelectedListRow, threadUnread, useApp } from '../store';
 import { mentionedReferences, useReferences } from '../references';
 import { AttachmentTray, LocalMessageImages, useDraft } from './attachments';
 import { useReferenceMentions } from './References';
@@ -260,6 +260,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   const done = useApp((s) => s.done);
   const closing = useApp((s) => s.closing);
   const me = useApp((s) => s.me);
+  const threadSeen = useApp((s) => s.threadSeen);
   const showSpend = useApp((s) => s.showSpend);
   const labels = useRoleLabels();
   const now = useNow(30_000);
@@ -387,6 +388,7 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
                 <ListItem
                   title={t.title}
                   tooltip={t.title}
+                  unread={which === 'all' && threadUnread(t, threadSeen, me)}
                   onClick={() => navigate({ name: 'thread', threadId: t.id })}
                   onFocus={() => {
                     lastRow.current = i;

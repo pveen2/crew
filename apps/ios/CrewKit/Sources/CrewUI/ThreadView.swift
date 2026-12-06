@@ -34,7 +34,11 @@ struct ThreadView: View {
     .task(id: threadId) {
       if model.details[threadId] == nil { await model.loadThread(threadId) }
     }
-    .onAppear { model.setOpen(threadId) }
+    .onAppear {
+      model.setOpen(threadId)
+      model.markThreadSeen(threadId)
+    }
+    .onChange(of: thread?.updatedAt) { model.markThreadSeen(threadId) }
     .onDisappear { model.setOpen(nil) }
     .sheet(item: $doc) { DocSheet(ref: $0) }
     .errorAlert(action)

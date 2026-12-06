@@ -107,6 +107,7 @@ struct ThreadRow: View {
   var thread: CrewThread
 
   var body: some View {
+    let unread = model.threadUnread(thread)
     HStack(alignment: .top, spacing: 12) {
       RoleFace(role: thread.roles.first ?? model.lead?.name ?? "gm", size: 36)
         .overlay(alignment: .topTrailing) {
@@ -115,15 +116,20 @@ struct ThreadRow: View {
             .offset(x: 2, y: -2)
         }
       VStack(alignment: .leading, spacing: 3) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(thread.title).font(.body.weight(thread.status == .needsYou ? .semibold : .medium)).lineLimit(1)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(thread.title)
+            .font(.body.weight(unread ? .bold : thread.status == .needsYou ? .semibold : .regular))
+            .lineLimit(1)
+          if unread {
+            Circle().fill(Color.red).frame(width: 7, height: 7).accessibilityLabel("Unread")
+          }
           Spacer(minLength: 8)
           Text(Ago.short(thread.updatedAt)).font(.footnote).foregroundStyle(.secondary)
         }
         HStack(spacing: 6) {
           Text(subtitle)
             .font(.subheadline)
-            .foregroundStyle(thread.status == .needsYou ? Color.primary : .secondary)
+            .foregroundStyle(thread.status == .needsYou ? Color.primary : unread && thread.status == .idle ? Color.green : .secondary)
             .lineLimit(2)
           Spacer(minLength: 0)
           if thread.roles.count > 1 { RoleFaces(roles: Array(thread.roles.dropFirst()), size: 16) }
