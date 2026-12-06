@@ -1789,11 +1789,26 @@ function JoinThread({ threadId, onJoined }: { threadId: string; onJoined: () => 
  * while being marked done), Share (when sharing is on, top level only) and Leave (a team-server
  * thread you are in). The doc keeps its own button beside it.
  */
-function ThreadMenu({ threadId, canShare, archived, closing, canLeave }: { threadId: string; canShare: boolean; archived: boolean; closing: boolean; canLeave: boolean }) {
+function ThreadMenu({
+  threadId,
+  canShare,
+  archived,
+  closing,
+  canLeave,
+  board,
+}: {
+  threadId: string;
+  canShare: boolean;
+  archived: boolean;
+  closing: boolean;
+  canLeave: boolean;
+  /** A board's chat: no Mark done here, it would close the board (that is Close board, on the board). */
+  board: boolean;
+}) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
   const items: ActionMenuItem[] = [];
-  if (!closing) {
+  if (!closing && !board) {
     items.push(
       archived
         ? { label: 'Reopen', shortcut: 'mod+shift+d', onSelect: () => reopen(threadId) }
@@ -2401,7 +2416,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
           <RoleFace key={r} role={r} size="md" />
         ))}
       </span>
-      <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} />
+      <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} board={Boolean(thread.board)} />
       {/* The side-panel toggle where the doc's own is: the thread's doc (the one last open, else the newest),
           shown as it was hidden. Beside a doc the pane controls are the doc's, unless the window is too
           narrow for both and the chat covers the doc: then it looks like the full chat, and has its toggle. */}

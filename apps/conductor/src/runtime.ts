@@ -200,6 +200,15 @@ const MAX_MEDIA_PIN_BYTES = 100 * 1024 * 1024;
 /** How many pins a board's cover shows (the newest). */
 const COVER_PINS = 4;
 
+/** A request refused for a reason the person can act on: the HTTP status, and what to tell them. */
+export class Refused extends Error {
+  readonly status: 400 | 403 | 404 | 409;
+  constructor(status: 400 | 403 | 404 | 409, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** A new file name in a thread's attachments folder: a random prefix, then the name, made safe. */
 function attachmentName(name: string, ext: string, fallback: string): string {
   const base = name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || fallback;
@@ -2173,13 +2182,55 @@ export class Runtime {
     if (title !== thread.title) this.setTitle(threadId, title);
   }
 
+  /**
+   * Mark a thread done. Never a board: Mark done in its chat (from any app) would take the board with
+   * it, so a board only goes with Close board (closeBoard), on purpose.
+   */
   archiveThread(threadId: string): void {
+    const thread = this.store.thread(threadId);
+    if (!thread) return;
+    if (thread.board) throw new Refused(409, 'This is a board: it closes with Close board, not Mark done.');
+    this.closeThreadRow(threadId);
+  }
+
+  private closeThreadRow(threadId: string): void {
     const thread = this.store.thread(threadId);
     if (!thread) return;
     this.stopSession(thread.rootSessionId);
     this.cancelAutoTitle(threadId);
     this.resolveInboxOf(threadId, ['needs_you', 'approval', 'interrupted', 'error', 'draft']);
     this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.updateThread(threadId, { archived: true })) });
+  }
+
+  /**
+   * Whether this person may close a board: on a team server only whoever made it (a board made
+   * before boards had makers, or on a Mac, anyone). Reopening is open to everyone.
+   */
+  mayCloseBoard(boardId: string, by: string | null): boolean {
+    const board = this.store.thread(boardId);
+    if (!board?.board) return false;
+    return !by || !board.createdBy || board.createdBy.toLowerCase() === by.toLowerCase();
+  }
+
+  /** Close board: it leaves Boards for Boards › Closed, where it can be reopened. */
+  closeBoard(boardId: string, by: string | null = null): void {
+    const board = this.store.thread(boardId);
+    if (!board?.board) throw new Refused(404, 'No such board.');
+    if (!this.mayCloseBoard(boardId, by)) throw new Refused(403, 'Only the person who made this board can close it.');
+    if (board.archived) return;
+    this.closeThreadRow(boardId);
+  }
+
+  /** Reopen a closed board: back in Boards, and pins can go on it again. */
+  reopenBoard(boardId: string): void {
+    const board = this.store.thread(boardId);
+    if (!board?.board) throw new Refused(404, 'No such board.');
+    this.reopenThread(boardId);
+  }
+
+  /** Closed boards, the most recently closed first: every one, not just those in the Done list. */
+  closedBoards(): Thread[] {
+    return this.batchWithMeta(this.store.closedBoards());
   }
 
   /** Take a done thread back: it rejoins the open list, and can be written in again. */

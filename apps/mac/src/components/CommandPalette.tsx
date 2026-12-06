@@ -5,7 +5,7 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, toast, type IconName } from '@crew/ui';
 import { askNotificationPermission, notificationPermission } from '../notify';
-import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
+import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, mayCloseBoard, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 import { pinCount } from './Boards';
 import { designList, frameCount, loadDesigns, useDesigns } from '../designs';
@@ -241,14 +241,14 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
         meta: pinCount(b.pins?.count ?? 0),
         run: () => navigate({ name: 'thread', threadId: b.id }),
       },
-      ...(typed && !closing[b.id]
+      ...(typed && !closing[b.id] && mayCloseBoard(b, me)
         ? [
             {
               value: `close:${b.id}`,
               label: `Close board: ${b.title}`,
               keywords: ['done', 'close', 'archive', 'board'],
               icon: icon('check'),
-              run: () => closeWithUndo(b.id, 'board'),
+              run: () => closeWithUndo(b.id),
             },
           ]
         : []),
@@ -351,21 +351,35 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
                     snippet: inList,
                     keywords: ['reopen', 'undo', 'not done', 'unarchive', 'open again'],
                     icon: icon('reload'),
-                    keys: '⌘⇧D',
+                    ...(here.board ? {} : { keys: '⌘⇧D' }),
                     run: () => reopen(here.id),
                   },
                 ]
-              : [
-                {
-                  value: `here:done:${here.id}`,
-                  label: here.board ? 'Close board' : 'Mark done',
-                  snippet: inList,
-                  keywords: ['close', 'archive', 'finish', 'complete', 'done'],
-                  icon: icon('check'),
-                  keys: '⌘⇧D',
-                  run: () => closeWithUndo(here.id, here.board ? 'board' : 'thread'),
-                },
-              ]),
+              : here.board
+                ? // A board closes on purpose (no ⌘⇧D), and on a team server only by whoever made it.
+                  mayCloseBoard(here, me)
+                  ? [
+                      {
+                        value: `here:done:${here.id}`,
+                        label: 'Close board',
+                        snippet: inList,
+                        keywords: ['close', 'archive', 'remove', 'board'],
+                        icon: icon('check'),
+                        run: () => closeWithUndo(here.id),
+                      },
+                    ]
+                  : []
+                : [
+                    {
+                      value: `here:done:${here.id}`,
+                      label: 'Mark done',
+                      snippet: inList,
+                      keywords: ['close', 'archive', 'finish', 'complete', 'done'],
+                      icon: icon('check'),
+                      keys: '⌘⇧D',
+                      run: () => closeWithUndo(here.id),
+                    },
+                  ]),
           // Team server, a thread you are in: leave it (out of your threads, even one you started).
           ...(me && !closing[here.id] && isMine(here, me)
             ? [{ value: `here:leave:${here.id}`, label: 'Leave thread', snippet: inList, keywords: ['leave', 'unfollow', 'mute', 'remove me', 'exit'], icon: icon('leave'), run: () => leave(here.id) }]
