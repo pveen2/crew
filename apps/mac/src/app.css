@@ -4757,6 +4757,73 @@ h1:has(> .thread-title__rename) {
   font-size: var(--cr-font-size-288);
 }
 
+/* A board's side chat: the thread shown, and ▾ to switch to another of its threads or a new one. */
+.board-chat-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cr-space-100);
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 0 calc(-1 * var(--cr-space-100));
+  padding: var(--cr-space-050) var(--cr-space-100);
+  border: 0;
+  border-radius: var(--cr-radius-150);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--cr-font-size-375);
+  font-weight: 600;
+  cursor: pointer;
+}
+.board-chat-switch:hover,
+.board-chat-switch[aria-expanded='true'] {
+  background: var(--cr-color-bg-fill-hover);
+}
+.board-chat-switch__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-chat-switch > .cr-icon {
+  flex: none;
+  color: var(--cr-color-text-secondary);
+}
+.board-chat-menu {
+  min-width: var(--cr-width-search);
+  max-width: 360px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.board-chat-menu__item {
+  gap: var(--cr-space-200);
+}
+.board-chat-menu__item .cr-menu__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-chat-menu__item.is-done {
+  color: var(--cr-color-text-secondary);
+}
+.board-chat-menu__meta {
+  margin-left: auto;
+  padding-left: var(--cr-space-300);
+  color: var(--cr-color-text-secondary);
+  font-size: var(--cr-font-size-288);
+  white-space: nowrap;
+}
+.board-chat-menu__empty {
+  padding: var(--cr-space-150) var(--cr-space-250);
+}
+/* A board's thread opened full size: its board, one click back. */
+.thread-board-link {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+}
+
 /* A board's newest pins as a collage (1, 2, 3, or 4 cells with no dead gaps). */
 .board-cover {
   display: grid;

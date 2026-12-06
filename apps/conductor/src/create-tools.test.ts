@@ -89,7 +89,7 @@ function setup(
   const ctx: CreateToolContext = {
     threadId: THREAD,
     workdir,
-    board: Boolean(opts.board),
+    ...(opts.board ? { boardId: THREAD } : {}),
     canReadDrafts: Boolean(opts.canReadDrafts),
     by: 'owner@example.com',
     ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),

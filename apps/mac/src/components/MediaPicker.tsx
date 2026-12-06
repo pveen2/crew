@@ -3,10 +3,10 @@
 
 import { displayBlob } from '../blob-url';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { MediaItem, Pin, Thread } from '@crew/protocol';
+import type { Board, MediaItem, Pin } from '@crew/protocol';
 import { Button, Icon, SegmentedControl, Spinner, Text, cx, toast } from '@crew/ui';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
-import { attachmentBlob, boardList, loadThread, navigate, pinsOf, useApp } from '../store';
+import { attachmentBlob, boardList, boardPinsOf, loadBoard, navigate, useApp } from '../store';
 import { loadMedia, mediaOf, mediaThumb, posterOf, useMedia } from '../media';
 import { BoardCover, pinCount } from './Boards';
 
@@ -70,7 +70,7 @@ export function AttachMediaPicker({
   }, [disabled]);
 
   const online = useApp((s) => s.connection === 'online');
-  const threads = useApp((s) => s.threads);
+  const openBoards = useApp((s) => s.boards);
   const items = useMedia((s) => s.items);
   const counts = useMedia((s) => s.counts);
   const page = useMedia((s) => s.pages[createFilter]);
@@ -87,7 +87,7 @@ export function AttachMediaPicker({
     [items, createFilter, allowVideos],
   );
 
-  const boards = useMemo(() => boardList(threads), [threads]);
+  const boards = useMemo(() => boardList(openBoards), [openBoards]);
   const activeBoard = useMemo(
     () => (activeBoardId ? boards.find((b) => b.id === activeBoardId) ?? null : null),
     [boards, activeBoardId],
@@ -376,7 +376,7 @@ function BoardPinsPanel({
   onBack,
   onTogglePin,
 }: {
-  board: Thread;
+  board: Board;
   online: boolean;
   allowVideos: boolean;
   selectedKeys: ReadonlySet<string>;
@@ -386,26 +386,24 @@ function BoardPinsPanel({
   onBack: () => void;
   onTogglePin: (pin: Pin, currentlySelected: boolean) => void;
 }) {
-  const detail = useApp((s) => s.details[board.id]);
-  const loadError = useApp((s) => s.loadErrors[board.id]);
+  const all = useApp((s) => s.boardPins[board.id]);
+  const detail = all !== undefined;
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(false);
+  const load = () => {
+    setLoading(true);
+    setLoadError('');
+    return loadBoard(board.id)
+      .catch((err: Error) => setLoadError(err.message))
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
     if (detail || !online) return;
-    let live = true;
-    setLoading(true);
-    void loadThread(board.id).finally(() => {
-      if (live) setLoading(false);
-    });
-    return () => {
-      live = false;
-    };
-  }, [board.id, detail, online]);
+    void load();
+  }, [board.id, detail, online]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pins = useMemo(
-    () => pinsOf(detail?.events).filter((p) => allowVideos || !p.mime.startsWith('video/')),
-    [detail?.events, allowVideos],
-  );
+  const pins = useMemo(() => boardPinsOf({ boardPins: all ? { [board.id]: all } : {} }, board.id).filter((p) => allowVideos || !p.mime.startsWith('video/')), [all, board.id, allowVideos]);
 
   return (
     <div className="media-picker-body">
@@ -427,10 +425,7 @@ function BoardPinsPanel({
             <button
               type="button"
               className="ref-picker-pop__link cr-focusable"
-              onClick={() => {
-                setLoading(true);
-                void loadThread(board.id).finally(() => setLoading(false));
-              }}
+              onClick={() => void load()}
             >
               Retry
             </button>

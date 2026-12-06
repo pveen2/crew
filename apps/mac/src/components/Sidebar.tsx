@@ -5,6 +5,7 @@ import {
   dmName,
   dmUnread,
   ensureThreads,
+  getState,
   loadedThreads,
   isMine,
   isPhone,
@@ -50,7 +51,7 @@ const LAST_STAGE_KEY = 'crew.sidebar.lastStage';
 type LastStage = {
   threads?: { name: 'thread'; threadId: string; sessionId?: string } | { name: 'all' } | { name: 'done' };
   people?: { name: 'dm'; dmId: string } | { name: 'message'; to?: string };
-  boards?: { name: 'boards' } | { name: 'thread'; threadId: string };
+  boards?: { name: 'boards' } | { name: 'board'; boardId: string } | { name: 'thread'; threadId: string };
   designs?: { name: 'designs' } | { name: 'design'; designId: string };
   create?: { name: 'create'; filter?: 'saved' | 'videos' | 'products' | 'models' };
   docs?: { name: 'docs' } | { name: 'doc'; id: string; threadId: string };
@@ -211,7 +212,10 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const displayedTab: Tab = peeking ? peekTab : tab;
 
   // Which section currently owns the active view.
-  const openBoard = useApp((s) => (s.view.name === 'thread' ? Boolean((s.threads[s.view.threadId] ?? s.done[s.view.threadId] ?? s.details[s.view.threadId]?.thread)?.board) : false));
+  // A board, or one of its threads opened full size: Boards owns it.
+  const openBoard = useApp((s) =>
+    s.view.name === 'board' || (s.view.name === 'thread' && Boolean((s.threads[s.view.threadId] ?? s.done[s.view.threadId] ?? s.details[s.view.threadId]?.thread)?.boardId)),
+  );
   const viewingDoc = view.name === 'thread' && Boolean(activeDoc && activeDoc.threadId === view.threadId);
   const activePlace: Tab | null =
     me && (view.name === 'dm' || view.name === 'message')
@@ -239,12 +243,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     if (me && view.name === 'dm') updateStage('people', { name: 'dm', dmId: view.dmId });
     else if (me && view.name === 'message') updateStage('people', { name: 'message', ...(view.to ? { to: view.to } : {}) });
     else if (view.name === 'boards') updateStage('boards', { name: 'boards' });
+    else if (view.name === 'board') updateStage('boards', view);
     else if (view.name === 'designs' || view.name === 'design') updateStage('designs', view);
     else if (view.name === 'create') updateStage('create', { name: 'create', ...(view.filter && view.filter !== 'all' ? { filter: view.filter } : {}) });
     else if (view.name === 'docs') updateStage('docs', { name: 'docs' });
     else if (view.name === 'all' || view.name === 'done') updateStage('threads', view);
     else if (view.name === 'thread') {
-      if (openBoard) updateStage('boards', { name: 'thread', threadId: view.threadId });
+      if (openBoard) return;
       else if (viewingDoc && activeDoc) updateStage('docs', { name: 'doc', id: activeDoc.id, threadId: activeDoc.threadId });
       else updateStage('threads', { name: 'thread', threadId: view.threadId, ...(view.sessionId ? { sessionId: view.sessionId } : {}) });
     }
@@ -269,8 +274,8 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const sorted = useMemo(
     () =>
       Object.values(threads)
-        // Boards list under Boards, not with the threads.
-        .filter((t) => !t.board && isMine(t, me) && !waitingIds.has(t.id))
+        // A board's threads list on their board, not with the threads.
+        .filter((t) => !t.boardId && isMine(t, me) && !waitingIds.has(t.id))
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [threads, me, waitingIds],
   );
@@ -320,7 +325,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       const target = saved.threads;
       if (target?.name === 'thread') {
         const t = threads[target.threadId] ?? done[target.threadId] ?? details[target.threadId]?.thread;
-        if (t && !t.board && !closing[target.threadId]) {
+        if (t && !t.boardId && !closing[target.threadId]) {
           navigate(target);
           return;
         }
@@ -359,12 +364,11 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         return;
       }
       const target = saved.boards;
-      if (target?.name === 'thread') {
-        const board = threads[target.threadId];
-        if (board?.board && !board.archived && !closing[target.threadId]) {
-          navigate(target);
-          return;
-        }
+      // (Saved by an older build as the board's thread: its id is the board's.)
+      const boardId = target?.name === 'board' ? target.boardId : target?.name === 'thread' ? target.threadId : undefined;
+      if (boardId && getState().boards[boardId] && !getState().closingBoards[boardId]) {
+        navigate({ name: 'board', boardId });
+        return;
       }
       navigate({ name: 'boards' });
       return;

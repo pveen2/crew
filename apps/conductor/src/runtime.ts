@@ -8,6 +8,8 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import type {
+  Board,
+  BoardDetailResponse,
   SearchHit,
   AgentActivity,
   Attachment,
@@ -49,7 +51,7 @@ import { connections } from './connections.ts';
 import { codexDenyPathsProblem } from './engines/codex.ts';
 import { TEAM_ROOT, loadCrew, subagentToolName, type LoadedAgent, type LoadedCrew, type LoadedTool } from '@crew/sdk/load';
 import { REAL_HOME, denyPaths, nodeChildEnv, paths, port, steeringEnabled } from './config.ts';
-import { isEmail, type ArtifactRow, type SessionRow, type Store } from './db.ts';
+import { isEmail, type ArtifactRow, type BoardRow, type SessionRow, type Store } from './db.ts';
 import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } from './engines/index.ts';
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
@@ -199,6 +201,13 @@ export const MAX_VIDEO_PIN_BYTES = 100 * 1024 * 1024;
 const MAX_MEDIA_PIN_BYTES = 100 * 1024 * 1024;
 /** How many pins a board's cover shows (the newest). */
 const COVER_PINS = 4;
+
+/** A board's name as typed: one line, at most 64 characters (by code point, so an emoji is never cut in half). */
+function boardName(title: unknown): string {
+  const name = Array.from(String(title ?? '').trim().replace(/\s+/g, ' ')).slice(0, 64).join('').trimEnd();
+  if (!name) throw new Refused(400, 'A board needs a name.');
+  return name;
+}
 
 /** A request refused for a reason the person can act on: the HTTP status, and what to tell them. */
 export class Refused extends Error {
@@ -662,10 +671,10 @@ export class Runtime {
     this.media = new Media(store.db, {
       broadcast: (msg) => this.broadcast(msg),
       boardFile: (boardId, file) =>
-        this.store.thread(boardId)?.board && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
+        this.store.board(boardId) && this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentFile(boardId, file) : undefined,
       boardOpen: (boardId) => {
-        const t = this.store.thread(boardId);
-        return Boolean(t?.board && !t.archived);
+        const b = this.store.board(boardId);
+        return Boolean(b && b.closedAt === null);
       },
       threadFile: (threadId, file) => this.attachmentFile(threadId, file),
       threadOpen: (threadId) => {
@@ -899,7 +908,6 @@ export class Runtime {
         ? `Waiting for ${waiting.map((e) => this.nameOf(e)).join(', ')}`
         : 'Done';
     }
-    const pins = t.board ? this.store.pinsOf(t.id) : undefined;
     return {
       ...t,
       roles,
@@ -907,7 +915,6 @@ export class Runtime {
       usage: this.store.usageOfThread(t.id),
       people: this.store.peopleOfThread(t.id),
       left: this.store.leftOfThread(t.id),
-      ...(pins ? { pins: { count: pins.length, cover: pins.slice(-COVER_PINS).reverse().map(({ file, name, mime, size }) => ({ file, name, mime, size })) } } : {}),
     };
   }
 
@@ -1035,7 +1042,7 @@ export class Runtime {
     const prompt =
       `${this.heldSummary(finalLive, stills)}\n\n${who} asked you to go ahead without waiting for an answer.` +
       refContext.note +
-      (liveThread.board ? this.boardNote(threadId) : '');
+      (liveThread.boardId ? this.boardNote(liveThread.boardId) : '');
     const images = [...heldAtts(finalLive).map((a) => a.file), ...stillFiles(heldAtts(finalLive), stills), ...refContext.files];
     void this.enqueueTurn(session.id, prompt, { turnId: newId('u'), images });
     return { sessionId: session.id };
@@ -1090,7 +1097,6 @@ export class Runtime {
         const waiting = held ? [...new Set(held.flatMap((e) => (e.type === 'message' ? (e.mentions ?? []) : [])))] : [];
         statusText = waiting.length ? `Waiting for ${waiting.map(nameFor).join(', ')}` : 'Done';
       }
-      const pins = t.board ? (meta.pins.get(t.id) ?? []) : undefined;
       return {
         ...t,
         roles,
@@ -1098,7 +1104,6 @@ export class Runtime {
         usage: meta.usage.get(t.id) ?? emptyUsage,
         people: meta.people.get(t.id) ?? [],
         left: meta.left.get(t.id) ?? [],
-        ...(pins ? { pins: { count: pins.length, cover: pins.slice(-COVER_PINS).reverse().map(({ file, name, mime, size }) => ({ file, name, mime, size })) } } : {}),
       };
     });
   }
@@ -1191,7 +1196,8 @@ export class Runtime {
       }
       const thread = this.store.thread(h.id);
       if (!thread || !this.canSee(h.id, email)) continue;
-      hits.push({ kind: 'thread', id: h.id, title: thread.title, by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts });
+      const board = thread.boardId ? this.store.board(thread.boardId)?.title : undefined;
+      hits.push({ kind: 'thread', id: h.id, title: thread.title, ...(board ? { board } : {}), by: h.by, snippet: matchSnippet(h.text, query), ts: h.ts });
     }
     return hits;
   }
@@ -1277,6 +1283,7 @@ export class Runtime {
       },
       threads: enriched.slice(0, active.length),
       done: enriched.slice(active.length),
+      boards: this.boards(),
       inbox: this.store.openInbox(),
       roles: await this.roles(crew),
       activity: this.activity(),
@@ -1611,13 +1618,15 @@ export class Runtime {
     const thread = this.store.thread(threadId);
     if (!thread) throw new Error(`No thread ${threadId}`);
     if (thread.archived) throw new Error('This thread is closed.');
-    // Pins picked on a board go along as the message's images: they are already in its folder. A pin a
-    // teammate took off meanwhile is left out rather than refusing the message.
-    const pinned = opts.pins?.length ? this.boardPins(threadId, opts.pins, { skipMissing: true }) : [];
+    // Pins picked on the thread's board go along as the message's images (copied into its folder). A
+    // pin a teammate took off meanwhile is left out rather than refusing the message.
+    if (opts.pins?.length && !thread.boardId) throw new Error('This thread is not on a board.');
+    const pinned = opts.pins?.length && thread.boardId ? this.boardPins(thread.boardId, opts.pins, { skipMissing: true }) : [];
     // Only pins, and all of them gone: nothing is left to send.
     if (opts.pins?.length && !pinned.length && !text.trim() && !uploads?.length) throw new Error('Those pins are no longer on the board.');
     if ((uploads?.length ?? 0) + pinned.length > MAX_IMAGES) throw new Error(`At most ${MAX_IMAGES} files per message.`);
     const pinAtts = pinned.map(({ file, name, mime, size }): Attachment => ({ file, name, mime, size }));
+    if (thread.boardId && pinned.length) this.copyPins(thread.boardId, threadId, pinned);
     const session = this.store.session(sessionId ?? thread.rootSessionId);
     if (!session || session.threadId !== threadId) throw new Error('That session is not part of this thread');
 
@@ -1737,7 +1746,7 @@ export class Runtime {
           : `Message from ${multi ? sender : 'the owner'}, who stepped into your work:\n\n${t}`) +
       attachmentNote(attachments, stills) +
       refNote +
-      (liveThread.board && session.depth === 0 ? this.boardNote(threadId) : '');
+      (liveThread.boardId && session.depth === 0 ? this.boardNote(liveThread.boardId) : '');
     const promptOf = (t: string) => buildPrompt(t, refContext.note);
     const heldRefIds = held.flatMap((h): Array<[number, { products?: string[]; models?: string[] }]> => {
       const saved = this.heldRefIds.get(h.id);
@@ -1784,7 +1793,7 @@ export class Runtime {
       // The images must be in the agent's folder before it reads the message;
       // a new turn copies them at its start, a steered message has to do it here.
       // On a board the prompt lists every pin, so the newest must be there too.
-      if (images.length || thread.board) syncAttachments(threadId, session.workdir);
+      if (images.length || thread.boardId) this.syncFiles(threadId, session.workdir);
       const read = run.steer(prompt, images.map((f) => join(session.workdir, 'attachments', f)));
       const event = this.emit(session, run.turnId, { ...message, delivery: 'steer' });
       const steered: SteeredMessage = {
@@ -1855,31 +1864,90 @@ export class Runtime {
   }
 
   // -------------------------------------------------------------------------
-  // Boards: a moodboard of pinned images, with a chat about them
+  // Boards: moodboards of pinned images, each an object of its own; threads are started from one
 
-  /** A new, empty board: a thread with the lead in it, and nothing to do yet. */
-  async createBoard(title: string, by: string | null = null): Promise<Thread> {
-    // By code point, as a rename counts, so an emoji is never cut in half.
-    const name = Array.from(String(title ?? '').trim().replace(/\s+/g, ' ')).slice(0, 64).join('').trimEnd();
-    if (!name) throw new Error('A board needs a name.');
-    const crew = await loadCrew();
+  /** A board as the app gets it: the row, with how many pins it has and the newest few for its cover. */
+  private boardOf(b: BoardRow): Board {
+    return { ...b, pins: this.store.boardCovers([b.id], COVER_PINS).get(b.id) ?? { count: 0, cover: [] } };
+  }
+  private boardsOf(rows: BoardRow[]): Board[] {
+    const covers = this.store.boardCovers(rows.map((b) => b.id), COVER_PINS);
+    return rows.map((b) => ({ ...b, pins: covers.get(b.id) ?? { count: 0, cover: [] } }));
+  }
+  /** Tells every app about a board: it, and all its pins. */
+  private broadcastBoard(boardId: string): Board {
+    const row = this.store.board(boardId);
+    if (!row) throw new Refused(404, 'No such board.');
+    const board = this.boardOf(row);
+    this.broadcast({ kind: 'board', board, pins: this.store.pinsOf(boardId) });
+    return board;
+  }
+
+  /** Open boards (closed: every closed one), the most recently changed first. */
+  boards(opts: { closed?: boolean } = {}): Board[] {
+    return this.boardsOf(this.store.boards(opts));
+  }
+
+  /** A board with all its pins and every thread started from it. */
+  boardDetail(boardId: string): BoardDetailResponse | undefined {
+    const row = this.store.board(boardId);
+    if (!row) return undefined;
+    return { board: this.boardOf(row), pins: this.store.pinsOf(boardId), threads: this.batchWithMeta(this.store.threadsOfBoard(boardId)) };
+  }
+
+  /** A new, empty board. No thread yet: the first message on it starts one. */
+  createBoard(title: string, by: string | null = null): Board {
+    const name = boardName(title);
     const now = Date.now();
-    const threadId = newId('t');
-    const createdBy = by?.toLowerCase() ?? null;
-    this.store.insertThread({ id: threadId, title: name, status: 'idle', rootSessionId: 'pending', createdAt: now, updatedAt: now, archived: false, benched: [], createdBy, board: true });
-    const root = this.createSession(crew, threadId, crew.lead, null);
-    this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, threadId);
-    const saved = this.withMeta(this.store.thread(threadId)!);
-    this.broadcast({ kind: 'thread', thread: saved });
-    return saved;
+    const id = newId('b');
+    this.store.insertBoard({ id, title: name, createdBy: by?.toLowerCase() ?? null, createdAt: now, updatedAt: now, closedAt: null });
+    return this.broadcastBoard(id);
+  }
+
+  renameBoard(boardId: string, title: string): Board {
+    if (!this.store.board(boardId)) throw new Refused(404, 'No such board.');
+    this.store.updateBoard(boardId, { title: boardName(title) });
+    return this.broadcastBoard(boardId);
   }
 
   /**
-   * Pins an image or video to a board, or to a new board by name. The media is a file in a thread
-   * (the caller checked that the person can see it), bytes the app uploaded or fetched from a web
-   * page, or an item from Create. It is checked before a new board is made, so a refused file
-   * leaves no empty board behind.
+   * A thread started from a board: its agent sees the board's pins with every message. With a first
+   * message (and pins picked to go along) it starts at once; without, it waits empty (Generate makes
+   * images into it, `title` names it).
    */
+  async createBoardThread(
+    boardId: string,
+    req: { text?: string; uploads?: AttachmentUpload[]; pins?: string[]; model?: string; title?: string; products?: string[]; models?: string[] },
+    by: string | null = null,
+  ): Promise<Thread> {
+    const board = this.store.board(boardId);
+    if (!board) throw new Refused(404, 'No such board.');
+    if (board.closedAt !== null) throw new Refused(409, 'This board is closed. Reopen it to start a thread on it.');
+    const text = String(req.text ?? '');
+    const first = Boolean(text.trim() || req.uploads?.length || req.pins?.length);
+    const crew = await loadCrew();
+    const pick = req.model?.trim() ? parseModel(req.model.trim()) : undefined;
+    const now = Date.now();
+    const threadId = newId('t');
+    const createdBy = by?.toLowerCase() ?? null;
+    const title = first ? titleFrom(text.trim() || board.title) : titleFrom(String(req.title ?? '').trim() || board.title);
+    this.store.insertThread({ id: threadId, title, status: 'idle', rootSessionId: 'pending', createdAt: now, updatedAt: now, archived: false, benched: [], createdBy, boardId });
+    const root = this.createSession(crew, threadId, crew.lead, null, pick);
+    this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, threadId);
+    this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.thread(threadId)!) });
+    if (first) {
+      try {
+        await this.sendMessage(threadId, text, undefined, undefined, req.uploads, by, { pins: req.pins, products: req.products, models: req.models });
+      } catch (err) {
+        // A message that could not go leaves no empty thread behind on the board.
+        this.closeThreadRow(threadId);
+        throw err;
+      }
+      if (text.trim()) void this.autoTitle(pick ? root : crew.agents[crew.lead]!, threadId, text);
+    }
+    return this.withMeta(this.store.thread(threadId)!);
+  }
+
   async pin(req: PinRequest & { raw?: { data: Buffer; mime: string; name?: string } }, by: string | null = null): Promise<PinResponse> {
     let data: Buffer;
     let mime: string;
@@ -1918,12 +1986,12 @@ export class Runtime {
     const maxBytes = fromMedia ? MAX_MEDIA_PIN_BYTES : mime.startsWith('video/') ? MAX_VIDEO_PIN_BYTES : MAX_PIN_BYTES;
     if (data.length > maxBytes) throw new Error(`That file is larger than ${maxBytes / (1024 * 1024)} MB.`);
 
-    let board = req.board ? this.store.thread(req.board) : undefined;
-    if (req.board && !board?.board) throw new Error('No such board.');
-    if (board?.archived) throw new Error('This board is closed.');
+    let board = req.board ? this.store.board(req.board) : undefined;
+    if (req.board && !board) throw new Error('No such board.');
+    if (board && board.closedAt !== null) throw new Error('This board is closed.');
     if (!board) {
       if (!req.newBoard?.trim()) throw new Error('Pick a board, or name a new one.');
-      board = this.store.thread((await this.createBoard(req.newBoard, by)).id)!;
+      board = this.store.board(this.createBoard(req.newBoard, by).id)!;
     }
     const dir = join(paths.attachments, board.id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1931,29 +1999,22 @@ export class Runtime {
     writeFileSync(join(dir, file), data, { mode: 0o600 });
     const source = cleanSource(req.source);
     const pin: Pin = { file, name, mime, size: data.length, ...(source ? { source } : {}), ...(by ? { by: by.toLowerCase() } : {}) };
-    this.emit(this.store.session(board.rootSessionId)!, null, { type: 'pin', pin });
-    this.store.touchThread(board.id);
-    if (by) this.joinThread(board.id, [by]);
-    const saved = this.withMeta(this.store.thread(board.id)!);
-    this.broadcast({ kind: 'thread', thread: saved });
-    return { board: saved, pin };
+    this.store.insertPin(board.id, pin);
+    this.store.updateBoard(board.id, {});
+    return { board: this.broadcastBoard(board.id), pin };
   }
 
   /** Takes a pin off its board. The file stays: messages that sent it still show it. */
-  unpin(boardId: string, file: string): Thread {
-    const board = this.store.thread(boardId);
-    if (!board?.board) throw new Error('No such board.');
-    if (!this.store.pinsOf(boardId).some((p) => p.file === file)) throw new Error('That pin is not on this board.');
-    this.emit(this.store.session(board.rootSessionId)!, null, { type: 'unpin', file });
-    const saved = this.withMeta(this.store.thread(boardId)!);
-    this.broadcast({ kind: 'thread', thread: saved });
-    return saved;
+  unpin(boardId: string, file: string): Board {
+    if (!this.store.board(boardId)) throw new Refused(404, 'No such board.');
+    if (!this.store.deletePin(boardId, file)) throw new Refused(404, 'That pin is not on this board.');
+    this.store.updateBoard(boardId, {});
+    return this.broadcastBoard(boardId);
   }
 
   /** These pins of a board, in the order asked. Each must be on it, unless `skipMissing`. */
   private boardPins(boardId: string, files: string[], opts: { skipMissing?: boolean } = {}): Pin[] {
-    const board = this.store.thread(boardId);
-    if (!board?.board) throw new Error('No such board.');
+    if (!this.store.board(boardId)) throw new Error('No such board.');
     const pins = new Map(this.store.pinsOf(boardId).map((p) => [p.file, p]));
     return [...new Set(files.map(String))].flatMap((f) => {
       const p = pins.get(f);
@@ -1963,13 +2024,51 @@ export class Runtime {
     });
   }
 
-  /** What the lead reads about the board with every message in it: the pins, and where each came from. */
+  /** Pins going along with a message: copied into the thread's own folder, where its messages' files are. */
+  private copyPins(boardId: string, threadId: string, pins: Pin[]): void {
+    if (boardId === threadId) return;
+    const dir = join(paths.attachments, threadId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const p of pins) {
+      const from = join(paths.attachments, boardId, p.file);
+      const to = join(dir, p.file);
+      if (!existsSync(to) && existsSync(from)) copyFileSync(from, to);
+    }
+  }
+
+  /**
+   * The thread's files into an agent's folder, and on a board thread the board's pins as they stand
+   * now (the prompt lists them all, as attachments/<file>).
+   */
+  private syncFiles(threadId: string, workdir: string): void {
+    syncAttachments(threadId, workdir);
+    const boardId = this.store.thread(threadId)?.boardId;
+    if (!boardId || boardId === threadId) return;
+    const files = this.store.pinsOf(boardId).map((p) => p.file);
+    if (!files.length) return;
+    const dest = join(workdir, 'attachments');
+    const found = lstatSync(dest, { throwIfNoEntry: false });
+    if (found && !found.isDirectory()) rmSync(dest, { force: true });
+    mkdirSync(dest, { recursive: true });
+    for (const f of files) {
+      const from = join(paths.attachments, boardId, f);
+      const to = join(dest, f);
+      if (lstatSync(to, { throwIfNoEntry: false }) || !existsSync(from)) continue;
+      copyFileSync(from, to);
+      chmodSync(to, 0o444);
+    }
+  }
+
+  /** What the lead reads about the board with every message in a thread on it: the pins, and where each came from. */
   private boardNote(boardId: string): string {
+    const board = this.store.board(boardId);
+    if (!board) return '';
     const pins = this.store.pinsOf(boardId);
-    if (!pins.length) return '\n\n[This thread is a board: a moodboard the owner pins images and videos to. Nothing is pinned yet.]';
+    const about = `This thread was started from the board "${board.title}": a moodboard the owner pins images and videos to.`;
+    if (!pins.length) return `\n\n[${about} Nothing is pinned yet.]`;
     const shown = pins.slice(-60);
     return (
-      `\n\n[This thread is a board: a moodboard the owner pins images and videos to. Its ${pins.length} pin${pins.length === 1 ? ' is' : 's are'} in your attachments/ folder` +
+      `\n\n[${about} Its ${pins.length} pin${pins.length === 1 ? ' is' : 's are'} in your attachments/ folder` +
       `${shown.length < pins.length ? ` (the newest ${shown.length} here)` : ''}, oldest first:\n` +
       shown.map((p) => `- ${pinLine(p)}`).join('\n') +
       '\nLook at the pins when the owner asks about the board. Pins they picked for this message are attached to it.]'
@@ -2087,7 +2186,7 @@ export class Runtime {
     // Looked up again: the agent may have read it in the meantime.
     const steer = this.steerOf(s);
     // The images first: if they cannot be copied, nothing has changed yet.
-    if (images.length) syncAttachments(s.threadId, this.store.session(s.sessionId)!.workdir);
+    if (images.length) this.syncFiles(s.threadId, this.store.session(s.sessionId)!.workdir);
     s.text = text;
     s.edited = true;
     this.emit(this.store.session(s.sessionId)!, null, { type: 'message_delivery', messageId: s.eventId, state: 'edited', text });
@@ -2182,14 +2281,8 @@ export class Runtime {
     if (title !== thread.title) this.setTitle(threadId, title);
   }
 
-  /**
-   * Mark a thread done. Never a board: Mark done in its chat (from any app) would take the board with
-   * it, so a board only goes with Close board (closeBoard), on purpose.
-   */
+  /** Mark a thread done. On a board that finishes only this thread: the board stays (Close board closes it). */
   archiveThread(threadId: string): void {
-    const thread = this.store.thread(threadId);
-    if (!thread) return;
-    if (thread.board) throw new Refused(409, 'This is a board: it closes with Close board, not Mark done.');
     this.closeThreadRow(threadId);
   }
 
@@ -2207,30 +2300,34 @@ export class Runtime {
    * before boards had makers, or on a Mac, anyone). Reopening is open to everyone.
    */
   mayCloseBoard(boardId: string, by: string | null): boolean {
-    const board = this.store.thread(boardId);
-    if (!board?.board) return false;
+    const board = this.store.board(boardId);
+    if (!board) return false;
     return !by || !board.createdBy || board.createdBy.toLowerCase() === by.toLowerCase();
   }
 
-  /** Close board: it leaves Boards for Boards › Closed, where it can be reopened. */
+  /** Close board: it leaves Boards for Boards › Closed, where it can be reopened. Its threads stay as they are. */
   closeBoard(boardId: string, by: string | null = null): void {
-    const board = this.store.thread(boardId);
-    if (!board?.board) throw new Refused(404, 'No such board.');
+    const board = this.store.board(boardId);
+    if (!board) throw new Refused(404, 'No such board.');
     if (!this.mayCloseBoard(boardId, by)) throw new Refused(403, 'Only the person who made this board can close it.');
-    if (board.archived) return;
-    this.closeThreadRow(boardId);
+    if (board.closedAt !== null) return;
+    const now = Date.now();
+    this.store.updateBoard(boardId, { closedAt: now }, now);
+    this.broadcastBoard(boardId);
   }
 
   /** Reopen a closed board: back in Boards, and pins can go on it again. */
   reopenBoard(boardId: string): void {
-    const board = this.store.thread(boardId);
-    if (!board?.board) throw new Refused(404, 'No such board.');
-    this.reopenThread(boardId);
+    const board = this.store.board(boardId);
+    if (!board) throw new Refused(404, 'No such board.');
+    if (board.closedAt === null) return;
+    this.store.updateBoard(boardId, { closedAt: null });
+    this.broadcastBoard(boardId);
   }
 
-  /** Closed boards, the most recently closed first: every one, not just those in the Done list. */
-  closedBoards(): Thread[] {
-    return this.batchWithMeta(this.store.closedBoards());
+  /** Closed boards, the most recently closed first: every one. */
+  closedBoards(): Board[] {
+    return this.boards({ closed: true });
   }
 
   /** Take a done thread back: it rejoins the open list, and can be written in again. */
@@ -2476,7 +2573,7 @@ export class Runtime {
         hasVideo: create.hasVideo,
         hasDesigns: this.designsFor(crew, agent, session, true),
       });
-      syncAttachments(session.threadId, session.workdir);
+      this.syncFiles(session.threadId, session.workdir);
 
       const adapter = engines[session.engine];
       // The message being written, for the app: the whole text so far, at most every 50 ms.
@@ -3061,7 +3158,7 @@ export class Runtime {
     const started = Date.now();
     const outcome = await this.enqueueTurn(child.id, prompt, { turnId: childTurnId, callerSessionId: caller.id, signal });
     // Images the specialist kept (attachments/shot-…) are needed by the caller in this same turn.
-    syncAttachments(caller.threadId, caller.workdir);
+    this.syncFiles(caller.threadId, caller.workdir);
 
     this.emit(caller, callerTurnId, {
       type: 'subagent_done',
@@ -3215,7 +3312,8 @@ export class Runtime {
         references: this.references,
         attachmentSize: (threadId, file) => this.attachmentSize(threadId, file),
         attachmentsRoot: paths.attachments,
-        syncAttachments,
+        syncAttachments: (threadId, workdir) => this.syncFiles(threadId, workdir),
+        boardPinSize: (boardId, file) => (this.store.pinsOf(boardId).some((p) => p.file === file) ? this.attachmentSize(boardId, file) : undefined),
         // Spending waits for the owner (Allow for this thread covers the rest of it), like any tool that costs money.
         approve: (input, spends) =>
           this.requireApproval(session, agent, tool, input, spends ? 'user-approval' : undefined, signal, spends ? { approvalTitle: () => spends.title, spends: true } : undefined),
@@ -3223,7 +3321,7 @@ export class Runtime {
       {
         threadId: session.threadId,
         workdir: session.workdir,
-        board: Boolean(thread?.board),
+        ...(thread?.boardId ? { boardId: thread.boardId } : {}),
         canReadDrafts: agent.permissions === 'draft',
         by: thread?.createdBy ?? null,
         sessionId: session.id,

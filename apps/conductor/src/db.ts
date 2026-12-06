@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import type {
   Attachment,
+  Board,
   Pin,
   CrewEvent,
   Dm,
@@ -209,6 +210,33 @@ CREATE TABLE IF NOT EXISTS dm_messages (
 CREATE INDEX IF NOT EXISTS dm_messages_dm ON dm_messages(dm_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS dm_messages_client ON dm_messages(dm_id, by_email, client_id);
 
+-- Boards: moodboards of pinned images and videos, objects of their own. Threads are started from a
+-- board (threads.board_id); a board goes only with Close board (closed_at). Its pins' files are in
+-- the attachments folder named by the board's id. Boards from before this were threads (board = 1):
+-- they moved here with the same id, and that thread became the board's first thread.
+CREATE TABLE IF NOT EXISTS boards (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS boards_closed_updated ON boards(closed_at, updated_at DESC);
+-- A board's pins, oldest first (by rowid). Taking one off deletes the row; its file stays for the
+-- messages that sent it.
+CREATE TABLE IF NOT EXISTS board_pins (
+  board_id TEXT NOT NULL REFERENCES boards(id),
+  file TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  source TEXT,
+  by_email TEXT,
+  pinned_at INTEGER NOT NULL,
+  PRIMARY KEY (board_id, file)
+);
+
 -- Designs (designs.ts): boards of fixed-size HTML frames. Each belongs to a thread, and whoever sees
 -- the thread sees it. Threads are never deleted, so a design outlives a closed thread.
 CREATE TABLE IF NOT EXISTS designs (
@@ -260,7 +288,38 @@ function toThread(r: Row): Omit<Thread, 'roles' | 'statusText' | 'usage'> {
     archived: Boolean(r.archived),
     benched: parseList(r.benched),
     createdBy: (r.created_by as string | null) ?? null,
-    ...(r.board ? { board: true } : {}),
+    ...(r.board_id ? { boardId: r.board_id as string } : {}),
+  };
+}
+
+/** A board row; its pins' count and cover come from boardCovers. */
+export type BoardRow = Omit<Board, 'pins'>;
+
+function toBoard(r: Row): BoardRow {
+  return {
+    id: r.id as string,
+    title: r.title as string,
+    createdBy: (r.created_by as string | null) ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    closedAt: r.closed_at == null ? null : Number(r.closed_at),
+  };
+}
+
+function toPin(r: Row): Pin {
+  let source: Pin['source'];
+  try {
+    source = r.source ? (JSON.parse(r.source as string) as Pin['source']) : undefined;
+  } catch {
+    source = undefined;
+  }
+  return {
+    file: r.file as string,
+    name: r.name as string,
+    mime: r.mime as string,
+    size: Number(r.size),
+    ...(source ? { source } : {}),
+    ...(r.by_email ? { by: r.by_email as string } : {}),
   };
 }
 
@@ -478,6 +537,7 @@ export class Store {
     'ALTER TABLE turns ADD COLUMN cached_input_tokens INTEGER',
     'ALTER TABLE sessions ADD COLUMN reasoning TEXT',
     'ALTER TABLE threads ADD COLUMN board INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE threads ADD COLUMN board_id TEXT',
     ]) {
       try {
         this.db.exec(sql);
@@ -508,6 +568,41 @@ export class Store {
     this.db.exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, done_at INTEGER NOT NULL)');
     this.docsBackfilled = this.runOnce('docs-backfill', () => this.backfillShownDocs());
     this.dmsReady = this.runOnce('dms-out-of-threads', () => this.moveDmThreads());
+    this.db.exec('CREATE INDEX IF NOT EXISTS threads_board ON threads(board_id, updated_at DESC)');
+    this.runOnce('boards-out-of-threads', () => this.moveBoardThreads());
+  }
+
+  /**
+   * Boards used to be threads (threads.board = 1), their pins pin/unpin events in that thread. Each
+   * becomes a board with the same id (links, the board Pin used last, and its pins' folder keep
+   * working), with its pins as they stood; a closed one is a closed board. The thread stays, as the
+   * board's first thread (its chat and history as they were), now an ordinary thread linked to it.
+   * Safe to run again: a board already moved is left as it is.
+   */
+  moveBoardThreads(): number {
+    let moved = 0;
+    for (const r of this.all('SELECT * FROM threads WHERE board = 1 AND dm = 0 ORDER BY created_at')) {
+      const id = r.id as string;
+      const archived = Boolean(r.archived);
+      const updatedAt = Number(r.updated_at);
+      this.run(
+        'INSERT OR IGNORE INTO boards (id, title, created_by, created_at, updated_at, closed_at) VALUES (?,?,?,?,?,?)',
+        id, r.title as string, (r.created_by as string | null) ?? null, Number(r.created_at), updatedAt, archived ? updatedAt : null,
+      );
+      if (!this.get('SELECT 1 FROM board_pins WHERE board_id = ? LIMIT 1', id)) {
+        const pins = new Map<string, { pin: Pin; ts: number }>();
+        for (const e of this.all("SELECT * FROM events WHERE thread_id = ? AND type IN ('pin', 'unpin') ORDER BY id", id).map(toEvent)) {
+          if (e.type === 'pin') {
+            pins.delete(e.pin.file);
+            pins.set(e.pin.file, { pin: e.pin, ts: e.ts });
+          } else if (e.type === 'unpin') pins.delete(e.file);
+        }
+        for (const { pin, ts } of pins.values()) this.insertPin(id, pin, ts);
+      }
+      this.run('UPDATE threads SET board = 0, board_id = ? WHERE id = ?', id, id);
+      moved++;
+    }
+    return moved;
   }
 
   /** False while old DM threads have not moved to the DM tables: no new DMs until they have. */
@@ -866,8 +961,8 @@ export class Store {
 
   insertThread(t: Omit<Thread, 'roles' | 'statusText' | 'usage'>): void {
     this.run(
-      'INSERT INTO threads (id, title, status, root_session_id, created_at, updated_at, archived, benched, created_by, board) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      t.id, t.title, t.status, t.rootSessionId, t.createdAt, t.updatedAt, t.archived ? 1 : 0, JSON.stringify(t.benched), t.createdBy ?? null, t.board ? 1 : 0,
+      'INSERT INTO threads (id, title, status, root_session_id, created_at, updated_at, archived, benched, created_by, board_id) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      t.id, t.title, t.status, t.rootSessionId, t.createdAt, t.updatedAt, t.archived ? 1 : 0, JSON.stringify(t.benched), t.createdBy ?? null, t.boardId ?? null,
     );
     if (t.createdBy) this.addThreadPerson(t.id, t.createdBy);
   }
@@ -885,9 +980,68 @@ export class Store {
   recentDoneThreads(limit = 200): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
     return this.all('SELECT * FROM threads WHERE dm = 0 AND archived = 1 ORDER BY updated_at DESC LIMIT ?', limit).map(toThread);
   }
-  /** Every closed board, the most recently changed first (not cut off like the Done list). */
-  closedBoards(): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
-    return this.all('SELECT * FROM threads WHERE dm = 0 AND board = 1 AND archived = 1 ORDER BY updated_at DESC').map(toThread);
+  /** The threads started from a board, open and done, the most recently changed first. */
+  threadsOfBoard(boardId: string, limit = 200): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
+    return this.all('SELECT * FROM threads WHERE board_id = ? AND dm = 0 ORDER BY updated_at DESC LIMIT ?', boardId, limit).map(toThread);
+  }
+
+  // Boards -------------------------------------------------------------------
+
+  insertBoard(b: BoardRow): void {
+    this.run(
+      'INSERT INTO boards (id, title, created_by, created_at, updated_at, closed_at) VALUES (?,?,?,?,?,?)',
+      b.id, b.title, b.createdBy, b.createdAt, b.updatedAt, b.closedAt,
+    );
+  }
+  board(id: string): BoardRow | undefined {
+    const r = this.get('SELECT * FROM boards WHERE id = ?', id);
+    return r && toBoard(r);
+  }
+  /** Open boards, or (closed) every closed one; the most recently changed first. */
+  boards(opts: { closed?: boolean } = {}): BoardRow[] {
+    return this.all(`SELECT * FROM boards WHERE closed_at IS ${opts.closed ? 'NOT ' : ''}NULL ORDER BY updated_at DESC`).map(toBoard);
+  }
+  updateBoard(id: string, patch: { title?: string; closedAt?: number | null }, ts = Date.now()): BoardRow {
+    const b = this.board(id);
+    if (!b) throw new Error(`No board ${id}`);
+    const next = { ...b, ...patch, updatedAt: Math.max(b.updatedAt, ts) };
+    this.run('UPDATE boards SET title = ?, closed_at = ?, updated_at = ? WHERE id = ?', next.title, next.closedAt, next.updatedAt, id);
+    return next;
+  }
+  /** A board's pins as they stand, oldest first. */
+  pinsOf(boardId: string): Pin[] {
+    return this.all('SELECT * FROM board_pins WHERE board_id = ? ORDER BY rowid', boardId).map(toPin);
+  }
+  insertPin(boardId: string, pin: Pin, ts = Date.now()): void {
+    this.run(
+      'INSERT OR REPLACE INTO board_pins (board_id, file, name, mime, size, source, by_email, pinned_at) VALUES (?,?,?,?,?,?,?,?)',
+      boardId, pin.file, pin.name, pin.mime, pin.size, pin.source ? JSON.stringify(pin.source) : null, pin.by ?? null, ts,
+    );
+  }
+  /** Takes a pin off; false when it was not on the board. */
+  deletePin(boardId: string, file: string): boolean {
+    return Number(this.statement('DELETE FROM board_pins WHERE board_id = ? AND file = ?').run(boardId, file).changes) > 0;
+  }
+  /** Per board: how many pins, and the newest `cover` of them (newest first). */
+  boardCovers(ids: string[], cover: number): Map<string, { count: number; cover: Attachment[] }> {
+    const out = new Map<string, { count: number; cover: Attachment[] }>();
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      const ph = chunk.map(() => '?').join(',');
+      for (const r of this.all(`SELECT board_id, COUNT(*) AS n FROM board_pins WHERE board_id IN (${ph}) GROUP BY board_id`, ...chunk)) {
+        out.set(r.board_id as string, { count: Number(r.n), cover: [] });
+      }
+      for (const r of this.all(
+        `SELECT * FROM (SELECT p.*, ROW_NUMBER() OVER (PARTITION BY board_id ORDER BY rowid DESC) AS k FROM board_pins p WHERE board_id IN (${ph})) WHERE k <= ? ORDER BY board_id, k`,
+        ...chunk,
+        cover,
+      )) {
+        const { file, name, mime, size } = toPin(r);
+        out.get(r.board_id as string)?.cover.push({ file, name, mime, size });
+      }
+    }
+    return out;
   }
 
   /**
@@ -900,7 +1054,6 @@ export class Store {
     usage: Map<string, Usage>;
     people: Map<string, string[]>;
     left: Map<string, string[]>;
-    pins: Map<string, Pin[]>;
     held: Map<string, CrewEvent[]>;
   } {
     const sessions = new Map<string, SessionRow[]>();
@@ -908,13 +1061,11 @@ export class Store {
     const usage = new Map<string, Usage>();
     const people = new Map<string, string[]>();
     const left = new Map<string, string[]>();
-    const pins = new Map<string, Pin[]>();
     const held = new Map<string, CrewEvent[]>();
-    if (!threads.length) return { sessions, latestWork, usage, people, left, pins, held };
+    if (!threads.length) return { sessions, latestWork, usage, people, left, held };
 
     const CHUNK = 400;
     const allIds = threads.map((t) => t.id);
-    const boardIds = threads.filter((t) => t.board).map((t) => t.id);
     const idleThreads = threads.filter((t) => t.status === 'idle');
     const idleRootByThread = new Map(idleThreads.map((t) => [t.id, t.rootSessionId]));
 
@@ -957,23 +1108,6 @@ export class Store {
       }
     }
 
-    for (let i = 0; i < boardIds.length; i += CHUNK) {
-      const chunk = boardIds.slice(i, i + CHUNK);
-      const ph = chunk.map(() => '?').join(',');
-      const byBoard = new Map<string, Map<string, Pin>>();
-      for (const r of this.all(`SELECT * FROM events WHERE thread_id IN (${ph}) AND type IN ('pin', 'unpin') ORDER BY id`, ...chunk)) {
-        const e = toEvent(r);
-        let map = byBoard.get(e.threadId);
-        if (!map) {
-          map = new Map();
-          byBoard.set(e.threadId, map);
-        }
-        if (e.type === 'pin') map.set(e.pin.file, e.pin);
-        else if (e.type === 'unpin') map.delete(e.file);
-      }
-      for (const [tid, map] of byBoard) pins.set(tid, [...map.values()]);
-    }
-
     if (idleThreads.length) {
       const idleIds = idleThreads.map((t) => t.id);
       const rawHeld = new Map<string, CrewEvent[]>();
@@ -1011,7 +1145,7 @@ export class Store {
       }
     }
 
-    return { sessions, latestWork, usage, people, left, pins, held };
+    return { sessions, latestWork, usage, people, left, held };
   }
   setThreadTitle(id: string, title: string): Omit<Thread, 'roles' | 'statusText' | 'usage'> {
     const t = this.thread(id);
@@ -1222,15 +1356,6 @@ export class Store {
   }
   eventsOfThread(threadId: string): CrewEvent[] {
     return this.all('SELECT * FROM events WHERE thread_id = ? ORDER BY id', threadId).map(toEvent);
-  }
-  /** A board's pins as they stand: pinned, minus the ones taken off again. Oldest first. */
-  pinsOf(threadId: string): Pin[] {
-    const pins = new Map<string, Pin>();
-    for (const e of this.all("SELECT * FROM events WHERE thread_id = ? AND type IN ('pin', 'unpin') ORDER BY id", threadId).map(toEvent)) {
-      if (e.type === 'pin') pins.set(e.pin.file, e.pin);
-      else if (e.type === 'unpin') pins.delete(e.file);
-    }
-    return [...pins.values()];
   }
   /** Moves a thread up its list (something happened in it), without changing anything else. */
   touchThread(id: string, ts = Date.now()): void {

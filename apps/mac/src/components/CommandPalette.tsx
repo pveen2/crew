@@ -5,8 +5,8 @@ import { matchRanges, matchSegments } from '@ui-sdk/react/text-match';
 import type { DocSummary, SearchHit } from '@crew/protocol';
 import { Icon, toast, type IconName } from '@crew/ui';
 import { askNotificationPermission, notificationPermission } from '../notify';
-import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, mayCloseBoard, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
-import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
+import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, mayCloseBoard, boardOf, openBoardThread, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
+import { RoleFace, age, closeBoardWithUndo, closeWithUndo, leave, reopen, reopenBoardNow, roleLabel, useRoleLabels } from './common';
 import { pinCount } from './Boards';
 import { designList, frameCount, loadDesigns, useDesigns } from '../designs';
 import { designsBeforeThreads } from '../design-canvas';
@@ -170,6 +170,9 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
   const details = useApp(loadedThreads);
   const closing = useApp((s) => s.closing);
   const done = useApp((s) => s.done);
+  const boards = useApp((s) => s.boards);
+  const closedBoards = useApp((s) => s.closedBoards);
+  const closingBoards = useApp((s) => s.closingBoards);
   const docs = useApp((s) => s.docs);
   const designs = useDesigns((s) => s.list);
   const roles = useApp((s) => s.roles);
@@ -212,13 +215,21 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
     // Each open thread opens (boards live in their own group below); once something is typed it can also be marked done from here,
     // as a done one can be reopened (not one already in its Undo moment).
     const openAll = Object.values(threads);
-    const threadEntries: Entry[] = cut(byRecent(openAll.filter((t) => !t.board)), RECENT.threads).flatMap((t) => [
+    // A board's thread says which board it is on, and opens there, beside the board.
+    const boardTitle = (t: { boardId?: string }) => (t.boardId ? boardOf({ boards, closedBoards }, t.boardId)?.title : undefined);
+    const openThread = (t: { id: string; boardId?: string }) => (t.boardId ? openBoardThread(t.boardId, t.id) : navigate({ name: 'thread', threadId: t.id }));
+    const onBoard = (t: { boardId?: string }) => {
+      const b = boardTitle(t);
+      return b ? { snippet: `On ${b}`, keywords: [b, 'board'] } : {};
+    };
+    const threadEntries: Entry[] = cut(byRecent(openAll), RECENT.threads).flatMap((t) => [
       {
         value: `thread:${t.id}`,
         label: t.title,
+        ...onBoard(t),
         icon: icon('threads'),
         meta: age(t.updatedAt, now),
-        run: () => navigate({ name: 'thread', threadId: t.id }),
+        run: () => openThread(t),
       },
       ...(typed && !closing[t.id]
         ? [
@@ -232,23 +243,23 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
           ]
         : []),
     ]);
-    const boardEntries: Entry[] = cut(byRecent(openAll.filter((t) => t.board)), RECENT.boards).flatMap((b) => [
+    const boardEntries: Entry[] = cut(byRecent(Object.values(boards)), RECENT.boards).flatMap((b) => [
       {
         value: `board:${b.id}`,
         label: b.title,
         keywords: ['board', 'moodboard', 'pins'],
         icon: icon('pin'),
-        meta: pinCount(b.pins?.count ?? 0),
-        run: () => navigate({ name: 'thread', threadId: b.id }),
+        meta: pinCount(b.pins.count),
+        run: () => navigate({ name: 'board', boardId: b.id }),
       },
-      ...(typed && !closing[b.id] && mayCloseBoard(b, me)
+      ...(typed && !closingBoards[b.id] && mayCloseBoard(b, me)
         ? [
             {
-              value: `close:${b.id}`,
+              value: `closeboard:${b.id}`,
               label: `Close board: ${b.title}`,
-              keywords: ['done', 'close', 'archive', 'board'],
+              keywords: ['close', 'archive', 'board'],
               icon: icon('check'),
-              run: () => closeWithUndo(b.id),
+              run: () => closeBoardWithUndo(b.id),
             },
           ]
         : []),
@@ -281,9 +292,10 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
       {
         value: `done:${t.id}`,
         label: t.title,
+        ...onBoard(t),
         icon: icon('checkCircle'),
         meta: `Done · ${age(t.updatedAt, now)}`,
-        run: () => navigate({ name: 'thread', threadId: t.id }),
+        run: () => openThread(t),
       },
       ...(typed && !closing[t.id]
         ? [
@@ -338,7 +350,17 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
     const canShare = Boolean(here && sharing && view.name === 'thread' && (!view.sessionId || view.sessionId === here.rootSessionId));
     // From a list the thread is not on screen: its title goes under the action.
     const inList = here && view.name !== 'thread' ? here.title : undefined;
-    const hereEntries: Entry[] = here
+    const hereBoard = view.name === 'board' ? boardOf({ boards, closedBoards }, view.boardId) : undefined;
+    const boardHere: Entry[] = !hereBoard || closingBoards[hereBoard.id]
+      ? []
+      : hereBoard.closedAt !== null
+        ? [{ value: `here:reopenboard:${hereBoard.id}`, label: 'Reopen board', keywords: ['reopen', 'open again', 'board'], icon: icon('reload'), run: () => reopenBoardNow(hereBoard.id) }]
+        : mayCloseBoard(hereBoard, me)
+          ? [{ value: `here:closeboard:${hereBoard.id}`, label: 'Close board', keywords: ['close', 'archive', 'remove', 'board'], icon: icon('check'), run: () => closeBoardWithUndo(hereBoard.id) }]
+          : [];
+    const hereEntries: Entry[] = hereBoard
+      ? boardHere
+      : here
       ? [
           // Not while it is being marked done (Undo still shows), even if an update says it is open.
           ...(closing[here.id]
@@ -347,29 +369,15 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
               ? [
                   {
                     value: `here:reopen:${here.id}`,
-                    label: here.board ? 'Reopen board' : 'Reopen',
+                    label: 'Reopen',
                     snippet: inList,
                     keywords: ['reopen', 'undo', 'not done', 'unarchive', 'open again'],
                     icon: icon('reload'),
-                    ...(here.board ? {} : { keys: '⌘⇧D' }),
+                    keys: '⌘⇧D',
                     run: () => reopen(here.id),
                   },
                 ]
-              : here.board
-                ? // A board closes on purpose (no ⌘⇧D), and on a team server only by whoever made it.
-                  mayCloseBoard(here, me)
-                  ? [
-                      {
-                        value: `here:done:${here.id}`,
-                        label: 'Close board',
-                        snippet: inList,
-                        keywords: ['close', 'archive', 'remove', 'board'],
-                        icon: icon('check'),
-                        run: () => closeWithUndo(here.id),
-                      },
-                    ]
-                  : []
-                : [
+              : [
                     {
                       value: `here:done:${here.id}`,
                       label: 'Mark done',
@@ -467,7 +475,18 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
       // A closed thread older than the Done list: the server sends its title.
       const title = (threads[h.id] ?? done[h.id])?.title ?? h.title;
       if (!title) return [];
-      return [{ value: `msg:thread:${h.id}`, label: title, snippet: `${who}: ${h.snippet}`, icon: icon('threads'), meta: age(h.ts, now), run: () => navigate({ name: 'thread', threadId: h.id }) }];
+      const t = threads[h.id] ?? done[h.id];
+      const board = h.board ?? (t ? boardTitle(t) : undefined);
+      return [
+        {
+          value: `msg:thread:${h.id}`,
+          label: title,
+          snippet: `${board ? `On ${board} · ` : ''}${who}: ${h.snippet}`,
+          icon: icon('threads'),
+          meta: age(h.ts, now),
+          run: () => (t ? openThread(t) : navigate({ name: 'thread', threadId: h.id })),
+        },
+      ];
     });
     // Typing the name of a screen ("all", "settings") puts Go to first, above the message matches.
     const goNamed = typed && goEntries.some((e) => wordsFilter(e, query) >= 2);
@@ -487,7 +506,7 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
       typed &&
       designsBeforeThreads(
         designList(designs),
-        openAll.filter((t) => !t.board),
+        openAll,
         (title) => wordsFilter({ value: title, label: title }, query),
       );
     return (built.current = [
@@ -495,7 +514,7 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
       // thread its own actions stay first: "done" then Enter marks it done, as before.
       ...(goNamed && view.name !== 'thread' ? [go] : []),
-      ...(hereEntries.length ? [{ label: view.name === 'thread' ? (here?.board ? 'This board' : 'This thread') : 'Selected thread', entries: hereEntries }] : []),
+      ...(hereEntries.length ? [{ label: hereBoard ? 'This board' : view.name === 'thread' ? 'This thread' : 'Selected thread', entries: hereEntries }] : []),
       ...(goNamed && view.name === 'thread' ? [go] : []),
       ...(designsFirst ? [{ label: 'Designs', entries: designEntries }] : []),
       { label: 'Threads', entries: threadEntries },
@@ -517,7 +536,7 @@ function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => v
       .map((g) => (typed ? { ...g, entries: rankWithin(g.entries, query) } : g))
       .filter((g) => g.entries.length));
     // `open`: the row selected in a list is read when search opens.
-  }, [open, query, threads, done, docs, designs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
+  }, [open, query, threads, done, boards, closedBoards, closingBoards, docs, designs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);

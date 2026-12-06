@@ -12,6 +12,8 @@ import type {
   SearchHit,
   AgentActivity,
   AttachmentUpload,
+  Board,
+  BoardDetailResponse,
   DocResponse,
   DocSummary,
   ConnectionStatus,
@@ -293,8 +295,10 @@ export type View =
   | { name: 'done' }
   /** Docs: every doc agents made, newest first, one per thread. */
   | { name: 'docs' }
-  /** Boards: every open board, newest first. */
+  /** Boards: every open board, newest first (or the closed ones). */
   | { name: 'boards' }
+  /** One board: its pins, with one of its threads (or a new one) beside them. */
+  | { name: 'board'; boardId: string }
   /** Designs: every open design, newest first. */
   | { name: 'designs' }
   /** One design's artboard, with its thread's chat beside it when asked. */
@@ -417,8 +421,16 @@ export interface AppState {
   docsScope: DocsScope;
   /** Boards page: every board, yours, or others' shared with you (team server), or the closed ones. Kept on this device. */
   boardsScope: BoardsScope;
+  /** Open boards, by id. */
+  boards: Record<string, Board>;
   /** Every closed board as the server listed it (Boards › Closed); null until asked for. */
-  closedBoards: Record<string, Thread> | null;
+  closedBoards: Record<string, Board> | null;
+  /** Per board opened (or told about): all its pins, newest first. */
+  boardPins: Record<string, Pin[]>;
+  /** Per board opened: every thread on it as the server listed it (done ones past the Done list too). */
+  boardThreads: Record<string, Thread[]>;
+  /** Boards closed in the app whose close is not sent yet: Undo can still take it back. */
+  closingBoards: Record<string, true>;
   /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
@@ -448,6 +460,7 @@ function viewFromHash(): View {
   if (name === 'done' || name === 'all' || name === 'team' || name === 'settings') return { name };
   if ((name === 'docs' || name === 'boards' || name === 'designs') && !a) return { name };
   if (name === 'design' && a) return { name, designId: a };
+  if (name === 'board' && a) return { name, boardId: a };
   if (name === 'create') {
     const filter = a === 'saved' || a === 'videos' || a === 'products' || a === 'models' ? a : undefined;
     return { name, ...(filter ? { filter } : {}), ...(b && filter !== 'products' && filter !== 'models' ? { item: b } : {}) };
@@ -465,6 +478,8 @@ function hashOf(view: View): string {
       return `#dm/${encodeURIComponent(view.dmId)}`;
     case 'design':
       return `#design/${encodeURIComponent(view.designId)}`;
+    case 'board':
+      return `#board/${encodeURIComponent(view.boardId)}`;
     case 'new':
       return view.role ? `#new/${encodeURIComponent(view.role)}` : '#new';
     case 'create':
@@ -886,7 +901,11 @@ let state: AppState = {
   docsSeen: loadDocsSeen(),
   docsScope: loadDocsScope(),
   boardsScope: loadBoardsScope(),
+  boards: {},
   closedBoards: null,
+  boardPins: {},
+  boardThreads: {},
+  closingBoards: {},
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
@@ -1133,6 +1152,8 @@ async function refreshState(): Promise<void> {
       me: s.me ?? null,
       people: s.people ?? [],
       dms,
+      // A board closed in the app but not on the server yet stays closed here.
+      boards: Object.fromEntries((s.boards ?? []).filter((b) => !st.closingBoards[b.id]).map((b) => [b.id, b])),
     };
   });
 }
@@ -1144,6 +1165,9 @@ function onMessage(msg: ServerMessage): void {
     return;
   }
   switch (msg.kind) {
+    case 'board':
+      applyBoard(msg.board, msg.pins);
+      break;
     case 'thread':
       // Reopened from Done: the server's touch is not news.
       if (readOnReopen.has(msg.thread.id)) {
@@ -1939,7 +1963,7 @@ export async function sendMessage(
 }
 
 // ---------------------------------------------------------------------------
-// Boards: moodboards of pinned images, each a thread with a chat about its pins.
+// Boards: moodboards of pinned images, objects of their own. Threads are started from a board.
 
 /** The board pinned to last, kept on this device: Pin goes there in one click. */
 const LAST_BOARD_KEY = 'crew.boards.last';
@@ -1959,67 +1983,154 @@ function rememberBoard(id: string): void {
 }
 
 /** Open boards, the one used last first, then the most recently changed. */
-export function boardList(threads: Record<string, Thread>): Thread[] {
+export function boardList(boards: Record<string, Board>): Board[] {
   const last = lastBoardId();
-  return Object.values(threads)
-    .filter((t) => t.board)
-    .sort((a, b) => Number(b.id === last) - Number(a.id === last) || b.updatedAt - a.updatedAt);
+  return Object.values(boards).sort((a, b) => Number(b.id === last) - Number(a.id === last) || b.updatedAt - a.updatedAt);
 }
 
-/** A board's pins as they stand (pinned, minus taken off), newest first, from its events. */
-export function pinsOf(events: CrewEvent[] | undefined): Pin[] {
-  const pins = new Map<string, Pin>();
-  for (const e of events ?? []) {
-    if (e.type === 'pin') pins.set(e.pin.file, e.pin);
-    else if (e.type === 'unpin') pins.delete(e.file);
-  }
-  return [...pins.values()].reverse();
+/** A board by id, open or closed, as far as this app knows it. */
+export function boardOf(s: Pick<AppState, 'boards' | 'closedBoards'>, id: string | undefined): Board | undefined {
+  return id ? (s.boards[id] ?? s.closedBoards?.[id]) : undefined;
 }
 
-/** A board as the server sent it back: a closed one (or one closing) stays with the done ones, as in a thread update. */
-const keepThread = (t: Thread) =>
-  set((s) => {
-    const threads = { ...s.threads };
-    const done = { ...s.done };
-    if (t.archived || s.closing[t.id]) {
-      delete threads[t.id];
-      done[t.id] = t;
-    } else {
-      threads[t.id] = t;
-      delete done[t.id];
-    }
-    return { threads, done };
-  });
-
-/** Every closed board (Boards › Closed), from the server: not only those among the newest done threads. */
-export async function loadClosedBoards(): Promise<void> {
-  const r = await api<{ boards: Thread[] }>('GET', '/api/boards?closed=1');
-  set({ closedBoards: Object.fromEntries(r.boards.map((b) => [b.id, b])) });
+const NO_PINS: Pin[] = [];
+/** A board's pins, newest first (empty until the board was opened or changed). */
+export function boardPinsOf(s: Pick<AppState, 'boardPins'>, boardId: string | undefined): Pin[] {
+  return (boardId && s.boardPins[boardId]) || NO_PINS;
 }
 
 /**
- * Closed boards as they stand: the server's list, with boards closed or reopened since (the socket
- * moves them between open and done), newest first.
+ * A board as the server sent it (with all its pins, when it sent them): with the open ones, or with
+ * the closed ones. One being closed in the app stays closed until its Undo moment is over.
  */
-export function closedBoardList(s: Pick<AppState, 'threads' | 'done' | 'closedBoards'>): Thread[] {
-  const byId = new Map<string, Thread>();
-  for (const b of [...Object.values(s.closedBoards ?? {}), ...Object.values(s.done)]) {
-    if (!b.board || s.threads[b.id]) continue;
-    const had = byId.get(b.id);
-    if (!had || b.updatedAt >= had.updatedAt) byId.set(b.id, b);
-  }
-  return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+function applyBoard(b: Board, pins?: Pin[]): void {
+  set((s) => {
+    const boards = { ...s.boards };
+    const closedBoards = s.closedBoards ? { ...s.closedBoards } : null;
+    if (b.closedAt !== null || s.closingBoards[b.id]) {
+      delete boards[b.id];
+      if (closedBoards) closedBoards[b.id] = b.closedAt !== null ? b : { ...b, closedAt: Date.now() };
+    } else {
+      boards[b.id] = b;
+      if (closedBoards) delete closedBoards[b.id];
+    }
+    return { boards, closedBoards, ...(pins ? { boardPins: { ...s.boardPins, [b.id]: [...pins].reverse() } } : {}) };
+  });
+}
+
+/** A board's pins and every thread on it, from the server (opening the board). */
+export async function loadBoard(boardId: string): Promise<BoardDetailResponse> {
+  const d = await api<BoardDetailResponse>('GET', `/api/boards/${encodeURIComponent(boardId)}`);
+  applyBoard(d.board, d.pins);
+  set((s) => ({ boardThreads: { ...s.boardThreads, [boardId]: d.threads } }));
+  return d;
+}
+
+/** Every closed board (Boards › Closed), from the server. */
+export async function loadClosedBoards(): Promise<void> {
+  const r = await api<{ boards: Board[] }>('GET', '/api/boards?closed=1');
+  set((s) => ({ closedBoards: Object.fromEntries(r.boards.filter((b) => !s.boards[b.id] || s.closingBoards[b.id]).map((b) => [b.id, b])) }));
+}
+
+/** Closed boards, most recently closed first (one closing with Undo still showing is not closed yet). */
+export function closedBoardList(s: Pick<AppState, 'closedBoards' | 'closingBoards'>): Board[] {
+  return Object.values(s.closedBoards ?? {})
+    .filter((b) => !s.closingBoards[b.id])
+    .sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt));
 }
 
 /** On a team server only whoever made a board closes it (the server says the same). */
-export function mayCloseBoard(board: Thread, me: string | null): boolean {
+export function mayCloseBoard(board: Board, me: string | null): boolean {
   return !me || !board.createdBy || sameEmail(board.createdBy, me);
 }
 
-export async function createBoard(title: string): Promise<Thread> {
-  const t = await api<Thread>('POST', '/api/boards', { title });
-  keepThread(t);
-  rememberBoard(t.id);
+/**
+ * The threads on a board, newest first: open ones as the app has them, done ones too (from the
+ * board's own list, so none is lost past the Done list).
+ */
+export function threadsOfBoard(s: Pick<AppState, 'threads' | 'done' | 'boardThreads' | 'closing'>, boardId: string): Thread[] {
+  const byId = new Map<string, Thread>();
+  for (const t of s.boardThreads[boardId] ?? []) byId.set(t.id, t);
+  for (const t of [...Object.values(s.done), ...Object.values(s.threads)]) {
+    if (t.boardId !== boardId) continue;
+    const had = byId.get(t.id);
+    // The app's own copy wins (it hears of closes and reopens); else the newer one.
+    if (!had || s.threads[t.id] === t || s.done[t.id] === t || t.updatedAt >= had.updatedAt) byId.set(t.id, t);
+  }
+  return [...byId.values()]
+    .map((t) => (s.closing[t.id] ? { ...t, archived: true } : t))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** Which of its threads a board shows beside it, per board, on this device ('new': the empty composer). */
+const BOARD_THREAD_KEY = 'crew.boards.thread';
+function boardThreadChoices(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(BOARD_THREAD_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+export function boardThreadChoice(boardId: string): string | undefined {
+  return boardThreadChoices()[boardId];
+}
+export function chooseBoardThread(boardId: string, threadId: string | 'new'): void {
+  try {
+    localStorage.setItem(BOARD_THREAD_KEY, JSON.stringify({ ...boardThreadChoices(), [boardId]: threadId }));
+  } catch {
+    /* remembered for this session only */
+  }
+  window.dispatchEvent(new CustomEvent(BOARD_THREAD_EVENT, { detail: { boardId, threadId } }));
+}
+/** Opens a board with this thread of it beside the pins. */
+export function openBoardThread(boardId: string, threadId: string): void {
+  chooseBoardThread(boardId, threadId);
+  navigate({ name: 'board', boardId });
+}
+/** Told when a board's side chat should show another thread (or the empty composer). */
+export const BOARD_THREAD_EVENT = 'crew:board-thread';
+
+/** The thread each board on screen shows beside it (set by the board's page), for ⌘⇧D and Mark done. */
+const shownOnBoard = new Map<string, string>();
+export function setShownBoardThread(boardId: string, threadId: string | undefined): void {
+  if (threadId) shownOnBoard.set(boardId, threadId);
+  else shownOnBoard.delete(boardId);
+}
+export function shownBoardThread(boardId: string): string | undefined {
+  return shownOnBoard.get(boardId);
+}
+
+export async function createBoard(title: string): Promise<Board> {
+  const b = await api<Board>('POST', '/api/boards', { title });
+  applyBoard(b, []);
+  rememberBoard(b.id);
+  return b;
+}
+
+export async function renameBoard(boardId: string, title: string): Promise<void> {
+  applyBoard(await api<Board>('POST', `/api/boards/${encodeURIComponent(boardId)}/title`, { title }));
+}
+
+/**
+ * A new thread on a board: with a first message (and the pins picked on the board), or empty, named
+ * `title`, for Generate to make images into. It is in the app's threads before this returns.
+ */
+export async function startBoardThread(
+  boardId: string,
+  req: { text?: string; files?: File[]; pins?: string[]; title?: string; products?: string[]; models?: string[] },
+): Promise<Thread> {
+  const model = state.defaultModel || undefined;
+  const t = await api<Thread>('POST', `/api/boards/${encodeURIComponent(boardId)}/threads`, {
+    text: req.text,
+    attachments: await toUploads(req.files),
+    pins: req.pins,
+    title: req.title,
+    products: req.products,
+    models: req.models,
+    ...(model ? { model } : {}),
+  });
+  set((s) => (s.threads[t.id] ? {} : { threads: { ...s.threads, [t.id]: t } }));
   return t;
 }
 
@@ -2050,7 +2161,7 @@ export function normalizeMediaMime(mime: string, name?: string): string {
 /** Pins an image or video to a board (or to a new one: `newBoard`), and remembers that board for next time. */
 export async function pinImage(req: PinRequest): Promise<PinResponse> {
   const r = await api<PinResponse>('POST', '/api/pins', req);
-  keepThread(r.board);
+  applyBoard(r.board);
   rememberBoard(r.board.id);
   return r;
 }
@@ -2085,29 +2196,25 @@ export async function pinBlob(
   if (!isJson(res)) throw new Error(`The server did not answer (HTTP ${res.status}). Try again in a moment.`);
   const json = (await res.json()) as PinResponse & { error?: string };
   if (!res.ok || (json && typeof json === 'object' && 'error' in json && json.error)) throw new Error(json.error ?? `HTTP ${res.status}`);
-  keepThread(json.board);
+  applyBoard(json.board);
   rememberBoard(json.board.id);
   return json;
 }
 
 export async function unpin(boardId: string, file: string): Promise<void> {
-  const r = await api<{ thread: Thread }>('POST', `/api/threads/${encodeURIComponent(boardId)}/unpin`, { file });
-  // Where it is now (open or done): a reopen or close the socket told about meanwhile is newer than this.
-  set((s) =>
-    s.threads[boardId]
-      ? { threads: { ...s.threads, [boardId]: { ...r.thread, archived: false } } }
-      : s.done[boardId]
-        ? { done: { ...s.done, [boardId]: { ...r.thread, archived: true } } }
-        : {},
-  );
-  set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) } }));
+  const r = await api<{ board: Board }>('POST', `/api/boards/${encodeURIComponent(boardId)}/unpin`, { file });
+  applyBoard(r.board);
+  set((s) => ({
+    boardPins: s.boardPins[boardId] ? { ...s.boardPins, [boardId]: s.boardPins[boardId].filter((p) => p.file !== file) } : s.boardPins,
+    pinPicks: { ...s.pinPicks, [boardId]: (s.pinPicks[boardId] ?? []).filter((f) => f !== file) },
+  }));
 }
 
 /** Picks or unpicks a pin on a board (at most 8: what one message can carry). */
 export function togglePinPick(boardId: string, file: string): void {
   set((s) => {
     // Only picks still on the board count (a teammate may have taken one off meanwhile).
-    const on = new Set(pinsOf(s.details[boardId]?.events).map((p) => p.file));
+    const on = new Set(boardPinsOf(s, boardId).map((p) => p.file));
     const now = (s.pinPicks[boardId] ?? []).filter((f) => on.has(f));
     const next = now.includes(file) ? now.filter((f) => f !== file) : now.length >= 8 ? now : [...now, file];
     return { pinPicks: { ...s.pinPicks, [boardId]: next } };
@@ -2118,10 +2225,77 @@ export function clearPinPicks(boardId: string, files?: string[]): void {
   set((s) => ({ pinPicks: { ...s.pinPicks, [boardId]: files ? (s.pinPicks[boardId] ?? []).filter((f) => !files.includes(f)) : [] } }));
 }
 
-/** A pin's bytes as a File, to attach it to a new thread. */
+/** A pin's bytes as a File, to attach it somewhere else. */
 export async function pinFile(boardId: string, pin: Pin): Promise<File> {
   const blob = await attachmentBlob(boardId, pin.file);
   return new File([blob], pin.name || pin.file, { type: pin.mime });
+}
+
+/**
+ * Close board, with a moment to take it back: it leaves Boards at once, and the close is sent when
+ * the moment is over. Closed from its page: back to Boards; Undo brings you back to it.
+ */
+export function closeBoardLater(boardId: string, opts: { onError?: (err: Error) => void; onSent?: () => void } = {}): { undo: () => void; commit: () => Promise<void> } {
+  const board = state.boards[boardId];
+  const key = `board:${boardId}`;
+  const path = `/api/boards/${encodeURIComponent(boardId)}/close`;
+  const earlier = pendingCloses.get(key);
+  if (earlier) {
+    pendingCloses.delete(key);
+    window.clearTimeout(earlier.timer);
+    earlier.onSent?.();
+  }
+  set((s) => ({
+    boards: omit(s.boards, boardId),
+    closedBoards: s.closedBoards && board ? { ...s.closedBoards, [boardId]: { ...board, closedAt: Date.now() } } : s.closedBoards,
+    closingBoards: { ...s.closingBoards, [boardId]: true },
+  }));
+  const leftView = state.view.name === 'board' && state.view.boardId === boardId ? state.view : null;
+  if (leftView) navigate({ name: 'boards' });
+  const landed = leftView ? state.view : null;
+  const mine: PendingClose = { timer: 0, onSent: opts.onSent, path };
+  const take = () => {
+    if (pendingCloses.get(key) !== mine) return false;
+    window.clearTimeout(mine.timer);
+    pendingCloses.delete(key);
+    set((s) => ({ closingBoards: omit(s.closingBoards, boardId) }));
+    return true;
+  };
+  const putBack = () => {
+    if (board) set((s) => ({ boards: { ...s.boards, [boardId]: s.boards[boardId] ?? board }, closedBoards: s.closedBoards ? omit(s.closedBoards, boardId) : null }));
+  };
+  const commit = async () => {
+    if (!take()) return;
+    mine.onSent?.();
+    try {
+      await api('POST', path);
+    } catch (err) {
+      putBack();
+      throw err;
+    }
+  };
+  const undo = () => {
+    if (!take()) return;
+    putBack();
+    if (leftView && sameView(state.view, landed)) navigate(leftView);
+  };
+  mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
+  pendingCloses.set(key, mine);
+  return { undo, commit };
+}
+
+/** Reopen board: back in Boards at once, and back with the closed ones if the server says no. */
+export async function reopenBoard(boardId: string): Promise<void> {
+  const board = state.closedBoards?.[boardId];
+  if (state.closingBoards[boardId]) return;
+  const open = board ? { ...board, closedAt: null } : undefined;
+  if (open) set((s) => ({ boards: { ...s.boards, [boardId]: open }, closedBoards: s.closedBoards ? omit(s.closedBoards, boardId) : null }));
+  try {
+    await api('POST', `/api/boards/${encodeURIComponent(boardId)}/reopen`);
+  } catch (err) {
+    if (board && state.boards[boardId] === open) set((s) => ({ boards: omit(s.boards, boardId), closedBoards: { ...(s.closedBoards ?? {}), [boardId]: board } }));
+    throw err;
+  }
 }
 
 /** Decode a base64 string into a Blob without blowing the call stack on large videos. */
@@ -2281,7 +2455,7 @@ export function markDmSeen(dmId: string): void {
  * Not while it is running (the spinner says so) or waits on me (Needs you says so).
  */
 export function threadUnread(t: Thread, seen: ThreadSeen = state.threadSeen, me: string | null = state.me): boolean {
-  if (seen.since < 0 || t.board || t.archived || t.status !== 'idle' || !isMine(t, me)) return false;
+  if (seen.since < 0 || t.boardId || t.archived || t.status !== 'idle' || !isMine(t, me)) return false;
   return t.updatedAt > Math.max(seen.since, seen.at[t.id] ?? 0);
 }
 
@@ -2520,8 +2694,7 @@ export function closeThread(
   opts: { onError?: (err: Error) => void; onSent?: () => void } = {},
 ): { undo: () => void; commit: () => Promise<void> } {
   const thread = state.threads[threadId];
-  // A board closes with Close board: the server refuses Mark done for one.
-  const path = closePath(threadId);
+  const path = `/api/threads/${threadId}/archive`;
   // A close of this thread still waiting (closed, reopened, closed again): this one replaces it.
   const earlier = pendingCloses.get(threadId);
   if (earlier) {
@@ -2532,7 +2705,8 @@ export function closeThread(
   }
   // Where Mark done from inside it lands: the thread under it in the sidebar as you see it (Needs you
   // first, held order and all), else the one above; your top thread when it was not in your list.
-  const next = thread?.board ? undefined : nextThreadAfter(threadId);
+  // A board's thread: its board shows the empty composer instead; anywhere else, on to the next thread.
+  const next = thread?.boardId ? undefined : nextThreadAfter(threadId);
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -2548,8 +2722,8 @@ export function closeThread(
   if (leftView) {
     // One that waits on you opens on its chat, where the question is (as its Needs you row does).
     const waits = next && Object.values(state.inbox).some((i) => i.threadId === next && forMe(i, state.me));
-    // A board closed from its page: back to Boards.
-    navigate(thread?.board ? { name: 'boards' } : next ? { name: 'thread', threadId: next } : { name: 'new' });
+    // A board's thread marked done in full view: back to its board.
+    navigate(thread?.boardId ? { name: 'board', boardId: thread.boardId } : next ? { name: 'thread', threadId: next } : { name: 'new' });
     if (waits) togglePreview(false);
   }
   const landed = leftView ? state.view : null;
@@ -2590,12 +2764,6 @@ export function closeThread(
   return { undo, commit };
 }
 
-/** A thread is marked done; a board is closed (POST /api/boards/<id>/close). */
-function closePath(threadId: string): string {
-  const t = state.threads[threadId] ?? state.done[threadId] ?? state.details[threadId]?.thread;
-  return t?.board ? `/api/boards/${encodeURIComponent(threadId)}/close` : `/api/threads/${threadId}/archive`;
-}
-
 function sameView(a: View | null, b: View | null): boolean {
   return !!a && !!b && hashOf(a) === hashOf(b);
 }
@@ -2620,7 +2788,7 @@ const sendingCloses = new Map<string, Promise<unknown>>();
 
 /** Take a done thread back: it rejoins the list at once, and goes back to Done if the server says no. */
 export async function reopenThread(threadId: string): Promise<void> {
-  const thread = state.done[threadId] ?? state.closedBoards?.[threadId] ?? state.details[threadId]?.thread;
+  const thread = state.done[threadId] ?? Object.values(state.boardThreads).flat().find((t) => t.id === threadId) ?? state.details[threadId]?.thread;
   if (!thread || state.closing[threadId]) return;
   const open = { ...thread, archived: false };
   // Reopening is a look at it: what it says now is read (a done thread shows nothing unread).
@@ -2630,7 +2798,7 @@ export async function reopenThread(threadId: string): Promise<void> {
   set((s) => ({ threads: { ...s.threads, [threadId]: open }, done: omit(s.done, threadId), ...withDetails(s, open) }));
   try {
     await sendingCloses.get(threadId)?.catch(() => undefined);
-    await api('POST', thread.board ? `/api/boards/${encodeURIComponent(threadId)}/reopen` : `/api/threads/${threadId}/reopen`);
+    await api('POST', `/api/threads/${threadId}/reopen`);
   } catch (err) {
     readOnReopen.delete(threadId);
     // Back to Done, unless the server has since said it is open (or anything newer).
@@ -2648,7 +2816,7 @@ window.addEventListener('pagehide', () => {
   // Out of the queue first: dismissing a toast then cannot send the same close a second time.
   const closes = [...pendingCloses];
   pendingCloses.clear();
-  for (const [threadId, close] of closes) {
+  for (const [, close] of closes) {
     window.clearTimeout(close.timer);
     close.onSent?.();
     void fetch(`${conn.url}${close.path}`, {
@@ -2657,7 +2825,7 @@ window.addEventListener('pagehide', () => {
       headers: { ...(conn.token && { authorization: `Bearer ${conn.token}` }), 'content-type': 'application/json' },
     }).catch(() => undefined);
   }
-  set({ closing: {} });
+  set({ closing: {}, closingBoards: {} });
 });
 
 function omit<T>(record: Record<string, T>, key: string): Record<string, T> {

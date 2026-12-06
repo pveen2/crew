@@ -40,12 +40,51 @@ export interface Thread {
   /** Team server: who left the thread. Not in their threads, even if they started it. */
   left?: string[];
   /**
-   * A board: a moodboard of pinned images, with a chat about them. It lists under Boards,
-   * not with the threads. Missing (false) on ordinary threads and from older conductors.
+   * The board this thread was started from (see Board). Its agent sees the board's pins. Such a
+   * thread lists on its board, not with the other threads. Missing on ordinary threads.
    */
-  board?: boolean;
-  /** A board's pins: how many, and the newest few (files in its attachments) for its cover. */
-  pins?: { count: number; cover: Attachment[] };
+  boardId?: string;
+}
+
+/**
+ * A board: a moodboard of pinned images and videos, an object of its own (not a thread). Threads
+ * are started from it (Thread.boardId); marking one done never closes the board. Only Close board
+ * does, and Reopen board brings it back.
+ */
+export interface Board {
+  id: string;
+  title: string;
+  /** Team server: who made it (email); only they may close it. Null on a Mac, and for older boards. */
+  createdBy: string | null;
+  createdAt: number;
+  /** Last change: made, renamed, a pin added or taken off, closed or reopened. */
+  updatedAt: number;
+  /** When it was closed (Close board); null while open. */
+  closedAt: number | null;
+  /** How many pins, and the newest few (files in its attachments) for its cover. */
+  pins: { count: number; cover: Attachment[] };
+}
+
+/** GET /api/boards/<id>: a board with all its pins (oldest first) and its threads (newest first). */
+export interface BoardDetailResponse {
+  board: Board;
+  pins: Pin[];
+  /** Every thread started from it, open and done, newest first. */
+  threads: Thread[];
+}
+
+/** POST /api/boards/<id>/threads: a new thread on the board, with a first message (or empty, to generate into). */
+export interface CreateBoardThreadRequest {
+  text?: string;
+  attachments?: AttachmentUpload[];
+  /** Pins (their files) that go along with the first message. */
+  pins?: string[];
+  /** The lead's model for this thread, `<engine>/<model>[@effort]`. */
+  model?: string;
+  /** An empty thread (no message): its title, e.g. the prompt of the first generation. */
+  title?: string;
+  products?: string[];
+  models?: string[];
 }
 
 /**
@@ -184,7 +223,7 @@ export interface PinSource {
   prompt?: string;
 }
 
-/** An image or video on a board: a file in the board's attachments, and where it came from. */
+/** An image or video on a board: a file in the board's attachments folder, and where it came from. */
 export interface Pin extends Attachment {
   source?: PinSource;
   /** Team server: who pinned it (email). */
@@ -254,9 +293,9 @@ export type CrewEventBody =
     }
   | { type: 'turn_done'; status: TurnStatus; durationMs: number; error?: string; usage?: Usage }
   | { type: 'status'; text: string }
-  /** An image pinned to this board. */
+  /** Older boards (when a board was a thread): an image pinned to it. Pins now live with the board (board_pins). */
   | { type: 'pin'; pin: Pin }
-  /** A pin taken off this board (its file stays, for messages that showed it). */
+  /** Older boards: a pin taken off again. */
   | { type: 'unpin'; file: string }
   /** An agent made a design, or put frames on one: a card in the chat that opens it. `frames` are the keys it wrote. */
   | { type: 'design'; designId: string; title: string; frames: string[] };
@@ -339,6 +378,8 @@ export interface SearchHit {
   id: string;
   /** A thread's title, so a hit in a closed thread the app has not loaded still shows. */
   title?: string;
+  /** A thread started from a board: the board's name, to say where it is. */
+  board?: string;
   /** Who wrote it: a person's email, an agent's role ("gm"), or "you" for the owner's words on a Mac. */
   by: string;
   /** The words around the match, on one line. */
@@ -349,8 +390,10 @@ export interface SearchHit {
 export interface StateResponse {
   /** The team this conductor runs (crew.config.ts). */
   team: { name: string; suggestions: string[] };
-  /** Open threads. */
+  /** Open threads (also those started from a board). */
   threads: Thread[];
+  /** Open boards, the most recently changed first. Closed ones: GET /api/boards?closed=1. */
+  boards?: Board[];
   /** Closed (archived) threads, most recent first. */
   done: Thread[];
   inbox: InboxItem[];
@@ -513,7 +556,7 @@ export interface PinRequest {
 }
 
 export interface PinResponse {
-  board: Thread;
+  board: Board;
   pin: Pin;
 }
 
@@ -1011,6 +1054,8 @@ export type ServerMessage =
   | { kind: 'hello'; version: 1 }
   | { kind: 'event'; event: CrewEvent }
   | { kind: 'thread'; thread: Thread }
+  /** A board was made, renamed, closed or reopened, or its pins changed: it and all its pins. */
+  | { kind: 'board'; board: Board; pins: Pin[] }
   | { kind: 'session'; session: Session }
   | { kind: 'turn'; turn: Turn }
   /** An image or video in Create changed (made, failed, saved, deleted). */

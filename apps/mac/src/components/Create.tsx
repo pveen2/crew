@@ -10,7 +10,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/r
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { attachmentDataUrl, blobBase64, navigate, personName, pinImage, pinsOf, unpin, useApp, type CreateTab } from '../store';
+import { attachmentDataUrl, blobBase64, navigate, personName, pinImage, boardPinsOf, boardOf, unpin, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
@@ -368,7 +368,22 @@ interface ComposerRef {
 
 let refKeys = 0;
 
-export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: string; autoFocus?: boolean; onGenerated?: () => void }) {
+export function GenerateComposer({
+  board,
+  thread,
+  ensureThread,
+  autoFocus,
+  onGenerated,
+}: {
+  /** On a board: its id (picked pins go along, results are ready to pin to it). */
+  board?: string;
+  /** The board's thread the results show in. */
+  thread?: string;
+  /** No thread beside the board yet: makes one (named by the prompt) and gives its id. */
+  ensureThread?: (prompt: string) => Promise<string>;
+  autoFocus?: boolean;
+  onGenerated?: () => void;
+}) {
   const models = useMedia((s) => s.models);
   const editing = useMedia((s) => (board ? s.boardEditing[board] ?? null : s.editing));
   const online = useApp((s) => s.connection === 'online');
@@ -389,12 +404,12 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
   const area = useRef<HTMLTextAreaElement>(null);
   // On a board, the picked image pins go along as references (image models cannot take videos).
   const picks = useLivePicks(board ?? '');
-  const boardEvents = useApp((s) => (board ? s.details[board]?.events : undefined));
+  const boardPins = useApp((s) => boardPinsOf(s, board));
   const boardRefs = useMemo(() => {
     if (!board || !picks.length) return [];
-    const byFile = new Map(pinsOf(boardEvents).map((p) => [p.file, p]));
+    const byFile = new Map(boardPins.map((p) => [p.file, p]));
     return picks.filter((f) => !byFile.get(f)?.mime.startsWith('video/'));
-  }, [board, picks, boardEvents]);
+  }, [board, picks, boardPins]);
 
   // Combine manually picked products/models with any @handle / @slug tagged directly in the prompt.
   const tagged = useMemo(() => mentionedReferences(text, allProducts, allModels), [text, allProducts, allModels]);
@@ -599,6 +614,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
     setBusy(true);
     setError('');
     try {
+      const threadId = board ? (thread ?? (await ensureThread?.(prompt))) : undefined;
       await generateImages({
         prompt,
         model: choices.model,
@@ -610,6 +626,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
         ...(selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
         ...(selectedProductIds.length ? { productIds: selectedProductIds } : {}),
         ...(board ? { board } : {}),
+        ...(threadId ? { thread: threadId } : {}),
       });
       setText('');
       if (board) onGenerated?.();
@@ -804,7 +821,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const models = useMedia((s) => s.models);
   const people = useApp((s) => s.people);
   const me = useApp((s) => s.me);
-  const board = useApp((s) => (item.boardId ? s.threads[item.boardId] : undefined));
+  const board = useApp((s) => boardOf(s, item.boardId));
   const now = useNow(60_000);
   const video = item.kind === 'video';
   const full = useFull(item.status === 'ready' ? item.id : undefined);
@@ -1089,7 +1106,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
               <>
                 <dt>Board</dt>
                 <dd>
-                  <button type="button" className="create-link cr-focusable" onClick={() => navigate({ name: 'thread', threadId: board.id })}>
+                  <button type="button" className="create-link cr-focusable" onClick={() => navigate({ name: 'board', boardId: board.id })}>
                     {board.title}
                   </button>
                 </dd>
@@ -1265,7 +1282,7 @@ export function GenerationBatch({
   onEdit?: (item: MediaItem) => void;
   onChat: (item: MediaItem) => void;
 }) {
-  const board = thread.board ? thread : undefined;
+  const board = useApp((s) => boardOf(s, thread.boardId));
   const models = useMedia((s) => s.models);
   const [pinningAll, setPinningAll] = useState(false);
   const first = batch.items[0]!;
@@ -1281,7 +1298,7 @@ export function GenerationBatch({
   const unpinnedReady = ready.filter((i) => !pinnedByMedia.has(i.id));
   const pinnedCount = ready.length - unpinnedReady.length;
   const modelLabel = models?.image.find((m) => m.id === first.model)?.label ?? (first.kind === 'video' ? 'Gemini Omni' : first.model);
-  const canPin = Boolean(board && !board.archived);
+  const canPin = Boolean(board && board.closedAt === null);
   const made = first.kind === 'video' ? 'video' : 'image';
 
   const pinAll = async () => {
@@ -1389,7 +1406,7 @@ function GenTile({
   onEdit?: (item: MediaItem) => void;
   onChat: (item: MediaItem) => void;
 }) {
-  const board = thread.board ? thread : undefined;
+  const board = useApp((s) => boardOf(s, thread.boardId));
   const ready = item.status === 'ready';
   const video = item.kind === 'video';
   const poster = useMedia((s) => posterOf(item, s.items));

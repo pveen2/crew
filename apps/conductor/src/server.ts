@@ -8,7 +8,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DESIGN_LIMITS } from '@crew/protocol';
-import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
+import type { ClientMessage, CreateBoardRequest, CreateBoardThreadRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import { MediaError } from '@crew/kit/media';
 import { MAX_PIN_BYTES, MAX_VIDEO_PIN_BYTES, PIN_TYPES, Refused, normalizeMediaMime, type Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
@@ -494,22 +494,58 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         }
       }
 
-      // Boards (moodboards): POST /api/boards { title } makes one; POST /api/pins pins an image to one
-      // (or to a new one); POST /api/threads/<board>/unpin { file } takes a pin off.
-      if (a === 'boards' && req.method === 'POST' && !id) {
-        const body = await readJson<Partial<CreateBoardRequest>>(req);
-        return send(res, 200, await runtime.createBoard(String(body.title ?? ''), email));
-      }
-      // Closed boards (all of them, not only the newest Done threads): GET /api/boards?closed=1.
-      // Close board and Reopen board: POST /api/boards/<id>/close, POST /api/boards/<id>/reopen.
-      // A board never closes with Mark done (POST /api/threads/<id>/archive refuses it).
-      if (a === 'boards' && req.method === 'GET' && !id && url.searchParams.get('closed') === '1') {
-        return send(res, 200, { boards: runtime.closedBoards() });
-      }
-      if (a === 'boards' && req.method === 'POST' && id && (action === 'close' || action === 'reopen')) {
-        if (action === 'close') runtime.closeBoard(id, email);
-        else runtime.reopenBoard(id);
-        return send(res, 200, { ok: true });
+      // Boards (moodboards), objects of their own with threads started from them (a board is the whole team's):
+      //   GET  /api/boards[?closed=1]               open boards, or every closed one       { boards: Board[] }
+      //   POST /api/boards { title }                a new, empty board                      Board
+      //   GET  /api/boards/<id>                     the board, all its pins, its threads    BoardDetailResponse
+      //   POST /api/boards/<id>/title { title }     rename                                  Board
+      //   POST /api/boards/<id>/threads { text?, pins?, attachments?, model?, title? }      Thread
+      //   POST /api/boards/<id>/unpin { file }      take a pin off                          { board }
+      //   POST /api/boards/<id>/close | /reopen     Close board (its maker only, on a team server), Reopen board
+      // POST /api/pins pins an image to a board (or to a new one). Marking a board's thread done
+      // finishes that thread only.
+      if (a === 'boards') {
+        if (req.method === 'GET' && !id) return send(res, 200, { boards: runtime.boards({ closed: url.searchParams.get('closed') === '1' }) });
+        if (req.method === 'POST' && !id) {
+          const body = await readJson<Partial<CreateBoardRequest>>(req);
+          return send(res, 200, runtime.createBoard(String(body.title ?? ''), email));
+        }
+        if (req.method === 'GET' && id && !action) {
+          const detail = runtime.boardDetail(id);
+          return detail ? send(res, 200, detail) : send(res, 404, { error: 'No such board' });
+        }
+        if (req.method === 'POST' && id && action === 'title') {
+          const body = await readJson<{ title?: unknown }>(req);
+          return send(res, 200, runtime.renameBoard(id, String(body.title ?? '')));
+        }
+        if (req.method === 'POST' && id && action === 'threads') {
+          const body = await readJson<CreateBoardThreadRequest>(req);
+          let model: string | undefined;
+          try {
+            model = await runtime.checkThreadModel(body.model, undefined);
+          } catch (err) {
+            return send(res, 400, { error: (err as Error).message });
+          }
+          const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
+          return send(
+            res,
+            200,
+            await runtime.createBoardThread(
+              id,
+              { text: typeof body.text === 'string' ? body.text : '', uploads: body.attachments, pins: list(body.pins), model, title: typeof body.title === 'string' ? body.title : undefined, products: list(body.products), models: list(body.models) },
+              email,
+            ),
+          );
+        }
+        if (req.method === 'POST' && id && action === 'unpin') {
+          const body = await readJson<{ file?: unknown }>(req);
+          return send(res, 200, { board: runtime.unpin(id, String(body.file ?? '')) });
+        }
+        if (req.method === 'POST' && id && (action === 'close' || action === 'reopen')) {
+          if (action === 'close') runtime.closeBoard(id, email);
+          else runtime.reopenBoard(id);
+          return send(res, 200, { ok: true });
+        }
       }
       if (a === 'pins' && req.method === 'POST' && !id) {
         const ct = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
@@ -622,10 +658,6 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (req.method === 'POST' && id && action === 'leave') {
           if (!email) return send(res, 400, { error: 'Leaving needs a team server.' });
           return send(res, 200, { thread: runtime.leaveThread(id, email) });
-        }
-        if (req.method === 'POST' && id && action === 'unpin') {
-          const body = await readJson<{ file?: unknown }>(req);
-          return send(res, 200, { thread: runtime.unpin(id, String(body.file ?? '')) });
         }
         if (req.method === 'POST' && id && action === 'resume') {
           runtime.resumeThread(id);

@@ -138,9 +138,10 @@ function WebDoc({
 }) {
   const ref = useRef<WebviewElement>(null);
   const frameBox = useRef<HTMLDivElement>(null);
+  // A doc in a board's thread: Pin goes to that board first.
   const defaultBoard = useApp((s) => {
-    const t = s.threads[threadId];
-    return t?.board && !t.archived ? t.id : undefined;
+    const id = s.threads[threadId]?.boardId;
+    return id && s.boards[id] ? id : undefined;
   });
   const notes = usePageNotes({ view: ref, threadId, tabId: doc.id, sessionId: askSessionId, active: !hidden, onSent: onAsked });
   // Load the first URL once; later navigation is the page's own, and `content` only remembers it.

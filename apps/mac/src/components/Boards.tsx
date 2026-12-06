@@ -4,7 +4,7 @@
 import { displayBlob } from '../blob-url';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { AttachmentUpload, Pin, PinRequest, PinResponse, PinSource, Thread } from '@crew/protocol';
+import type { AttachmentUpload, Board, Pin, PinRequest, PinResponse, PinSource } from '@crew/protocol';
 import { ActionMenu, Button, Icon, IconButton, Modal, Panel, PanelHeader, Text, Tip, cx, toast, type ActionMenuItem } from '@crew/ui';
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input, InputGroup } from '@ui-sdk/react/input';
@@ -15,6 +15,7 @@ import {
   base64Blob,
   blobBase64,
   boardList,
+  boardPinsOf,
   clearPinPicks,
   createBoard,
   fetchWebMediaBlob,
@@ -24,20 +25,18 @@ import {
   normalizeMediaMime,
   openUrl,
   pinBlob,
-  pinFile,
   pinImage,
-  pinsOf,
-  renameThread,
+  renameBoard,
   togglePinPick,
   togglePreview,
   unpin,
   useApp,
   type PagePinEvent,
 } from '../store';
-import { addToDraft, pinSourceKey, shrinkImage, tagFileSource } from './attachments';
+import { shrinkImage } from './attachments';
 import { ImageLightbox } from './ImageZoom';
 import { loadMedia, mediaState, setBoardMode, useMedia } from '../media';
-import { closeWithUndo, reopen } from './common';
+import { closeBoardWithUndo, reopenBoardNow } from './common';
 import { TITLE_MAX } from './ThreadTitle';
 
 /** What gets pinned, without the board: a thread's file, a Create item, or raw bytes, and where it was. */
@@ -127,8 +126,8 @@ function PinMedia({
 }
 
 /** A board's newest pins as a small collage (up to four), or an empty tile. */
-export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board: Thread; size?: 'sm' | 'md' | 'lg' | 'xl'; surface?: 'sidebar' | 'surface' }) {
-  const cover = (board.pins?.cover ?? []).slice(0, 4);
+export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board: Board; size?: 'sm' | 'md' | 'lg' | 'xl'; surface?: 'sidebar' | 'surface' }) {
+  const cover = board.pins.cover.slice(0, 4);
   const countClass = cover.length > 0 ? `board-cover--n${cover.length}` : undefined;
   return (
     <span className={cx('board-cover', `board-cover--${size}`, surface === 'surface' && 'board-cover--surface', countClass)} aria-hidden>
@@ -304,13 +303,13 @@ export function PinButton({
   /** Open the board picker menu right away (e.g. triggered from the browser right-click menu). */
   initialMenuOpen?: boolean;
 }) {
-  const threads = useApp((s) => s.threads);
+  const open = useApp((s) => s.boards);
   const lastId = lastBoardId();
   const boards = useMemo(() => {
-    const list = boardList(threads);
+    const list = boardList(open);
     if (!defaultBoard) return list;
     return [...list].sort((a, b) => Number(b.id === defaultBoard) - Number(a.id === defaultBoard));
-  }, [threads, defaultBoard]);
+  }, [open, defaultBoard]);
   const primary = (defaultBoard ? boards.find((b) => b.id === defaultBoard) : undefined) ?? boards.find((b) => b.id === lastId);
   const [menuOpen, setMenuOpen] = useState(Boolean(initialMenuOpen));
   const [naming, setNaming] = useState(false);
@@ -336,7 +335,7 @@ export function PinButton({
         action: {
           label: 'Open',
           onAction: () => {
-            navigate({ name: 'thread', threadId: r.board.id });
+            navigate({ name: 'board', boardId: r.board.id });
             togglePreview(false);
           },
         },
@@ -932,7 +931,7 @@ export function WebPinLayer({
 // ---------------------------------------------------------------------------
 // The Boards tab in the sidebar (and folded rail peek)
 
-export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; selectedId?: string; onOpen: (id: string) => void }) {
+export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Board[]; selectedId?: string; onOpen: (id: string) => void }) {
   return (
     <section className="sidebar-group" aria-label="Boards" data-section="boards">
       {boards.length === 0 ? (
@@ -952,7 +951,7 @@ export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; 
             <BoardCover board={b} />
             <span className="board-row__text">
               <span className="board-row__title">{b.title}</span>
-              <span className="board-row__sub numeric">{pinCount(b.pins?.count ?? 0)}</span>
+              <span className="board-row__sub numeric">{pinCount(b.pins.count)}</span>
             </span>
           </button>
         ))
@@ -962,7 +961,7 @@ export function BoardsPanel({ boards, selectedId, onOpen }: { boards: Thread[]; 
 }
 
 /** A single board row inside the folded rail's light-surface HoverPeek card. */
-export function BoardPeekRow({ board, selected, onOpen }: { board: Thread; selected: boolean; onOpen: () => void }) {
+export function BoardPeekRow({ board, selected, onOpen }: { board: Board; selected: boolean; onOpen: () => void }) {
   return (
     <button
       type="button"
@@ -973,7 +972,7 @@ export function BoardPeekRow({ board, selected, onOpen }: { board: Thread; selec
       <BoardCover board={board} size="sm" surface="surface" />
       <span className="board-row__text">
         <span className="board-row__title">{board.title}</span>
-        <span className="board-row__sub numeric">{pinCount(board.pins?.count ?? 0)}</span>
+        <span className="board-row__sub numeric">{pinCount(board.pins.count)}</span>
       </span>
     </button>
   );
@@ -990,7 +989,7 @@ export function NewBoardButton() {
       trigger={<IconButton tone="dark" icon="plus" iconSize={14} label="New board" pressed={open} />}
       onDone={async (name) => {
         const b = await createBoard(name);
-        navigate({ name: 'thread', threadId: b.id });
+        navigate({ name: 'board', boardId: b.id });
       }}
     />
   );
@@ -1001,13 +1000,12 @@ export const pinCount = (n: number) => (n === 1 ? '1 pin' : `${n} pins`);
 /** A board's picks that are still on it: one a teammate took off meanwhile is no longer picked. */
 export function useLivePicks(boardId: string, active = true): string[] {
   const picks = useApp((s) => (active ? s.pinPicks[boardId] : undefined));
-  const hasPicks = Boolean(picks?.length);
-  const events = useApp((s) => (hasPicks ? s.details[boardId]?.events : undefined));
+  const pins = useApp((s) => boardPinsOf(s, boardId));
   return useMemo(() => {
     if (!picks?.length) return NO_PICKS;
-    const on = new Set(pinsOf(events).map((p) => p.file));
+    const on = new Set(pins.map((p) => p.file));
     return picks.filter((f) => on.has(f));
-  }, [picks, events]);
+  }, [picks, pins]);
 }
 const NO_PICKS: string[] = [];
 
@@ -1040,7 +1038,7 @@ const carriesMedia = (dt: DataTransfer | null) => {
  * Files and dropped web media pinned to a board, one after another (large images made smaller
  * first, as in a message). `adding` counts what is still on its way; a toast says how it went.
  */
-function useBoardUpload(board: Thread) {
+function useBoardUpload(board: Board) {
   const [adding, setAdding] = useState(0);
 
   const pinAll = async (items: { name: string; get: () => Promise<PinWhat> }[], problems: string[]) => {
@@ -1145,7 +1143,7 @@ function PasteToBoard({
   onAdd,
   onClose,
 }: {
-  board: Thread;
+  board: Board;
   files: File[];
   /** Pasted files a board cannot take (a HEIC, a PDF): said, not shown. */
   skipped: number;
@@ -1208,11 +1206,20 @@ function PasteToBoard({
 // ---------------------------------------------------------------------------
 // A board: its pins in a grid
 
-export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; chatShown: boolean; onToggleChat: () => void }) {
-  const events = useApp((s) => s.details[board.id]?.events);
-  const pins = pinsOf(events);
+export function BoardPage({
+  board,
+  chatShown,
+  onToggleChat,
+  onNewThread,
+}: {
+  board: Board;
+  chatShown: boolean;
+  onToggleChat: () => void;
+  /** The picked pins into a new thread: the side chat's empty composer, with them above it. */
+  onNewThread: () => void;
+}) {
+  const pins = useApp((s) => boardPinsOf(s, board.id));
   const picks = useLivePicks(board.id);
-  const [starting, setStarting] = useState(false);
   const canGenerate = useMedia((s) => Boolean(s.models?.image.length));
   useEffect(() => {
     if (!mediaState().models) void loadMedia('all');
@@ -1220,7 +1227,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
   const titleButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
   const { adding, addFiles, addDrop } = useBoardUpload(board);
-  const canAdd = !board.archived;
+  const canAdd = board.closedAt === null;
   // Files dragged over the board: it shows where they go. (Over the chat beside it, they go to its message.)
   const [dragOver, setDragOver] = useState(false);
   // Images pasted with ⌘V while the board (not a text field) has focus: previewed before they go on it.
@@ -1250,29 +1257,6 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
     if (!lost) return;
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.pane-board [data-chat-toggle]')?.focus());
   }, [chatShown]);
-
-  /**
-   * A new thread with the picked pins in New thread's message box, with the checks a pick there
-   * gets (too large is made smaller, at most 8 files), done before it opens.
-   */
-  const startThread = async () => {
-    const picked = pins.filter((p) => picks.includes(p.file));
-    if (!picked.length) return;
-    setStarting(true);
-    try {
-      const left = await addToDraft(
-        'new:',
-        await Promise.all(picked.map(async (p) => tagFileSource(await pinFile(board.id, p), pinSourceKey(board.id, p.file)))),
-      );
-      if (left) toast({ title: 'Not every pin came along', description: left });
-      clearPinPicks(board.id);
-      navigate({ name: 'new' });
-    } catch (err) {
-      toast.error({ title: 'Could not start a thread with these pins', description: (err as Error).message });
-    } finally {
-      setStarting(false);
-    }
-  };
 
   return (
     <Panel
@@ -1324,7 +1308,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
             title="Rename board"
             action="Save"
             suggest={board.title}
-            onDone={(name) => renameThread(board.id, name)}
+            onDone={(name) => renameBoard(board.id, name)}
           />
           <span className="board-head__count numeric">{adding ? `Adding ${adding}…` : pinCount(pins.length)}</span>
         </span>
@@ -1359,7 +1343,7 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
           <Button size="slim" variant="tertiary" onClick={() => clearPinPicks(board.id)}>
             Clear
           </Button>
-          {canGenerate && !board.archived && pins.some((p) => picks.includes(p.file) && !p.mime.startsWith('video/')) ? (
+          {canGenerate && canAdd && pins.some((p) => picks.includes(p.file) && !p.mime.startsWith('video/')) ? (
             <Button
               size="slim"
               icon="sparkle"
@@ -1372,9 +1356,11 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
               Generate from these
             </Button>
           ) : null}
-          <Button size="slim" variant="primary" disabled={starting} onClick={() => void startThread()}>
-            {starting ? 'Opening…' : `Start thread with ${picks.length}`}
-          </Button>
+          {canAdd ? (
+            <Button size="slim" variant="primary" onClick={onNewThread}>
+              {`New thread with ${picks.length}`}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {pasted ? <PasteToBoard board={board} files={pasted.files} skipped={pasted.skipped} onAdd={(files) => void addFiles(files)} onClose={() => setPasted(null)} /> : null}
@@ -1391,19 +1377,19 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
 }
 
 /** The board's ⋯: rename it, close it (with Undo), or open a closed one again. */
-function BoardMenu({ board, onRename }: { board: Thread; onRename: () => void }) {
-  const closing = useApp((s) => Boolean(s.closing[board.id]));
+function BoardMenu({ board, onRename }: { board: Board; onRename: () => void }) {
+  const closing = useApp((s) => Boolean(s.closingBoards[board.id]));
   // On a team server only whoever made the board closes it.
   const mayClose = useApp((s) => mayCloseBoard(board, s.me));
   const items: ActionMenuItem[] = [{ label: 'Rename', onSelect: onRename }];
   if (!closing) {
-    if (board.archived) items.push({ label: 'Reopen board', onSelect: () => reopen(board.id) });
-    else if (mayClose) items.push({ label: 'Close board', separated: true, onSelect: () => closeWithUndo(board.id) });
+    if (board.closedAt !== null) items.push({ label: 'Reopen board', onSelect: () => reopenBoardNow(board.id) });
+    else if (mayClose) items.push({ label: 'Close board', separated: true, onSelect: () => closeBoardWithUndo(board.id) });
   }
   return <ActionMenu label="Board actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label="Board actions" />} />;
 }
 
-function PinCard({ board, pin, picked }: { board: Thread; pin: Pin; picked: boolean }) {
+function PinCard({ board, pin, picked }: { board: Board; pin: Pin; picked: boolean }) {
   const video = pin.mime.startsWith('video/');
   const { src: fullSrc } = useAttachmentSrc(board.id, pin.file);
   const [viewing, setViewing] = useState(false);
@@ -1544,10 +1530,10 @@ function hostOf(url: string): string {
 
 /** The pins picked on a board, above its composer: they go along with the next message. */
 export function PickedPins({ board, imagesOnly = false }: { board: string; imagesOnly?: boolean }) {
-  const events = useApp((s) => s.details[board]?.events);
+  const all = useApp((s) => boardPinsOf(s, board));
   const picks = useLivePicks(board);
   if (!picks.length) return null;
-  const pins = pinsOf(events).filter((p) => picks.includes(p.file) && (!imagesOnly || !p.mime.startsWith('video/')));
+  const pins = all.filter((p) => picks.includes(p.file) && (!imagesOnly || !p.mime.startsWith('video/')));
   if (!pins.length) return null;
   return (
     <div className="attach-tray picked-pins" role="group" aria-label="Pins going along">
@@ -1571,12 +1557,11 @@ export function PinnableImage({ threadId, file, children }: { threadId: string; 
   const title = useApp((s) => (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.title);
   // Not in a DM: one click would copy a private image onto a board the whole team sees.
   const inDm = useApp((s) => Boolean(s.dms[threadId]) || s.view.name === 'dm');
-  // On a board, its pins (and images pinned from its own chat) are already there; a new upload can be pinned.
-  const pinned = useApp(
-    (s) =>
-      Boolean((s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.board) &&
-      pinsOf(s.details[threadId]?.events).some((p) => p.file === file || (p.source?.threadId === threadId && p.source.file === file)),
-  );
+  // In a board's thread, its pins (and images pinned from this thread) are already there; a new upload can be pinned.
+  const pinned = useApp((s) => {
+    const boardId = (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.boardId;
+    return Boolean(boardId) && boardPinsOf(s, boardId).some((p) => p.file === file || (p.source?.threadId === threadId && p.source.file === file));
+  });
   if (inDm || pinned) return <>{children}</>;
   return (
     <span className="pinnable">
