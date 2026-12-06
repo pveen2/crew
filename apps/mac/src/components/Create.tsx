@@ -817,7 +817,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const models = useMedia((s) => s.models);
   const people = useApp((s) => s.people);
   const me = useApp((s) => s.me);
-  const threads = useApp((s) => s.threads);
+  const board = useApp((s) => (item.boardId ? s.threads[item.boardId] : undefined));
   const now = useNow(60_000);
   const video = item.kind === 'video';
   const full = useFull(item.status === 'ready' ? item.id : undefined);
@@ -827,7 +827,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const [busy, setBusy] = useState('');
   const back = () => navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }) });
   const go = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }), item: to.id });
-  const ready = list.filter((i) => i.status === 'ready');
+  const ready = useMemo(() => list.filter((i) => i.status === 'ready'), [list]);
   const at = ready.findIndex((i) => i.id === item.id);
   const closeFullscreen = () => {
     setFullscreen(false);
@@ -840,18 +840,22 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   }, [fullscreen, video, item.status]);
 
   // ← and → step through the grid, Esc goes back to it.
+  const navRef = useRef({ ready, at, filter });
+  navRef.current = { ready, at, filter };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"]')) return;
-      if (e.key === 'ArrowLeft') go(ready[at - 1]);
-      else if (e.key === 'ArrowRight') go(ready[at + 1]);
-      else if (e.key === 'Escape') back();
+      const cur = navRef.current;
+      const step = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(cur.filter === 'all' ? {} : { filter: cur.filter }), item: to.id });
+      if (e.key === 'ArrowLeft') step(cur.ready[cur.at - 1]);
+      else if (e.key === 'ArrowRight') step(cur.ready[cur.at + 1]);
+      else if (e.key === 'Escape') navigate({ name: 'create', ...(cur.filter === 'all' ? {} : { filter: cur.filter }) });
       else return;
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   // Its versions: what it was made from, what was made with it, and those made alongside it.
   const versions = useMemo(() => {
@@ -924,7 +928,6 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
       navigate({ name: 'new' });
     });
 
-  const board = item.boardId ? threads[item.boardId] : undefined;
   const by = item.by && me ? (item.by === me.toLowerCase() ? 'You' : personName(item.by, people)) : null;
   const modelLabel = models?.image.find((m) => m.id === item.model)?.label ?? (video ? 'Gemini Omni' : item.model);
   return (

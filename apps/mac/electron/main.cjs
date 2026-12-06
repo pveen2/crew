@@ -13,15 +13,19 @@ const { setupPagePins } = require('./page-pins.cjs');
 // Comments on a page in the browser tab (page-notes.cjs), and image pinning for boards (page-pins.cjs).
 const pageNotes = setupPageNotes({ ipcMain, webContents });
 const pagePins = setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp });
-const { execFile, execFileSync, spawn } = require('node:child_process');
-const { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } = require('node:fs');
+const { execFile, spawn } = require('node:child_process');
+const { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, watch, writeFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
 const { lookup: dnsLookup } = require('node:dns');
 const { isIP } = require('node:net');
 const http = require('node:http');
 const https = require('node:https');
-const { brotliDecompressSync, gunzipSync, inflateSync } = require('node:zlib');
+const { promisify } = require('node:util');
+const { brotliDecompress, gunzip, inflate } = require('node:zlib');
+const gunzipAsync = promisify(gunzip);
+const inflateAsync = promisify(inflate);
+const brotliDecompressAsync = promisify(brotliDecompress);
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
@@ -63,11 +67,20 @@ function isAppUrl(raw) {
   }
 }
 
+let cachedSettings = null;
+let cachedSettingsMtime = -1;
 function readSettings() {
   try {
-    return existsSync(SETTINGS_FILE) ? JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')) : {};
+    const mtime = statSync(SETTINGS_FILE).mtimeMs;
+    if (cachedSettings && mtime === cachedSettingsMtime) return { ...cachedSettings };
+    const parsed = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8'));
+    cachedSettings = parsed && typeof parsed === 'object' ? parsed : {};
+    cachedSettingsMtime = mtime;
+    return { ...cachedSettings };
   } catch (err) {
-    console.error(`[crew] ${SETTINGS_FILE}: ${err.message}`);
+    if (err && err.code !== 'ENOENT') console.error(`[crew] ${SETTINGS_FILE}: ${err.message}`);
+    cachedSettings = {};
+    cachedSettingsMtime = -1;
     return {};
   }
 }
@@ -75,6 +88,12 @@ function readSettings() {
 function writeSettings(settings) {
   mkdirSync(CREW_HOME, { recursive: true });
   writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2) + '\n', { mode: 0o600 });
+  cachedSettings = { ...settings };
+  try {
+    cachedSettingsMtime = statSync(SETTINGS_FILE).mtimeMs;
+  } catch {
+    cachedSettingsMtime = -1;
+  }
 }
 
 function conductorInfo() {
@@ -112,22 +131,22 @@ function conductorRunning() {
 }
 
 /** PATH as a login shell sees it: Finder starts apps with a bare PATH, and the agent CLIs live in the owner's. */
-function loginPath() {
-  try {
-    const out = execFileSync(process.env.SHELL || '/bin/zsh', ['-lc', 'printf %s "$PATH"'], { encoding: 'utf8', timeout: 10_000 });
-    return out.split('\n').at(-1) || process.env.PATH;
-  } catch {
-    return process.env.PATH;
-  }
+let cachedPathPromise = null;
+function loginPathAsync() {
+  cachedPathPromise ??= new Promise((resolve) => {
+    execFile(process.env.SHELL || '/bin/zsh', ['-lc', 'printf %s "$PATH"'], { encoding: 'utf8', timeout: 10_000 }, (err, out) => {
+      resolve((!err && out ? out.split('\n').at(-1) : '') || process.env.PATH);
+    });
+  });
+  return cachedPathPromise;
 }
 
 const RUNTIME = join(process.resourcesPath || '', 'runtime');
-let cachedPath = null;
 const teams = createTeams({
   crewHome: CREW_HOME,
   readSettings,
   writeSettings,
-  env: () => ({ ...process.env, PATH: (cachedPath ??= loginPath()) }),
+  env: async () => ({ ...process.env, PATH: await loginPathAsync() }),
   exampleDir: join(RUNTIME, 'crew'),
 });
 
@@ -136,39 +155,68 @@ function ownsConductor() {
   return app.isPackaged && !process.env.CREW_CONDUCTOR_URL && !readSettings().conductorUrl;
 }
 
+/** Notify open app windows as soon as ~/.crew/conductor.json updates so the renderer connects immediately. */
+function watchConductorReady() {
+  try {
+    mkdirSync(CREW_HOME, { recursive: true });
+    let timer = null;
+    const watcher = watch(CREW_HOME, (_ev, filename) => {
+      if (filename && filename !== 'conductor.json') return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!conductorRunning()) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed() && isAppUrl(win.webContents.getURL())) win.webContents.send('crew:conductor-ready');
+        }
+      }, 40);
+    });
+    watcher.unref?.();
+  } catch {
+    /* fallback: renderer backoff still works */
+  }
+}
+
 let launchInFlight = null;
+let launchGeneration = 0;
 function startConductor() {
-  launchInFlight ??= launchConductor().finally(() => { launchInFlight = null; });
+  const generation = launchGeneration;
+  launchInFlight ??= launchConductor(generation).finally(() => {
+    if (generation === launchGeneration) launchInFlight = null;
+  });
   return launchInFlight;
 }
 
-async function launchConductor() {
+async function launchConductor(generation) {
   if (!ownsConductor() || conductorChild || conductorRunning()) return;
   const settings = readSettings();
   const logs = join(CREW_HOME, 'logs');
   mkdirSync(logs, { recursive: true });
   const team = teams.config();
-  // A GitHub team needs Crew's clone before the first start (later starts reuse it).
-  if (team.kind === 'github') {
-    try {
-      await teams.ensureClone(team);
-    } catch (err) {
-      console.error(`[crew] ${err.message}`);
-    }
-  }
-  if (conductorRunning()) return;
+  // Resolve login PATH asynchronously so we never block app.whenReady() or createWindow().
+  const [resolvedPath] = await Promise.all([
+    loginPathAsync(),
+    team.kind === 'github'
+      ? teams.ensureClone(team).catch((err) => {
+          console.error(`[crew] ${err.message}`);
+        })
+      : Promise.resolve(),
+  ]);
+  if (launchGeneration !== generation || !ownsConductor() || conductorRunning()) return;
   const log = openSync(join(logs, 'conductor.log'), 'a');
+  const cacheDir = join(CREW_HOME, 'node-compile-cache');
+  mkdirSync(cacheDir, { recursive: true });
   try {
     conductorChild = spawn(
       process.execPath,
-      ['--disable-warning=ExperimentalWarning', join(RUNTIME, 'apps', 'conductor', 'src', 'main.ts')],
+      ['--disable-warning=ExperimentalWarning', join(RUNTIME, 'apps', 'conductor', 'src', 'main.mjs')],
       {
         cwd: RUNTIME,
         env: {
           ...process.env,
           ...(settings.env && typeof settings.env === 'object' ? settings.env : {}),
           ELECTRON_RUN_AS_NODE: '1',
-          PATH: (cachedPath ??= loginPath()),
+          NODE_COMPILE_CACHE: cacheDir,
+          PATH: resolvedPath,
           CREW_TEAM_DIR: process.env.CREW_TEAM_DIR || teams.teamDir(team),
           // A GitHub team: the conductor keeps it on the branch's latest commit
           // (snapshots behind a symlink). Never a folder team or a CREW_TEAM_DIR
@@ -199,6 +247,8 @@ async function launchConductor() {
 
 /** Stops this app's conductor and waits for it (it stops running turns first; they can be resumed). */
 function stopConductor() {
+  launchGeneration++;
+  launchInFlight = null;
   const child = conductorChild;
   if (!child) return Promise.resolve();
   conductorChild = null;
@@ -215,6 +265,7 @@ async function restartConductor() {
 }
 
 app.on('before-quit', () => {
+  launchGeneration++;
   // The conductor stops its running turns on SIGTERM; they can be resumed later.
   conductorChild?.kill('SIGTERM');
 });
@@ -544,14 +595,14 @@ ipcMain.handle('crew:fetch-media', async (event, url) => {
     }
     chunks.push(chunk);
   }
-  // Asked for as is, but a server may still compress: undo it, within the same size limit.
+  // Asked for as is, but a server may still compress: undo it asynchronously, within the same size limit.
   let data = Buffer.concat(chunks);
   const encoding = String(res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
   if (encoding !== 'identity') {
     const opts = { maxOutputLength: maxBytes };
-    if (encoding === 'gzip' || encoding === 'x-gzip') data = gunzipSync(data, opts);
-    else if (encoding === 'deflate') data = inflateSync(data, opts);
-    else if (encoding === 'br') data = brotliDecompressSync(data, opts);
+    if (encoding === 'gzip' || encoding === 'x-gzip') data = await gunzipAsync(data, opts);
+    else if (encoding === 'deflate') data = await inflateAsync(data, opts);
+    else if (encoding === 'br') data = await brotliDecompressAsync(data, opts);
     else throw new Error(`The site sent it encoded as ${encoding}.`);
   }
   const fallbackName = mime.startsWith('video/') ? 'video' : 'image';
@@ -1055,14 +1106,19 @@ ipcMain.handle('crew:start-conductor', async (event) => {
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = 'system';
-  if (app.isPackaged) {
-    void startConductor().catch((err) => console.error('[crew] conductor:', err.message));
-    releaseUpdates.start();
-  }
   if (process.platform === 'darwin') app.dock?.setIcon(ICON);
   hardenBrowserSession();
   setMenu();
+  // Create the window first so first paint is never delayed by conductor boot or auto-updater init.
   createWindow();
+  watchConductorReady();
+  if (app.isPackaged) {
+    setImmediate(() => {
+      void startConductor().catch((err) => console.error('[crew] conductor:', err.message));
+    });
+    // Defer electron-updater require + network check until well after first paint.
+    setTimeout(() => releaseUpdates.start(), 6_000).unref();
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

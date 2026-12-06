@@ -3,10 +3,13 @@
 // ~/.crew/media, and told to the app as they change. On a team server they are the whole team's.
 // The API keys stay in the conductor's environment: agents never get them.
 
+import { execFile } from 'node:child_process';
+import { rm, stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
   ASPECT_RATIOS,
   IMAGE_SIZES,
@@ -160,10 +163,14 @@ const fail = (message: string): never => {
   throw new MediaError(message);
 };
 
+const resizeImage = promisify(execFile);
+type MediaFile = { mime: string; path: string; size: number; name: string };
+
 export class Media {
   private readonly db: DatabaseSync;
   private readonly deps: MediaDeps;
   private readonly dir: string;
+  private readonly thumbnails = new Map<string, Promise<MediaFile | undefined>>();
   private readonly queue: Job[] = [];
   private running = 0;
   /** Items being made right now: Cancel stops the provider call and frees the slot. */
@@ -249,13 +256,63 @@ export class Media {
     return r ? withPoster(this.db, toItem(r)) : undefined;
   }
 
-  /** A finished item's bytes. */
-  file(id: string): { mime: string; data: Buffer; name: string } | undefined {
+  /** A finished item's path on disk (for streaming HTTP responses without buffering into RAM). */
+  filePath(id: string): MediaFile | undefined {
     const r = this.one("SELECT file, mime FROM media WHERE id = ? AND deleted = 0 AND status = 'ready'", id);
     if (!r?.file) return undefined;
     const p = join(this.dir, r.file as string);
-    if (!existsSync(p)) return undefined;
-    return { mime: r.mime as string, data: readFileSync(p), name: r.file as string };
+    try {
+      const st = statSync(p);
+      if (!st.isFile()) return undefined;
+      return { mime: r.mime as string, path: p, size: st.size, name: r.file as string };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Generated files are immutable. Publish a complete thumbnail beside the source. */
+  async thumbnail(id: string): Promise<MediaFile | undefined> {
+    const source = this.filePath(id);
+    if (!source || !['image/jpeg', 'image/png', 'image/webp'].includes(source.mime) || source.size < 64 * 1024) return source;
+    const dest = source.path + '.preview.png';
+    const cached = await stat(dest).catch(() => undefined);
+    const preview = (size: number) => size < source.size ? { path: dest, size, mime: 'image/png', name: source.name + '.preview.png' } : source;
+    if (cached) return preview(cached.size);
+    const existing = this.thumbnails.get(id);
+    if (existing) return existing;
+    if (this.thumbnails.size >= 4) return source;
+    const work = (async () => {
+      const temp = dest + '.' + randomBytes(8).toString('hex') + '.png';
+      try {
+        if (process.platform === 'darwin') {
+          await resizeImage('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '720', source.path, '--out', temp], { timeout: 10000 });
+        } else {
+          const decoder = source.mime === 'image/png' ? 'png_pipe' : source.mime === 'image/webp' ? 'webp_pipe' : 'jpeg_pipe';
+          await resizeImage('ffmpeg', ['-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-f', decoder, '-i', source.path,
+            '-vf', 'scale=720:720:force_original_aspect_ratio=decrease', '-frames:v', '1', temp], { timeout: 10000 });
+        }
+        const { size } = await stat(temp);
+        if (!size) return source;
+        // Keep publication synchronous with remove(), which also removes this derivative.
+        if (!this.filePath(id)) return undefined;
+        renameSync(temp, dest);
+        return preview(size);
+      } catch {
+        return this.filePath(id);
+      } finally {
+        await rm(temp, { force: true });
+        this.thumbnails.delete(id);
+      }
+    })();
+    this.thumbnails.set(id, work);
+    return work;
+  }
+
+  /** A finished item's bytes. */
+  file(id: string): { mime: string; data: Buffer; name: string } | undefined {
+    const info = this.filePath(id);
+    if (!info) return undefined;
+    return { mime: info.mime, data: readFileSync(info.path), name: info.name };
   }
 
   // -------------------------------------------------------------------------
@@ -418,7 +475,11 @@ export class Media {
     if (!item) fail('No such image.');
     const r = this.one('SELECT file FROM media WHERE id = ?', id);
     this.db.prepare('UPDATE media SET deleted = 1, file = NULL WHERE id = ?').run(id);
-    if (r?.file) rmSync(join(this.dir, r.file as string), { force: true });
+    if (r?.file) {
+      const file = join(this.dir, r.file as string);
+      rmSync(file, { force: true });
+      rmSync(file + '.preview.png', { force: true });
+    }
     this.aborts.get(id)?.abort(new MediaError('Cancelled.'));
     // A waiting request with nothing left to make gives its place (and its images) back.
     const at = this.queue.findIndex((j) => j.id === item!.jobId);
@@ -695,11 +756,21 @@ export class Media {
     ).map((r) => withPoster(this.db, toItem(r)));
   }
 
+  private readonly statements = new Map<string, StatementSync>();
+  private statement(sql: string): StatementSync {
+    let st = this.statements.get(sql);
+    if (!st) {
+      if (this.statements.size >= 200) this.statements.clear();
+      st = this.db.prepare(sql);
+      this.statements.set(sql, st);
+    }
+    return st;
+  }
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.db.prepare(sql).all(...params) as Row[];
+    return this.statement(sql).all(...params) as Row[];
   }
   private one(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.db.prepare(sql).get(...params) as Row | undefined;
+    return this.statement(sql).get(...params) as Row | undefined;
   }
 }
 

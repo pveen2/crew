@@ -182,36 +182,37 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   // The view: moved by writing the transform, without a render; what is near the viewport follows a frame later.
 
   const nearFrame = useRef(0);
+  const lastCssZoom = useRef(-1);
   const updateNear = useCallback(() => {
-    cancelAnimationFrame(nearFrame.current);
+    if (nearFrame.current) return;
     nearFrame.current = requestAnimationFrame(() => {
+      nearFrame.current = 0;
       const vp = viewportRef.current;
-      if (!vp) return;
-      const size = { width: vp.clientWidth, height: vp.clientHeight };
-      // Once drawn a frame stays (its edits live in it); only frames never near the view wait.
-      setNear((was) => {
-        const next = new Set(was);
-        for (const f of framesRef.current) if (isNearView(f, view.current, size)) next.add(f.key);
-        return next.size === was.size ? was : next;
-      });
-    });
-  }, []);
-
-  const applyView = useCallback(
-    (next: View) => {
-      view.current = next;
-      views.set(id, next);
       const world = worldRef.current;
-      if (world) {
-        world.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
+      if (!vp || !world) return;
+      const next = view.current;
+      const size = { width: vp.clientWidth, height: vp.clientHeight };
+      world.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.zoom})`;
+      if (next.zoom !== lastCssZoom.current) {
+        lastCssZoom.current = next.zoom;
         world.style.setProperty('--zoom', String(next.zoom));
         world.style.setProperty('--inv', String(1 / next.zoom));
+        setZoom(next.zoom);
       }
-      setZoom(next.zoom);
-      updateNear();
-    },
-    [id, updateNear],
-  );
+      const visible = new Set(framesRef.current.filter((f) => isNearView(f, next, size)).map((f) => f.key));
+      setNear((was) => visible.size === was.size && [...visible].every((key) => was.has(key)) ? was : visible);
+    });
+  }, []);
+  useEffect(() => () => {
+    cancelAnimationFrame(nearFrame.current);
+    nearFrame.current = 0;
+  }, []);
+
+  const applyView = useCallback((next: View) => {
+    view.current = next;
+    views.set(id, next);
+    updateNear();
+  }, [id, updateNear]);
 
   const fit = useCallback(
     (box: Box) => {
@@ -949,26 +950,30 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
           </div>
         )}
         <div ref={worldRef} className="design-world">
-          {frames.map((f) => (
-            <FrameView
-              key={f.key}
-              frame={f}
-              kit={kit}
-              files={files}
-              at={placed(f)}
-              drawn={near.has(f.key)}
-              selected={selected.has(f.key)}
-              single={selected.size === 1}
-              editing={inner?.key === f.key && inner.editing}
-              renaming={renamingFrame === f.key}
-              grid={hasGrid && gridOn}
-              shown={shown.current}
-              onIframe={onIframe}
-              onLoad={onLoad}
-              onRename={setRenamingFrame}
-              onRenamed={renameFrame}
-            />
-          ))}
+          {frames.map((f) => {
+            const pos = placed(f);
+            return (
+              <FrameView
+                key={f.key}
+                frame={f}
+                kit={kit}
+                files={files}
+                x={pos.x}
+                y={pos.y}
+                drawn={near.has(f.key) || inner?.key === f.key || (moveBy !== null && selected.has(f.key))}
+                selected={selected.has(f.key)}
+                single={selected.size === 1}
+                editing={inner?.key === f.key && inner.editing}
+                renaming={renamingFrame === f.key}
+                grid={hasGrid && gridOn}
+                shown={shown.current}
+                onIframe={onIframe}
+                onLoad={onLoad}
+                onRename={setRenamingFrame}
+                onRenamed={renameFrame}
+              />
+            );
+          })}
           {selBox ? <SelectionBox box={selBox} /> : null}
           {guides.map((g, i) => (
             <span
@@ -1023,7 +1028,8 @@ const FrameView = memo(function FrameView({
   frame,
   kit,
   files,
-  at,
+  x,
+  y,
   drawn,
   selected,
   single,
@@ -1039,7 +1045,8 @@ const FrameView = memo(function FrameView({
   frame: DesignFrame;
   kit: DesignKit;
   files: Map<string, string> | null;
-  at: { x: number; y: number };
+  x: number;
+  y: number;
   /** Near the view once: its page is drawn (and stays). */
   drawn: boolean;
   selected: boolean;
@@ -1055,11 +1062,14 @@ const FrameView = memo(function FrameView({
   onRename: (key: string | null) => void;
   onRenamed: (key: string, title: string) => void;
 }) {
+  const iframeRef = useCallback((el: HTMLIFrameElement | null) => onIframe(frame.key, el), [frame.key, onIframe]);
+  const handleLoad = useCallback(() => onLoad(frame.key), [frame.key, onLoad]);
   // The page is built again only when the html changed from elsewhere (an agent, an undo, a
   // teammate), a file it names arrived (not while the owner types in it), or the kit changed. The owner's edits are in it already.
   // `rev` counts the builds: an undo can bring back exactly the page the frame was loaded with,
   // while the owner's typing is still in it; a new iframe then shows the page as it should be.
   const [page, setPage] = useState<{ srcDoc: string; missing: string[]; kit: string; rev: number } | null>(null);
+  if (!drawn && page) setPage(null);
   const ready = drawn && files !== null;
   const outdated =
     ready &&
@@ -1114,13 +1124,13 @@ const FrameView = memo(function FrameView({
     <div
       className={cx('design-frame', selected && 'is-selected')}
       data-frame={frame.key}
-      style={{ transform: `translate(${at.x}px, ${at.y}px)`, width: frame.width, height: frame.height, '--frame-width': frame.width } as CSSProperties}
+      style={{ transform: `translate(${x}px, ${y}px)`, width: frame.width, height: frame.height, '--frame-width': frame.width } as CSSProperties}
     >
       {label}
-      {page ? (
+      {drawn && page ? (
         <iframe
           key={page.rev}
-          ref={(el) => onIframe(frame.key, el)}
+          ref={iframeRef}
           className="design-frame__page"
           data-editing={editing || undefined}
           title={frame.title}
@@ -1131,7 +1141,7 @@ const FrameView = memo(function FrameView({
           width={frame.width}
           height={frame.height}
           tabIndex={-1}
-          onLoad={() => onLoad(frame.key)}
+          onLoad={handleLoad}
         />
       ) : (
         <div className="design-frame__stand-in" />

@@ -7,7 +7,7 @@
 // a local file would otherwise end up in the PNG; CSP does not govern navigation) and new windows.
 
 const { randomUUID } = require('node:crypto');
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -51,19 +51,40 @@ function renderDesignFrame(electron, html, width, height) {
   return run;
 }
 
-async function drawOne(electron, html, width, height) {
-  const { BrowserWindow, session } = electron;
-  const ses = session.fromPartition(DESIGN_EXPORT_PARTITION);
-  if (!guarded) {
-    guarded = true;
-    ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !exportRequestAllowed(details, currentPage) }));
-    ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+/** Pooled offscreen window reused across consecutive frame exports (idle-closed after 15s). */
+let pooledWin = null;
+let pooledCtor = null;
+let poolIdleTimer = null;
+
+function releasePooledWindow() {
+  if (poolIdleTimer) {
+    clearTimeout(poolIdleTimer);
+    poolIdleTimer = null;
   }
-  const page = html.replace(/<head>/i, `<head>${CSP}`);
-  // A folder of its own, so the name cannot be guessed or raced by another program on this Mac.
-  const dir = mkdtempSync(join(tmpdir(), 'crew-design-export-'));
-  const file = join(dir, `${randomUUID()}.html`);
-  writeFileSync(file, page, { mode: 0o600 });
+  const win = pooledWin;
+  pooledWin = null;
+  pooledCtor = null;
+  try {
+    if (win && (!win.isDestroyed || !win.isDestroyed())) win.destroy();
+  } catch {}
+}
+
+function schedulePoolCleanup() {
+  if (poolIdleTimer) clearTimeout(poolIdleTimer);
+  poolIdleTimer = setTimeout(releasePooledWindow, 15_000);
+  poolIdleTimer.unref?.();
+}
+
+function acquireWindow(BrowserWindow, width, height) {
+  if (poolIdleTimer) {
+    clearTimeout(poolIdleTimer);
+    poolIdleTimer = null;
+  }
+  if (pooledWin && pooledCtor === BrowserWindow && (!pooledWin.isDestroyed || !pooledWin.isDestroyed())) {
+    pooledWin.setContentSize(width, height);
+    return pooledWin;
+  }
+  releasePooledWindow();
   const win = new BrowserWindow({
     show: false,
     width,
@@ -80,9 +101,29 @@ async function drawOne(electron, html, width, height) {
   win.webContents.on('will-redirect', refuse);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-attach-webview', refuse);
+  win.webContents.setFrameRate(30);
+  pooledWin = win;
+  pooledCtor = BrowserWindow;
+  return win;
+}
+
+async function drawOne(electron, html, width, height) {
+  const { BrowserWindow, session } = electron;
+  const ses = session.fromPartition(DESIGN_EXPORT_PARTITION);
+  if (!guarded) {
+    guarded = true;
+    ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !exportRequestAllowed(details, currentPage) }));
+    ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  }
+  const page = html.replace(/<head>/i, `<head>${CSP}`);
+  // A folder of its own, so the name cannot be guessed or raced by another program on this Mac.
+  const dir = await mkdtemp(join(tmpdir(), 'crew-design-export-'));
+  const file = join(dir, `${randomUUID()}.html`);
+  await writeFile(file, page, { mode: 0o600 });
+  const win = acquireWindow(BrowserWindow, width, height);
   currentPage = pathToFileURL(file).href;
+  let failed = false;
   try {
-    win.webContents.setFrameRate(30);
     await win.loadFile(file);
     // Loaded: nothing else may come in as a page, not even this one again.
     currentPage = null;
@@ -90,7 +131,7 @@ async function drawOne(electron, html, width, height) {
     // window as much smaller, the page still lays out at the frame's size and one CSS pixel is one
     // pixel of the PNG.
     const dpr = Number(await win.webContents.executeJavaScript('devicePixelRatio', true)) || 1;
-    if (dpr !== 1) win.webContents.setZoomFactor(1 / dpr);
+    win.webContents.setZoomFactor(dpr !== 1 ? 1 / dpr : 1);
     win.setContentSize(Math.ceil(width / dpr), Math.ceil(height / dpr));
     // Fonts and images decoded, and a frame painted at the final size.
     // A frame that never paints (very tall pages can stall the offscreen compositor) still gets captured after a while.
@@ -107,10 +148,14 @@ async function drawOne(electron, html, width, height) {
     const size = image.getSize();
     if (size.width !== width || size.height !== height) image = image.resize({ width, height, quality: 'best' });
     return new Uint8Array(image.toPNG());
+  } catch (err) {
+    failed = true;
+    throw err;
   } finally {
     currentPage = null;
-    win.destroy();
-    rmSync(dir, { recursive: true, force: true });
+    if (failed) releasePooledWindow();
+    else schedulePoolCleanup();
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

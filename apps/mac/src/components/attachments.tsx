@@ -486,20 +486,35 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, video]);
 
+  const inlineVideoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = inlineVideoRef.current;
+    if (!v || !video || !url || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void v.play().catch(() => undefined);
+        else v.pause();
+      },
+      { rootMargin: '120px' },
+    );
+    io.observe(v);
+    return () => io.disconnect();
+  }, [video, url]);
+
   let body: ReactNode;
   if (failed) body = <span className="message-image-missing">{attachment.name} · Retry</span>;
   else if (!url) body = <span className="message-image-loading" />;
   else if (video)
     body = (
       <>
-        <video src={url} muted loop playsInline autoPlay aria-label={attachment.name} />
+        <video ref={inlineVideoRef} src={url} muted loop playsInline preload="metadata" aria-label={attachment.name} />
         <span className="pin-card__video-badge" aria-hidden>
           <Icon name="play" size={11} />
           Video
         </span>
       </>
     );
-  else body = <img src={url} alt={attachment.name} />;
+  else body = <img src={url} alt={attachment.name} loading="lazy" decoding="async" />;
 
   const image = (
     <button

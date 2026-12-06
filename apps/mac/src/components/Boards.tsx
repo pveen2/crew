@@ -72,8 +72,35 @@ function useAttachmentSrc(threadId: string, file: string | undefined): { src: st
   return { src: state.src, failed: state.failed };
 }
 
-function PinMedia({ threadId, pin, className }: { threadId: string; pin: Pick<Pin, 'file' | 'mime' | 'name'>; className?: string }) {
+function PinMedia({
+  threadId,
+  pin,
+  className,
+  autoPlay = true,
+}: {
+  threadId: string;
+  pin: Pick<Pin, 'file' | 'mime' | 'name'>;
+  className?: string;
+  autoPlay?: boolean;
+}) {
   const { src, failed } = useAttachmentSrc(threadId, pin.file);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const isVideo = pin.mime.startsWith('video/');
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !isVideo || !autoPlay) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((e) => e.isIntersecting);
+        if (visible) void v.play().catch(() => undefined);
+        else v.pause();
+      },
+      { rootMargin: '100px' },
+    );
+    io.observe(v);
+    return () => io.disconnect();
+  }, [isVideo, autoPlay, src]);
   if (failed) {
     return (
       <span className={cx('pin-media pin-media--missing', className)} role="img" aria-label={`${pin.name} could not be loaded`}>
@@ -82,8 +109,22 @@ function PinMedia({ threadId, pin, className }: { threadId: string; pin: Pick<Pi
     );
   }
   if (!src) return <span className={cx('pin-media pin-media--loading', className)} />;
-  if (pin.mime.startsWith('video/')) return <video className={cx('pin-media', className)} src={src} muted loop playsInline autoPlay aria-label={pin.name} />;
-  return <img className={cx('pin-media', className)} src={src} alt={pin.name} draggable={false} />;
+  if (isVideo) {
+    return (
+      <video
+        ref={videoRef}
+        className={cx('pin-media', className)}
+        src={src}
+        muted
+        loop={autoPlay}
+        playsInline
+        autoPlay={autoPlay}
+        preload="metadata"
+        aria-label={pin.name}
+      />
+    );
+  }
+  return <img className={cx('pin-media', className)} src={src} alt={pin.name} loading="lazy" decoding="async" draggable={false} />;
 }
 
 /** A board's newest pins as a small collage (up to four), or an empty tile. */
@@ -92,7 +133,7 @@ export function BoardCover({ board, size = 'md', surface = 'sidebar' }: { board:
   const countClass = cover.length > 0 ? `board-cover--n${cover.length}` : undefined;
   return (
     <span className={cx('board-cover', `board-cover--${size}`, surface === 'surface' && 'board-cover--surface', countClass)} aria-hidden>
-      {cover.length ? cover.map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} />) : <Icon name="pin" size={size === 'sm' ? 12 : size === 'xl' ? 16 : 14} />}
+      {cover.length ? cover.map((p) => <PinMedia key={p.file} threadId={board.id} pin={p} autoPlay={false} />) : <Icon name="pin" size={size === 'sm' ? 12 : size === 'xl' ? 16 : 14} />}
     </span>
   );
 }
@@ -959,9 +1000,10 @@ export function NewBoardButton() {
 export const pinCount = (n: number) => (n === 1 ? '1 pin' : `${n} pins`);
 
 /** A board's picks that are still on it: one a teammate took off meanwhile is no longer picked. */
-export function useLivePicks(boardId: string): string[] {
-  const picks = useApp((s) => s.pinPicks[boardId]);
-  const events = useApp((s) => s.details[boardId]?.events);
+export function useLivePicks(boardId: string, active = true): string[] {
+  const picks = useApp((s) => (active ? s.pinPicks[boardId] : undefined));
+  const hasPicks = Boolean(picks?.length);
+  const events = useApp((s) => (hasPicks ? s.details[boardId]?.events : undefined));
   return useMemo(() => {
     if (!picks?.length) return NO_PICKS;
     const on = new Set(pinsOf(events).map((p) => p.file));

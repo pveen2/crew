@@ -29,16 +29,18 @@ function createTeams({ crewHome, readSettings, writeSettings, env, exampleDir })
   const teamsDir = join(crewHome, 'teams');
   const snapshotsRoot = join(crewHome, 'team-snapshots');
 
-  const git = (cwd, args, timeout = 120_000) =>
-    new Promise((resolvePromise, reject) =>
+  const git = async (cwd, args, timeout = 120_000) => {
+    const gitEnv = await env();
+    return new Promise((resolvePromise, reject) =>
       execFile(
         'git',
         args,
         // No prompts: a missing sign-in fails with a message instead of hanging.
-        { cwd, timeout, env: { ...env(), GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 8 * 1024 * 1024 },
+        { cwd, timeout, env: { ...gitEnv, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 8 * 1024 * 1024 },
         (err, out, errOut) => (err ? reject(new Error((errOut || err.message).trim())) : resolvePromise(out.trim())),
       ),
     );
+  };
 
   function config() {
     const t = readSettings().team;

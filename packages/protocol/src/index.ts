@@ -1029,6 +1029,13 @@ export type ServerMessage =
    * Empty text: the draft is gone (the turn ended without that message).
    */
   | { kind: 'draft'; threadId: string; sessionId: string; text: string }
+  /**
+   * Incremental draft chunk for clients that opt in via `/ws?deltas=1`: appends `delta` to the
+   * current draft (or replaces it when `reset` is true; empty `delta` with `reset: true` clears it).
+   */
+  | { kind: 'draft_delta'; threadId: string; sessionId: string; delta: string; reset?: boolean }
+  /** Live agent activity snapshot (pushed on session/tool/turn changes so clients don't refetch /api/state). */
+  | { kind: 'activity'; activity: AgentActivity[] }
   /** A DM changed (made, or a new message): only to its people. */
   | { kind: 'dm'; dm: Dm }
   | { kind: 'dm_message'; message: DmMessage }

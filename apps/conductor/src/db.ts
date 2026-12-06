@@ -33,6 +33,11 @@ const HELD = `type = 'message' AND json_extract(body, '$.delivery') = 'held'`;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -64000;
+PRAGMA mmap_size = 268435456;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS threads (
@@ -486,9 +491,12 @@ export class Store {
       // Column already exists.
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS artifacts_shown ON artifacts(thread_id, shown_at)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS threads_dm_archived_updated ON threads(dm, archived, updated_at DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS sessions_status_updated ON sessions(status, updated_at DESC)');
     // A session's latest tool call or message (the "Using …" line of every working thread, on every
     // update) is read by session: without this it walks the whole events table backwards.
     this.db.exec('CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS events_thread_type ON events(thread_id, type, id)');
     // The messages an agent holds off on are few: found here instead of by reading every message of
     // the thread (once per thread, each time the app asks for its state). heldMessages() repeats this
     // WHERE word for word, which is what lets SQLite use it.
@@ -806,12 +814,37 @@ export class Store {
   }
   /** Someone's DMs, most recent first. Ones without a message yet are left out. */
   dmsOf(email: string): Dm[] {
-    return this.all(
-      `SELECT d.id FROM dms d JOIN dm_people p ON p.dm_id = d.id
-        WHERE p.email = ? AND EXISTS (SELECT 1 FROM dm_messages m WHERE m.dm_id = d.id)
+    const rows = this.all(
+      `SELECT d.id, d.created_at, d.updated_at,
+              m.by_email AS last_by, m.text AS last_text, m.ts AS last_ts
+         FROM dms d
+         JOIN dm_people p ON p.dm_id = d.id
+         JOIN dm_messages m ON m.id = (SELECT MAX(id) FROM dm_messages WHERE dm_id = d.id)
+        WHERE p.email = ?
         ORDER BY d.updated_at DESC`,
       email.toLowerCase(),
-    ).map((r) => this.dm(r.id as string)!);
+    );
+    if (!rows.length) return [];
+    const peopleByDm = new Map<string, string[]>();
+    for (const r of this.all(
+      'SELECT dm_id, email FROM dm_people WHERE dm_id IN (SELECT dm_id FROM dm_people WHERE email = ?) ORDER BY email',
+      email.toLowerCase(),
+    )) {
+      const dmId = r.dm_id as string;
+      const list = peopleByDm.get(dmId);
+      if (list) list.push(r.email as string);
+      else peopleByDm.set(dmId, [r.email as string]);
+    }
+    return rows.map((r) => {
+      const id = r.id as string;
+      return {
+        id,
+        people: peopleByDm.get(id) ?? [],
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+        last: { by: r.last_by as string, text: r.last_text as string, ts: Number(r.last_ts) },
+      };
+    });
   }
   /** A DM's messages, oldest first: the latest `limit`, or the ones before message `before`. */
   dmMessages(id: string, limit = 200, before = Number.MAX_SAFE_INTEGER): DmMessage[] {
@@ -823,8 +856,7 @@ export class Store {
     return r && toDmMessage(r);
   }
   insertDmMessage(m: Omit<DmMessage, 'id'>, clientId?: string): DmMessage {
-    const r = this.db
-      .prepare('INSERT INTO dm_messages (dm_id, by_email, text, attachments, ts, client_id) VALUES (?,?,?,?,?,?)')
+    const r = this.statement('INSERT INTO dm_messages (dm_id, by_email, text, attachments, ts, client_id) VALUES (?,?,?,?,?,?)')
       .run(m.dmId, m.by, m.text, m.attachments?.length ? JSON.stringify(m.attachments) : null, m.ts, clientId ?? null);
     this.run('UPDATE dms SET updated_at = MAX(updated_at, ?) WHERE id = ?', m.ts, m.dmId);
     return { ...m, id: Number(r.lastInsertRowid) };
@@ -846,6 +878,136 @@ export class Store {
   threads(): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
     // Old DM threads are left out: their messages moved to the DM tables.
     return this.all('SELECT * FROM threads WHERE dm = 0 ORDER BY updated_at DESC').map(toThread);
+  }
+  activeThreads(): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
+    return this.all('SELECT * FROM threads WHERE dm = 0 AND archived = 0 ORDER BY updated_at DESC').map(toThread);
+  }
+  recentDoneThreads(limit = 200): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
+    return this.all('SELECT * FROM threads WHERE dm = 0 AND archived = 1 ORDER BY updated_at DESC LIMIT ?', limit).map(toThread);
+  }
+
+  /**
+   * Batched metadata lookup for a list of threads (used by GET /api/state): replaces
+   * 6+ per-thread SQLite queries with a fixed handful of chunked IN queries.
+   */
+  batchThreadMeta(threads: Array<Omit<Thread, 'roles' | 'statusText' | 'usage'>>): {
+    sessions: Map<string, SessionRow[]>;
+    latestWork: Map<string, CrewEventBody>;
+    usage: Map<string, Usage>;
+    people: Map<string, string[]>;
+    left: Map<string, string[]>;
+    pins: Map<string, Pin[]>;
+    held: Map<string, CrewEvent[]>;
+  } {
+    const sessions = new Map<string, SessionRow[]>();
+    const latestWork = new Map<string, CrewEventBody>();
+    const usage = new Map<string, Usage>();
+    const people = new Map<string, string[]>();
+    const left = new Map<string, string[]>();
+    const pins = new Map<string, Pin[]>();
+    const held = new Map<string, CrewEvent[]>();
+    if (!threads.length) return { sessions, latestWork, usage, people, left, pins, held };
+
+    const CHUNK = 400;
+    const allIds = threads.map((t) => t.id);
+    const boardIds = threads.filter((t) => t.board).map((t) => t.id);
+    const idleThreads = threads.filter((t) => t.status === 'idle');
+    const idleRootByThread = new Map(idleThreads.map((t) => [t.id, t.rootSessionId]));
+
+    for (let i = 0; i < allIds.length; i += CHUNK) {
+      const chunk = allIds.slice(i, i + CHUNK);
+      const ph = chunk.map(() => '?').join(',');
+      for (const r of this.all(`SELECT s.*, CASE WHEN s.status = 'running' THEN
+          (SELECT body FROM events WHERE session_id = s.id AND type IN ('tool_call','subagent_started') ORDER BY id DESC LIMIT 1)
+          END AS last_work FROM sessions s WHERE thread_id IN (${ph}) ORDER BY created_at`, ...chunk)) {
+        const s = toSession(r);
+        if (r.last_work) latestWork.set(s.id, JSON.parse(r.last_work as string) as CrewEventBody);
+        const list = sessions.get(s.threadId);
+        if (list) list.push(s);
+        else sessions.set(s.threadId, [s]);
+      }
+      for (const r of this.all(
+        `SELECT thread_id, SUM(cost_usd) AS cost, SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+          SUM(CASE WHEN cost_usd IS NULL THEN COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) ELSE 0 END) AS unpriced
+         FROM turns WHERE thread_id IN (${ph}) GROUP BY thread_id`,
+        ...chunk,
+      )) {
+        usage.set(r.thread_id as string, {
+          costUsd: r.cost == null ? null : Number(r.cost),
+          inputTokens: Number(r.input ?? 0),
+          outputTokens: Number(r.output ?? 0),
+          unpricedTokens: Number(r.unpriced ?? 0),
+        });
+      }
+      for (const r of this.all(`SELECT thread_id, email FROM thread_people WHERE thread_id IN (${ph}) ORDER BY rowid`, ...chunk)) {
+        const tid = r.thread_id as string;
+        const list = people.get(tid);
+        if (list) list.push(r.email as string);
+        else people.set(tid, [r.email as string]);
+      }
+      for (const r of this.all(`SELECT thread_id, email FROM thread_left WHERE thread_id IN (${ph}) ORDER BY rowid`, ...chunk)) {
+        const tid = r.thread_id as string;
+        const list = left.get(tid);
+        if (list) list.push(r.email as string);
+        else left.set(tid, [r.email as string]);
+      }
+    }
+
+    for (let i = 0; i < boardIds.length; i += CHUNK) {
+      const chunk = boardIds.slice(i, i + CHUNK);
+      const ph = chunk.map(() => '?').join(',');
+      const byBoard = new Map<string, Map<string, Pin>>();
+      for (const r of this.all(`SELECT * FROM events WHERE thread_id IN (${ph}) AND type IN ('pin', 'unpin') ORDER BY id`, ...chunk)) {
+        const e = toEvent(r);
+        let map = byBoard.get(e.threadId);
+        if (!map) {
+          map = new Map();
+          byBoard.set(e.threadId, map);
+        }
+        if (e.type === 'pin') map.set(e.pin.file, e.pin);
+        else if (e.type === 'unpin') map.delete(e.file);
+      }
+      for (const [tid, map] of byBoard) pins.set(tid, [...map.values()]);
+    }
+
+    if (idleThreads.length) {
+      const idleIds = idleThreads.map((t) => t.id);
+      const rawHeld = new Map<string, CrewEvent[]>();
+      for (let i = 0; i < idleIds.length; i += CHUNK) {
+        const chunk = idleIds.slice(i, i + CHUNK);
+        const ph = chunk.map(() => '?').join(',');
+        for (const r of this.all(`SELECT * FROM events WHERE thread_id IN (${ph}) AND ${HELD} ORDER BY id`, ...chunk)) {
+          const e = toEvent(r);
+          if (e.sessionId !== idleRootByThread.get(e.threadId)) continue;
+          const list = rawHeld.get(e.threadId);
+          if (list) list.push(e);
+          else rawHeld.set(e.threadId, [e]);
+        }
+      }
+      if (rawHeld.size) {
+        const heldThreadIds = [...rawHeld.keys()];
+        for (let i = 0; i < heldThreadIds.length; i += CHUNK) {
+          const chunk = heldThreadIds.slice(i, i + CHUNK);
+          const ph = chunk.map(() => '?').join(',');
+          const lastDelivery = new Map<number, string>();
+          for (const r of this.all(`SELECT * FROM events WHERE thread_id IN (${ph}) AND type = 'message_delivery' ORDER BY id`, ...chunk)) {
+            const e = toEvent(r);
+            if (e.type === 'message_delivery' && e.sessionId === idleRootByThread.get(e.threadId)) {
+              lastDelivery.set(e.messageId, e.state);
+            }
+          }
+          for (const tid of chunk) {
+            const kept = (rawHeld.get(tid) ?? []).filter((e) => {
+              const st = lastDelivery.get(e.id);
+              return st === undefined || st === 'rehold';
+            });
+            if (kept.length) held.set(tid, kept);
+          }
+        }
+      }
+    }
+
+    return { sessions, latestWork, usage, people, left, pins, held };
   }
   setThreadTitle(id: string, title: string): Omit<Thread, 'roles' | 'statusText' | 'usage'> {
     const t = this.thread(id);
@@ -890,6 +1052,20 @@ export class Store {
   }
   sessionsOfThread(threadId: string): SessionRow[] {
     return this.all('SELECT * FROM sessions WHERE thread_id = ? ORDER BY created_at', threadId).map(toSession);
+  }
+  activeSessionDetails() {
+    return this.all(
+      `SELECT s.*, t.title,
+              (SELECT MAX(started_at) FROM turns WHERE session_id = s.id) AS since,
+              (SELECT body FROM events WHERE session_id = s.id AND type IN ('tool_call','message','subagent_started') ORDER BY id DESC LIMIT 1) AS last_event
+         FROM sessions s JOIN threads t ON t.id = s.thread_id
+        WHERE s.status IN ('running','queued','interrupted') ORDER BY s.updated_at DESC`,
+    ).map((r) => ({
+      session: toSession(r),
+      title: String(r.title),
+      since: Number(r.since ?? r.updated_at),
+      last: r.last_event ? JSON.parse(r.last_event as string) as CrewEventBody : undefined,
+    }));
   }
   sessionsWithStatus(...statuses: SessionStatus[]): SessionRow[] {
     return this.all(

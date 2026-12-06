@@ -55,19 +55,19 @@ let epoch = 0;
 const gone = new Set<string>();
 
 const listeners = new Set<() => void>();
+const subscribeMedia = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
 function set(patch: Partial<MediaState> | ((s: MediaState) => Partial<MediaState>)): void {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
   for (const l of listeners) l();
 }
 
 export function useMedia<T>(select: (s: MediaState) => T): T {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => select(state),
-  );
+  return useSyncExternalStore(subscribeMedia, () => select(state));
 }
 
 export const mediaState = () => state;
@@ -202,7 +202,14 @@ export function onMediaMessage(item: MediaItem, deleted: boolean): void {
     // A finished one never goes back to being made, and a deleted one never comes back (a late
     // answer to the request that started it).
     if (!deleted && (gone.has(item.id) || (was && was.status !== 'pending' && item.status === 'pending'))) return {};
-    if (deleted) gone.add(item.id);
+    if (deleted) {
+      gone.add(item.id);
+      const oldThumb = thumbs.get(item.id);
+      if (oldThumb) {
+        thumbs.delete(item.id);
+        void oldThumb.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
+      }
+    }
     if (was) tally(was, -1);
     if (deleted) {
       if (!was) tally(item, -1);
@@ -292,7 +299,38 @@ export function saveChoices(c: ComposerChoices): void {
 
 const THUMB_WIDTH = 720;
 const THUMB_CACHE = 'crew-media-previews-v1';
+const THUMBS_MAX = 200;
 const thumbs = new Map<string, Promise<string>>();
+let thumbCachePromise: Promise<Cache | null> | null = null;
+function openThumbCache(): Promise<Cache | null> {
+  if (thumbCachePromise) return thumbCachePromise;
+  thumbCachePromise = (async () => {
+    try {
+      return await caches.open(THUMB_CACHE);
+    } catch {
+      return null;
+    }
+  })();
+  return thumbCachePromise;
+}
+
+/** Limit concurrent 4K bitmap decodes + WebP encodes on the main thread. */
+let activeThumbJobs = 0;
+const MAX_THUMB_JOBS = 4;
+const thumbQueue: Array<() => void> = [];
+function runThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeThumbJobs++;
+      fn().then(resolve, reject).finally(() => {
+        activeThumbJobs--;
+        thumbQueue.shift()?.();
+      });
+    };
+    if (activeThumbJobs < MAX_THUMB_JOBS) start();
+    else thumbQueue.push(start);
+  });
+}
 
 /**
  * A small copy of an image as a blob: URL. Made once from the full image and kept in this
@@ -300,18 +338,24 @@ const thumbs = new Map<string, Promise<string>>();
  */
 export function mediaThumb(id: string): Promise<string> {
   let p = thumbs.get(id);
-  if (!p) {
-    p = (async () => {
-      const key = `https://previews.crew.invalid/${encodeURIComponent(conductorUrl())}/${id}`;
-      let cache: Cache | null = null;
+  if (p) {
+    thumbs.delete(id);
+    thumbs.set(id, p);
+    return p;
+  }
+  p = (async () => {
+    const key = `https://previews.crew.invalid/${encodeURIComponent(conductorUrl())}/${id}`;
+    const cache = await openThumbCache();
+    if (cache) {
       try {
-        cache = await caches.open(THUMB_CACHE);
         const hit = await cache.match(key);
         if (hit) return URL.createObjectURL(await hit.blob());
       } catch {
-        cache = null; // no Cache Storage here (an insecure origin): made again next time
+        /* fall through */
       }
-      const full = await fetchBlob(`/api/media/${encodeURIComponent(id)}/file`);
+    }
+    return runThumbSlot(async () => {
+      const full = await fetchBlob(`/api/media/${encodeURIComponent(id)}/file?preview=1`);
       if (!full.type.startsWith('image/')) throw new Error('Not an image');
       let small: Blob = full;
       try {
@@ -328,9 +372,15 @@ export function mediaThumb(id: string): Promise<string> {
       }
       await cache?.put(key, new Response(small, { headers: { 'content-type': small.type } })).catch(() => undefined);
       return URL.createObjectURL(small);
-    })();
-    p.catch(() => thumbs.delete(id));
-    thumbs.set(id, p);
+    });
+  })();
+  p.catch(() => thumbs.delete(id));
+  thumbs.set(id, p);
+  while (thumbs.size > THUMBS_MAX) {
+    const oldest = thumbs.entries().next().value;
+    if (!oldest) break;
+    thumbs.delete(oldest[0]);
+    void oldest[1].then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
 }

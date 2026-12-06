@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld('crewHost', {
     startConductor: () => ipcRenderer.invoke('crew:start-conductor'),
   }),
   conductorInfo: () => ipcRenderer.invoke('crew:info'),
+  onConductorReady: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('crew:conductor-ready', listener);
+    return () => ipcRenderer.removeListener('crew:conductor-ready', listener);
+  },
   reauth: () => ipcRenderer.invoke('crew:reauth'),
   updateCheck: () => ipcRenderer.invoke('crew:update-check'),
   updateCheckNow: () => ipcRenderer.invoke('crew:update-check-now'),

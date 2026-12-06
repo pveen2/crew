@@ -637,7 +637,7 @@ body,
 /* The hover box reaches past the text on the left, so the text lines up with the header. The heading
    moves, not the button: a negative margin on the button made the heading narrower than it, which
    cut the title short. */
-:has(> .thread-title__rename) {
+h1:has(> .thread-title__rename) {
   margin-left: calc(-1 * var(--cr-space-100));
 }
 .thread-title__rename:hover {
@@ -1796,8 +1796,7 @@ body,
   padding: 0 var(--cr-space-100);
   border: 1px solid var(--cr-color-border-subtle);
   border-radius: var(--cr-radius-full);
-  background: color-mix(in srgb, var(--cr-color-bg-surface) 92%, transparent);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--cr-color-bg-surface) 96%, transparent);
   box-shadow: var(--cr-shadow-overlay);
   color: var(--cr-color-text);
   cursor: default;

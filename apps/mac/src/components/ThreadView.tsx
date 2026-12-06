@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CrewEvent, DesignResponse, InboxItem, MediaItem, Session, TurnStatus, Usage } from '@crew/protocol';
 import {
   BlockStack,
@@ -59,6 +59,8 @@ import {
   clearPinPicks,
   threadIndex,
   useApp,
+  useDraftKey,
+  useDraftText,
   type ThreadData,
 } from '../store';
 import { isPhoneTouch } from '../swipe';
@@ -94,7 +96,6 @@ import {
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
 import { BoardPage, PickedPins, useLivePicks } from './Boards';
-import { DesignCanvas } from './DesignCanvas';
 import { DesignCard } from './Designs';
 import { BoardModeSwitch, GenerateComposer, GenerationBatch } from './Create';
 import { editInBoardComposer, loadThreadMedia, mediaFile, setBoardMode, threadMediaBatches, useMedia, type MediaBatch } from '../media';
@@ -104,6 +105,8 @@ import { ThreadTitle } from './ThreadTitle';
 import { FOCUS_COMPOSER, QuestionAnswer } from './QuestionAnswer';
 import { QUOTE_SELECTION, QuoteCards, SelectionReply, splitQuotes, withQuotes } from './SelectionReply';
 import { modelLabel } from '../models';
+
+const DesignCanvas = lazy(() => import('./DesignCanvas').then((m) => ({ default: m.DesignCanvas })));
 
 type Ev<T extends CrewEvent['type']> = Extract<CrewEvent, { type: T }>;
 
@@ -369,7 +372,7 @@ function SubagentRow({ threadId, info }: { threadId: string; info: SubagentInfo 
   const label = useRoleLabel(start.role);
   const labels = useRoleLabels();
   const [open, setOpen] = useState(false);
-  const now = useNow(1000, !open);
+  const now = useNow(1000, status === 'running');
   const showSpend = useApp((s) => s.showSpend);
   const waiting = useApp((s) => Object.values(s.inbox).some((i) => i.kind === 'approval' && i.sessionId === start.childSessionId));
 
@@ -812,7 +815,13 @@ function deliveryOf(event: Ev<'message'>, events: CrewEvent[], session: Session 
   let mode = event.delivery;
   let turnId = event.turnId;
   let turnDone: TurnStatus | null = null;
-  for (const e of events) {
+  const index = threadIndex(events);
+  const updates = index.deliveries.get(event.id) ?? [];
+  const turns = new Set([turnId]);
+  for (const update of updates) if (update.nextTurnId) turns.add(update.nextTurnId);
+  const relevant: CrewEvent[] = [...updates];
+  for (const id of turns) relevant.push(...(index.deliveryTurns.get(id) ?? []));
+  for (const e of relevant.sort((a, b) => a.id - b.id)) {
     if (e.id <= event.id || e.sessionId !== event.sessionId) continue;
     if (e.type === 'message_delivery' && e.messageId === event.id) {
       if (e.state === 'read') return { ...info, landedAt: e.id };
@@ -1106,7 +1115,7 @@ const EventRow = memo(function EventRow({
  * message takes the draft's place under the same key: one element, nothing jumps or remounts.
  */
 const AgentMessage = memo(function AgentMessage({ text, streamKey, draftOf }: { text?: string; streamKey?: string; draftOf?: string }) {
-  const live = useApp((s) => (draftOf ? s.drafts[draftOf]?.text : undefined));
+  const live = useDraftText(draftOf);
   return <AgentMarkdown text={live ?? text ?? ''} streamKey={streamKey} streaming={draftOf !== undefined} />;
 });
 
@@ -1212,9 +1221,6 @@ const itemTimestamp = (item: Item): number =>
  */
 const composerDrafts = new Map<string, { text: string; files: File[]; quotes?: string[] }>();
 
-/** No pins picked (a stable empty list, so the composer does not re-render for nothing). */
-const NO_PICKS: string[] = [];
-
 /**
  * Not given the thread's events (the lines above the box read those themselves): the box does
  * not render again for every step an agent takes while you type.
@@ -1248,8 +1254,7 @@ const ThreadComposer = memo(function ThreadComposer({
   const [error, setError] = useState('');
   // On a board, the pins picked in its grid go along with the message (to the lead).
   const onBoard = useApp((s) => Boolean((s.threads[threadId] ?? s.details[threadId]?.thread)?.board)) && session.depth === 0;
-  const livePicks = useLivePicks(threadId);
-  const picks = onBoard ? livePicks : NO_PICKS;
+  const picks = useLivePicks(threadId, onBoard);
   // A board's chat can also make images (Create), with the picked pins as references.
   const canGenerate = useMedia((s) => Boolean(s.models?.image.length)) && onBoard;
   const boardMode = useMedia((s) => s.boardMode[threadId] ?? 'chat');
@@ -1615,9 +1620,9 @@ function HeldLine({ threadId, session, label }: { threadId: string; session: Ses
  */
 function useVisibleDraft(session: Session | undefined, events: CrewEvent[] | undefined): string | null {
   // Its key only (the same for as long as it is written): the text is read by the message itself.
-  const draft = useApp((s) => (session ? s.drafts[session.id]?.key : undefined));
+  const draft = useDraftKey(session?.id);
   const restates = useMemo(() => {
-    if (!events || !session) return false;
+    if (!draft || !events || !session) return false;
     // The same events and rule as buildItems: the last of these decides.
     const chat = chatEvents(events, session);
     const currentTurn = threadIndex(events).lastTurnStarted.get(session.id)?.turnId;
@@ -1629,7 +1634,7 @@ function useVisibleDraft(session: Session | undefined, events: CrewEvent[] | und
       if (e.type === 'tool_call' || (e.type === 'message' && e.role === 'user')) return false;
     }
     return false;
-  }, [events, session]);
+  }, [draft, events, session]);
   return draft && !restates ? draft : null;
 }
 
@@ -1848,6 +1853,40 @@ function placeRow(el: HTMLElement, p: ChatPlace): Element | undefined {
   return kids[p.index];
 }
 
+/** Isolated 30s relative timestamp so ThreadView itself does not re-render every 30s. */
+function ThreadMetaBadge({
+  createdAt,
+  starter,
+  benched,
+  labels,
+  showSpend,
+  usage,
+}: {
+  createdAt: number;
+  starter: string | null;
+  benched?: string[];
+  labels: Record<string, string>;
+  showSpend: boolean;
+  usage: Usage;
+}) {
+  const now = useNow(30_000);
+  const spent = showSpend ? usageLabel(usage) : '';
+  return (
+    <Tip
+      content={[
+        starter ? `Started by ${starter}` : '',
+        `Started ${ago(createdAt, now)}`,
+        benched?.length ? `Without ${formatList(benched.map((r) => roleLabel(labels, r)))}` : '',
+        spent ? usageTitle(usage) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+    >
+      <span className="header-meta phone-hide numeric">{spent || ago(createdAt, now)}</span>
+    </Tip>
+  );
+}
+
 export function ThreadView({ threadId, sessionId, design }: { threadId: string; sessionId?: string; /** Open on this design (its artboard), the chat beside it when asked. */ design?: DesignResponse }) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   /** Marked done, its Undo moment still running. */
@@ -1860,13 +1899,14 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const jumping = useRef(false);
+  const placeSaveTimer = useRef<number | undefined>(undefined);
   const [showJump, setShowJump] = useState(false);
   // The lead's chat is the same with or without its id in the route.
   const placeKey = `${threadId}:${sessionId && sessionId !== thread?.rootSessionId ? sessionId : ''}`;
-  const now = useNow(30_000);
   const labels = useRoleLabels();
   const me = useApp((s) => s.me);
   const starter = usePersonName(me && thread?.createdBy && !sameEmail(thread.createdBy, me) ? thread.createdBy : null);
+  useEffect(() => () => window.clearTimeout(placeSaveTimer.current), []);
 
   const rootId = thread?.rootSessionId ?? '';
   const session = data?.sessions[sessionId ?? rootId];
@@ -2208,7 +2248,18 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
           stick.current = dist < 80;
           setShowJump(dist > 180);
           // The chat beside a doc is narrower: only the full chat's place counts.
-          if (!reading) chatPlaces.set(placeKey, chatPlace(el, stick.current));
+          // When stuck at the bottom, restore already scrolls to bottom without measuring rows;
+          // when scrolled up, debounce chatPlace() so scrolling never thrashes layout or textContent.
+          if (!reading) {
+            window.clearTimeout(placeSaveTimer.current);
+            if (stick.current) {
+              chatPlaces.delete(placeKey);
+            } else {
+              placeSaveTimer.current = window.setTimeout(() => {
+                if (scroller.current && !stick.current) chatPlaces.set(placeKey, chatPlace(scroller.current, false));
+              }, 150);
+            }
+          }
         }}
       >
         <SelectionReply threadId={threadId} scroller={scroller} />
@@ -2335,20 +2386,14 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
           </span>
         </Tip>
       ) : null}
-      <Tip
-        content={[
-          starter ? `Started by ${starter}` : '',
-          `Started ${ago(thread.createdAt, now)}`,
-          thread.benched?.length ? `Without ${formatList(thread.benched.map((r) => roleLabel(labels, r)))}` : '',
-          showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')}
-      >
-        <span className="header-meta phone-hide numeric">
-          {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
-        </span>
-      </Tip>
+      <ThreadMetaBadge
+        createdAt={thread.createdAt}
+        starter={starter}
+        benched={thread.benched}
+        labels={labels}
+        showSpend={showSpend}
+        usage={thread.usage}
+      />
       {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
       <span className="header-faces face-pile phone-hide" role="group" aria-label="In this thread">
         {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}

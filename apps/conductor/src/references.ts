@@ -3,7 +3,7 @@
 // Create (image generation) and by chat (@handle / @slug tagging).
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { MediaError, type ImageRef, type ProductPromptCard } from '@crew/kit/media';
@@ -135,12 +135,23 @@ export class References {
     return r ? toModelRef(r) : undefined;
   }
 
-  modelFile(id: string): { mime: string; data: Buffer; name: string } | undefined {
+  modelFilePath(id: string): { mime: string; path: string; size: number; name: string } | undefined {
     const r = this.db.prepare('SELECT file, mime FROM model_references WHERE id = ? AND deleted = 0').get(id) as Row | undefined;
     if (!r?.file) return undefined;
     const p = join(this.dir, r.file as string);
-    if (!existsSync(p)) return undefined;
-    return { mime: r.mime as string, data: readFileSync(p), name: r.file as string };
+    try {
+      const st = statSync(p);
+      if (!st.isFile()) return undefined;
+      return { mime: r.mime as string, path: p, size: st.size, name: r.file as string };
+    } catch {
+      return undefined;
+    }
+  }
+
+  modelFile(id: string): { mime: string; data: Buffer; name: string } | undefined {
+    const info = this.modelFilePath(id);
+    if (!info) return undefined;
+    return { mime: info.mime, data: readFileSync(info.path), name: info.name };
   }
 
   createModel(req: CreateModelReferenceRequest, by: string | null): ModelReference {

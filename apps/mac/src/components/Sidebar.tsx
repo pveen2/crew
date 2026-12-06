@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Thread } from '@crew/protocol';
 import { Button, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
 import {
@@ -23,10 +23,12 @@ import {
 import { offerMacApp } from '../macApp';
 import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 import { NewBoardButton } from './Boards';
-import { BoardsSidebar } from './BoardsView';
-import { DesignsSidebar, NewDesignButton } from './Designs';
-import { CreateSidebar } from './Create';
-import { DocsSidebar } from './DocsView';
+
+const BoardsSidebar = lazy(() => import('./BoardsView').then((m) => ({ default: m.BoardsSidebar })));
+const DesignsSidebar = lazy(() => import('./Designs').then((m) => ({ default: m.DesignsSidebar })));
+const NewDesignButton = lazy(() => import('./Designs').then((m) => ({ default: m.NewDesignButton })));
+const CreateSidebar = lazy(() => import('./Create').then((m) => ({ default: m.CreateSidebar })));
+const DocsSidebar = lazy(() => import('./DocsView').then((m) => ({ default: m.DocsSidebar })));
 
 /** A phone-sized window (see isPhone): the sidebar is a drawer there, always the full one. */
 const useNarrow = useIsPhone;
@@ -285,8 +287,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     for (const a of activity) if (a.status === 'running') m.set(a.threadId, Math.min(m.get(a.threadId) ?? Infinity, a.since));
     return m;
   }, [activity]);
-  // Only tick every second while at least one thread is actively working.
-  const now = useNow(1000, runningSince.size > 0);
 
   // Another thread opens the way it was left (its doc, or its chat). The thread you are in, or one that
   // waits on you (its question is in the chat): its chat.
@@ -423,7 +423,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         strong
         unread={items.some((i) => !inboxRead[i.id]) || (thread ? threadUnread(thread, threadSeen, me) : false)}
         since={runningSince.get(threadId)}
-        now={now}
         me={me}
         showSpend={showSpend}
         selected={selected(threadId)}
@@ -448,7 +447,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
         statusTone={doneUnread ? 'done' : undefined}
         unread={unread}
         since={runningSince.get(t.id)}
-        now={now}
         me={me}
         showSpend={showSpend}
         selected={selected(t.id)}
@@ -652,7 +650,7 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           ) : displayedTab === 'designs' ? (
             <>
               <span className="cr-spacer" />
-              <NewDesignButton />
+              <Suspense fallback={null}><NewDesignButton /></Suspense>
             </>
           ) : displayedTab === 'create' ? (
             <>
@@ -692,13 +690,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           {displayedTab === 'people' ? (
             <People onSelect={closePeekNow} />
           ) : displayedTab === 'boards' ? (
-            <BoardsSidebar onSelect={closePeekNow} />
+            <Suspense fallback={null}><BoardsSidebar onSelect={closePeekNow} /></Suspense>
           ) : displayedTab === 'designs' ? (
-            <DesignsSidebar onSelect={closePeekNow} />
+            <Suspense fallback={null}><DesignsSidebar onSelect={closePeekNow} /></Suspense>
           ) : displayedTab === 'create' ? (
-            <CreateSidebar onSelect={closePeekNow} />
+            <Suspense fallback={null}><CreateSidebar onSelect={closePeekNow} /></Suspense>
           ) : displayedTab === 'docs' ? (
-            <DocsSidebar onSelect={closePeekNow} />
+            <Suspense fallback={null}><DocsSidebar onSelect={closePeekNow} /></Suspense>
           ) : (
             <section className="sidebar-group" aria-label="Threads" data-section="threads">
               {waiting.map(waitingRow)}
@@ -824,11 +822,17 @@ function UpdateButton({ info }: { info: UpdateInfo }) {
   );
 }
 
+/** Isolated 1s spinner label so only actively running rows tick, not the entire Sidebar. */
+function WorkingSpinner({ since }: { since: number }) {
+  const now = useNow(1000, true);
+  return <Spinner size={11} label={`Working ${age(since, now)}`} />;
+}
+
 /**
  * A thread in the list: its title and when; under it what is happening (or what it asks of you)
  * and what it spent; on the right the agents in it, and who started it when that is someone else.
  */
-function ThreadRow({
+const ThreadRow = memo(function ThreadRow({
   surface,
   title,
   thread,
@@ -837,7 +841,6 @@ function ThreadRow({
   strong,
   unread,
   since,
-  now,
   me,
   showSpend,
   selected,
@@ -852,7 +855,6 @@ function ThreadRow({
   strong?: boolean;
   unread?: boolean;
   since?: number;
-  now: number;
   me: string | null;
   showSpend: boolean;
   selected: boolean;
@@ -894,7 +896,7 @@ function ThreadRow({
       meta={
         since !== undefined || faces ? (
           <>
-            {since !== undefined ? <Spinner size={11} label={`Working ${age(since, now)}`} /> : null}
+            {since !== undefined ? <WorkingSpinner since={since} /> : null}
             {faces}
           </>
         ) : undefined
@@ -914,7 +916,7 @@ function ThreadRow({
       }
     />
   );
-}
+});
 
 /** Direct messages (team server), the panel's Chats list: one row per conversation, laid out like a thread, bold while unread. */
 function People({ onSelect }: { onSelect?: () => void }) {

@@ -40,6 +40,12 @@ let state: ReferencesState = {
 let epoch = 0;
 const goneModels = new Set<string>();
 const listeners = new Set<() => void>();
+const subscribeReferences = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
 
 function set(patch: Partial<ReferencesState> | ((s: ReferencesState) => Partial<ReferencesState>)): void {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
@@ -47,13 +53,7 @@ function set(patch: Partial<ReferencesState> | ((s: ReferencesState) => Partial<
 }
 
 export function useReferences<T>(select: (s: ReferencesState) => T): T {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => select(state),
-  );
+  return useSyncExternalStore(subscribeReferences, () => select(state));
 }
 
 export const referencesState = () => state;
@@ -152,40 +152,63 @@ export function pickReferenceForCreate(pick: { kind: 'product' | 'model'; id: st
 // Previews (cached blob URLs for saved models, sized CDN URLs for Shopify products)
 
 const MODEL_THUMB_CACHE = 'crew-model-previews-v1';
+const MODEL_THUMBS_MAX = 120;
 const modelThumbs = new Map<string, Promise<string>>();
+let modelCachePromise: Promise<Cache | null> | null = null;
+function openModelCache(): Promise<Cache | null> {
+  if (modelCachePromise) return modelCachePromise;
+  modelCachePromise = (async () => {
+    try {
+      return await caches.open(MODEL_THUMB_CACHE);
+    } catch {
+      return null;
+    }
+  })();
+  return modelCachePromise;
+}
 
 export function modelThumb(id: string): Promise<string> {
   let p = modelThumbs.get(id);
-  if (!p) {
-    p = (async () => {
-      const key = `https://model-previews.crew.invalid/${encodeURIComponent(conductorUrl())}/${id}`;
-      let cache: Cache | null = null;
+  if (p) {
+    modelThumbs.delete(id);
+    modelThumbs.set(id, p);
+    return p;
+  }
+  p = (async () => {
+    const key = `https://model-previews.crew.invalid/${encodeURIComponent(conductorUrl())}/${id}`;
+    const cache = await openModelCache();
+    if (cache) {
       try {
-        cache = await caches.open(MODEL_THUMB_CACHE);
         const hit = await cache.match(key);
         if (hit) return URL.createObjectURL(await hit.blob());
       } catch {
-        cache = null;
+        /* fall through */
       }
-      const full = await fetchBlob(`/api/models/${encodeURIComponent(id)}/file`);
-      let small: Blob = full;
-      try {
-        const bmp = await createImageBitmap(full);
-        if (bmp.width > 720) {
-          const h = Math.round((bmp.height * 720) / bmp.width);
-          const canvas = new OffscreenCanvas(720, h);
-          canvas.getContext('2d')!.drawImage(bmp, 0, 0, 720, h);
-          small = await canvas.convertToBlob({ type: 'image/webp', quality: 0.86 });
-        }
-        bmp.close();
-      } catch {
-        /* use original blob */
+    }
+    const full = await fetchBlob(`/api/models/${encodeURIComponent(id)}/file`);
+    let small: Blob = full;
+    try {
+      const bmp = await createImageBitmap(full);
+      if (bmp.width > 720) {
+        const h = Math.round((bmp.height * 720) / bmp.width);
+        const canvas = new OffscreenCanvas(720, h);
+        canvas.getContext('2d')!.drawImage(bmp, 0, 0, 720, h);
+        small = await canvas.convertToBlob({ type: 'image/webp', quality: 0.86 });
       }
-      await cache?.put(key, new Response(small, { headers: { 'content-type': small.type } })).catch(() => undefined);
-      return URL.createObjectURL(small);
-    })();
-    p.catch(() => modelThumbs.delete(id));
-    modelThumbs.set(id, p);
+      bmp.close();
+    } catch {
+      /* use original blob */
+    }
+    await cache?.put(key, new Response(small, { headers: { 'content-type': small.type } })).catch(() => undefined);
+    return URL.createObjectURL(small);
+  })();
+  p.catch(() => modelThumbs.delete(id));
+  modelThumbs.set(id, p);
+  while (modelThumbs.size > MODEL_THUMBS_MAX) {
+    const oldest = modelThumbs.entries().next().value;
+    if (!oldest) break;
+    modelThumbs.delete(oldest[0]);
+    void oldest[1].then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
 }
