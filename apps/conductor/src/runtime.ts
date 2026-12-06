@@ -59,6 +59,7 @@ import { DESIGN_TOOLS, designGuide, designToolClashes, runDesignTool } from './d
 import { renderQueued } from './design-render.ts';
 import { OutsideImageNames, WebImages } from './design-images.ts';
 import { loadDesignKit, type LoadedDesignKit } from '@crew/sdk/design-kit';
+import { teamSnapshotRoot } from './team-sync.ts';
 import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
@@ -672,9 +673,12 @@ export class Runtime {
     });
   }
 
-  /** The team's design kit as it is now (its design/ folder; a new snapshot of the team brings a new kit). */
+  /**
+   * The team's design kit as it is now (its design/ folder; a new snapshot of the team brings a new
+   * kit). A snapshot has no .git: its folder is where the kit's files may come from.
+   */
   designKit(): LoadedDesignKit {
-    return loadDesignKit(TEAM_ROOT);
+    return loadDesignKit(TEAM_ROOT, { root: teamSnapshotRoot() });
   }
 
   // -------------------------------------------------------------------------

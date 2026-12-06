@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { designFrameDocument, designRefs, resolveDesignRefs, type DesignSummary } from '@crew/protocol';
-import { defaultKit } from '@crew/sdk/design-kit';
+import { defaultKit, loadDesignKit } from '@crew/sdk/design-kit';
 import { DESIGN_TOOLS, designGuide, designToolClashes, frameToPage, pageMeta, pageToFrameHtml, runDesignTool, withoutScripts, type DesignToolDeps } from './design-tools.ts';
 import { Store } from './db.ts';
 import { Designs } from './designs.ts';
@@ -321,6 +321,37 @@ describe('Design tools', () => {
       assert.deepEqual(inline.json.frames.map((f: { key: string; html: string }) => [f.key, f.html]), [['b', '<p>owner b</p>']]);
       await s.run('put_design_frames', { design: id, frames: [frame('b', '<p>agent b</p>')] });
       await assert.rejects(s.run('get_design', { design: id, keys: ['nope'] }), /No frame nope/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it('get_design saveTo: a kit with stylesheets from elsewhere in the repository is saved whole beside the pages', async () => {
+    const s = setup();
+    const repo = join(s.root, 'repo');
+    try {
+      mkdirSync(join(repo, '.git'), { recursive: true });
+      mkdirSync(join(repo, 'packages', 'brand', 'fonts'), { recursive: true });
+      mkdirSync(join(repo, 'team', 'design'), { recursive: true });
+      writeFileSync(join(repo, 'packages', 'brand', 'fonts', 'sans.woff2'), 'brand-font');
+      writeFileSync(join(repo, 'packages', 'brand', 'type.css'), "@font-face{font-family:'Acme Sans';src:url(fonts/sans.woff2)}");
+      writeFileSync(join(repo, 'team', 'design', 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      writeFileSync(join(repo, 'team', 'design', 'kit.css'), '.logo{mask-image:url(logo.svg)}');
+      writeFileSync(join(repo, 'team', 'design', 'kit.json'), JSON.stringify({ css: ['../../packages/brand/type.css'] }));
+      s.deps.kit = () => loadDesignKit(join(repo, 'team'));
+      const id = (await s.run('create_design', { title: 'Ads' })).json.design.id as string;
+      await s.run('put_design_frames', { design: id, frames: [{ key: 'a', row: 'r', title: 'a', width: 100, height: 100, html: '<p class="logo">a</p><img src="kit/logo.svg">' }] });
+      const got = await s.run('get_design', { design: id, saveTo: 'drafts/kit' });
+      assert.equal(got.json.missing, undefined);
+      const dir = join(s.workdir, 'drafts', 'kit');
+      const css = readFileSync(join(dir, 'kit', 'kit.css'), 'utf8');
+      const font = /url\("(src-[0-9a-f]{10}\/sans\.woff2)"\)/.exec(css)?.[1];
+      assert.ok(font, css);
+      // Every name in the saved stylesheet is a file beside it: the folder opens on its own.
+      assert.equal(readFileSync(join(dir, 'kit', font!), 'utf8'), 'brand-font');
+      assert.match(css, /url\("logo\.svg"\)/);
+      assert.ok(existsSync(join(dir, 'kit', 'logo.svg')));
+      assert.equal(pageToFrameHtml(readFileSync(join(dir, 'a.html'), 'utf8')), '<p class="logo">a</p><img src="kit/logo.svg">');
     } finally {
       s.cleanup();
     }
