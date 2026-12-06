@@ -92,6 +92,22 @@ describe('Images from the web, conductor-wide', () => {
     assert.deepEqual(images.load, { running: 0, waiting: 0 });
   });
 
+  it('starts a fetch of its own for whoever asks just after the last asker left', async () => {
+    const web = fakeWeb();
+    const images = new WebImages({ fetch: web.fetch });
+    const a = new AbortController();
+    const first = images.get('https://x.test/c.png', { signal: a.signal });
+    first.catch(() => undefined);
+    await tick();
+    a.abort();
+    // Asked in the same breath, before the stopped fetch has settled.
+    const next = images.get('https://x.test/c.png');
+    await tick();
+    assert.equal(web.calls.length, 2);
+    web.calls[1]!.let(7);
+    assert.equal((await next).data.length, 7);
+  });
+
   it('keeps no more bytes than its cap, the oldest going first, and never one image larger than all of it', async () => {
     const web = fakeWeb();
     const images = new WebImages({ fetch: web.fetch, cacheBytes: 250 });

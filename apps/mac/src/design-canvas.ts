@@ -330,10 +330,10 @@ export function fontChoiceAt(face: ComputedFace, families: readonly string[], fo
 /**
  * The inline styles a kit font sets: its family with its style and weight together (an earlier canvas's toolbar
  * did the same), so an <em> switched to an upright grotesk is upright, not a slanted copy of it. What
- * a choice leaves out is left as the text has it.
+ * a choice leaves out is cleared, so the face the last font set does not stay behind on the new one.
  */
 export function fontStyles(font: DesignKitChoice): Partial<Pick<CSSStyleDeclaration, 'fontFamily' | 'fontStyle' | 'fontWeight'>> {
-  return { fontFamily: font.value, ...(font.style ? { fontStyle: font.style } : {}), ...(font.weight ? { fontWeight: String(font.weight) } : {}) };
+  return { fontFamily: font.value, fontStyle: font.style ?? '', fontWeight: font.weight ? String(font.weight) : '' };
 }
 
 /** What the font menu says for a text set in none of the kit's fonts: its family, and its face when that is not plain. */

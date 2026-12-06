@@ -132,7 +132,11 @@ export class WebImages {
       if (left) return;
       left = true;
       mine.askers -= 1;
-      if (mine.askers === 0) mine.stop.abort(new WebImageError('No one waits for the image any more.', false));
+      if (mine.askers === 0) {
+        // Out of the list at once: whoever asks next starts a fetch of their own, not this stopped one.
+        if (this.shared.get(url) === mine) this.shared.delete(url);
+        mine.stop.abort(new WebImageError('No one waits for the image any more.', false));
+      }
     };
     const signal = opts.signal;
     if (!signal) return mine.promise.finally(leave);

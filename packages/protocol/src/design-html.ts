@@ -100,24 +100,30 @@ const isSpace = (c: string | undefined) => c === ' ' || c === '\n' || c === '\t'
  * nested page there. And after an <svg> or a <math> the browser may be in foreign content, where
  * <style>, <title>, <script>, <textarea> and the rest are plain elements whose content is markup
  * ("<svg><style><p><iframe srcdoc>" is a nested page), except at the points where html comes back
- * (foreignObject, desc, title, mtext, …). Telling those apart needs the browser's whole tree; so after
- * an <svg> or a <math>, such an element whose content holds a "<" is ambiguous (one that holds none
- * reads the same either way: an icon's <style> stays). <template> content is markup either way, as
+ * (foreignObject, desc, title, mtext, …). Telling those apart needs the browser's whole tree; so inside
+ * an <svg> or a <math> (and for the rest of the frame once one of those points was seen in it), such
+ * an element whose content holds a "<" is ambiguous (one that holds none reads the same either way:
+ * an icon's <style> stays). After a plain logo's </svg>, a <style> is a <style> again. <template> content is markup either way, as
  * here.
  */
+/** Elements of svg and MathML whose content is html again. */
+const HTML_INSIDE_FOREIGN = new Set(['foreignobject', 'desc', 'title', 'annotation-xml', 'mi', 'mo', 'mn', 'ms', 'mtext']);
+
 export function tokenizeHtml(html: string): HtmlToken[] {
   return tokenize(html, 0, false, null, 0).tokens;
 }
 
 /**
  * Tokens from `from`; with `until`, only up to and including the first end tag of that name (the end
- * of an ambiguous element read as markup). `foreign`: an <svg> or <math> came before.
+ * of an ambiguous element read as markup). `foreign`: the text is, or may be, inside an <svg> or <math>.
  */
 function tokenize(html: string, from: number, foreign: boolean, until: string | null, depth: number): { tokens: HtmlToken[]; end: number } {
   const out: HtmlToken[] = [];
   const n = html.length;
   let i = from;
   let textStart = from;
+  /** The <svg> and <math> elements open here. Once they close, html reads as html again. */
+  const open: string[] = [];
   const flushText = (to: number) => {
     if (to > textStart) out.push({ type: 'text', start: textStart, end: to });
   };
@@ -213,13 +219,20 @@ function tokenize(html: string, from: number, foreign: boolean, until: string | 
     if (closing) {
       out.push({ type: 'end', start: i, end: j, name });
       i = textStart = j;
+      // Its end tag closes an <svg> or <math>, and what was opened inside it.
+      const at = open.lastIndexOf(name);
+      if (at >= 0) open.length = at;
       if (until === name) return { tokens: out, end: j };
       continue;
     }
     const start: Extract<HtmlToken, { type: 'start' }> = { type: 'start', start: i, end: j, name, attrs, selfClosing };
     out.push(start);
     i = textStart = j;
-    if (name === 'svg' || name === 'math') foreign = true;
+    if ((name === 'svg' || name === 'math') && !selfClosing) open.push(name);
+    // Inside these html comes back, and an "</svg>" there closes nothing in a browser: from here on
+    // the count of open elements cannot be trusted, so the rest of the frame counts as foreign.
+    else if (open.length && HTML_INSIDE_FOREIGN.has(name)) foreign = true;
+    const inForeign = foreign || open.length > 0;
     if (RAW_TEXT.has(name)) {
       let stop = n;
       if (name !== 'plaintext') {
@@ -228,7 +241,7 @@ function tokenize(html: string, from: number, foreign: boolean, until: string | 
         const m = end.exec(html);
         if (m) stop = m.index;
       }
-      if (name !== 'noscript' && !(foreign && html.slice(i, stop).includes('<'))) {
+      if (name !== 'noscript' && !(inForeign && html.slice(i, stop).includes('<'))) {
         if (stop > i) out.push({ type: 'raw', start: i, end: stop, name });
         i = textStart = stop;
         continue;
@@ -238,8 +251,8 @@ function tokenize(html: string, from: number, foreign: boolean, until: string | 
       // either way.
       let regionEnd = n;
       if (depth < AMBIGUOUS_DEPTH) {
-        const asText = stop < n ? tokenize(html, stop, foreign, name, depth + 1).end : n;
-        const asMarkup = tokenize(html, i, foreign, name, depth + 1).end;
+        const asText = stop < n ? tokenize(html, stop, inForeign, name, depth + 1).end : n;
+        const asMarkup = tokenize(html, i, inForeign, name, depth + 1).end;
         regionEnd = Math.max(asText, asMarkup);
       }
       start.ambiguous = true;

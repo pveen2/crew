@@ -288,6 +288,12 @@ describe('Pages as Chrome gets them', () => {
     assert.deepEqual(designOutsideImages(withoutNestedPages(all)), ['https://cdn.example/after.png']);
     assert.ok(!htmlUrls(all).some((u) => /in-style|ns\.png/.test(u.url)));
     // Deeply nested, the rest of the page is one region rather than a long wait.
+    // After a logo's </svg> html reads as html again: a later <style> or <textarea> with a "<" stays.
+    const logo = `<svg viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg><h1>Hi</h1><style>.b{background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>")}</style><textarea>a<b</textarea><p>tail</p>`;
+    assert.equal(withoutNestedPages(logo), logo);
+    // An "</svg>" inside a <desc> closes nothing in a browser, so what follows still counts as foreign.
+    assert.equal(withoutNestedPages(`<svg><desc></svg></desc><style><p>${page('blue')}</style></svg><p>b</p>`), '<svg><desc></svg></desc></svg><p>b</p>');
+    assert.equal(withoutNestedPages(`<math></svg><style><p>${page('blue')}</style></math><p>b</p>`), '<math></svg></math><p>b</p>');
     const deep = `<svg>${'<style><p>'.repeat(200)}x`;
     assert.equal(withoutNestedPages(deep), '<svg>');
   });

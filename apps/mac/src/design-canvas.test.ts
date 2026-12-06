@@ -627,7 +627,8 @@ test('the font menu knows a kit font by its family, style and weight, and sets a
 
   assert.deepEqual(fontStyles(fonts[0]!), { fontFamily: 'var(--type-grotesk)', fontStyle: 'normal', fontWeight: '400' });
   assert.deepEqual(fontStyles(fonts[1]!), { fontFamily: 'var(--type-serif)', fontStyle: 'italic', fontWeight: '300' });
-  assert.deepEqual(fontStyles(fonts[3]!), { fontFamily: 'var(--type-plain)' });
+  // A font with no face of its own clears the one the last font set.
+  assert.deepEqual(fontStyles(fonts[3]!), { fontFamily: 'var(--type-plain)', fontStyle: '', fontWeight: '' });
   // Switching an italic text to the grotesk and back: it is recognised each time.
   const el = face('"Acme Serif", serif', 'italic', '300');
   const set = (f: DesignKitChoice) => {
