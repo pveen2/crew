@@ -681,6 +681,22 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
                 }}
               />
             </>
+          ) : displayedTab === 'threads' ? (
+            <>
+              <span className="cr-spacer" />
+              <IconButton
+                tone="dark"
+                icon="plus"
+                iconSize={14}
+                label="New thread"
+                shortcut="mod+n"
+                pressed={view.name === 'new'}
+                onClick={() => {
+                  closePeekNow();
+                  navigate({ name: 'new' });
+                }}
+              />
+            </>
           ) : null}
         </div>
 
