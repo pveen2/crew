@@ -27,14 +27,27 @@ export class MissingFilesError extends Error {
  * be had fails the frame, naming it, rather than leaving a hole; with `anyway` it is left out, as the
  * artboard shows it.
  */
-async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway: boolean, tried: Set<string>): Promise<string> {
+async function selfContained(
+  designId: string,
+  frame: Pick<DesignFrame, 'width' | 'height' | 'html'>,
+  kit: DesignKit,
+  anyway: boolean,
+  tried: Set<string>,
+  cache: Map<string, Promise<string | undefined>>,
+): Promise<string> {
   const refs = [...new Set([...designFileRefs(frame.html), ...designFileRefs(kit.css, 'css')])];
   // A web image the artboard could not have is asked for once more, once per export (not per frame).
+  // Shared kit fonts/assets are data-URL-encoded once per export batch instead of once per frame.
   const urls = await Promise.all(
     refs.map((r) => {
-      const fresh = !tried.has(r);
-      tried.add(r);
-      return designFileDataUrl(designId, r, kit.version, { fresh });
+      let p = cache.get(r);
+      if (!p) {
+        const fresh = !tried.has(r);
+        tried.add(r);
+        p = designFileDataUrl(designId, r, kit.version, { fresh });
+        cache.set(r, p);
+      }
+      return p;
     }),
   );
   const missing = refs.filter((_, i) => !urls[i]);
@@ -45,8 +58,15 @@ async function selfContained(designId: string, frame: Pick<DesignFrame, 'width' 
 }
 
 /** One frame as a PNG of exactly width × height pixels. */
-export async function framePng(designId: string, frame: Pick<DesignFrame, 'width' | 'height' | 'html'>, kit: DesignKit, anyway = false, tried = new Set<string>()): Promise<Blob> {
-  const html = await selfContained(designId, frame, kit, anyway, tried);
+export async function framePng(
+  designId: string,
+  frame: Pick<DesignFrame, 'width' | 'height' | 'html'>,
+  kit: DesignKit,
+  anyway = false,
+  tried = new Set<string>(),
+  cache = new Map<string, Promise<string | undefined>>(),
+): Promise<Blob> {
+  const html = await selfContained(designId, frame, kit, anyway, tried, cache);
   const host = window.crewHost?.renderDesignFrame;
   if (host) {
     const bytes = await host(html, frame.width, frame.height);
@@ -89,9 +109,10 @@ export async function exportFrames(
 ): Promise<LeftOut[]> {
   const anyway = opts.anyway ?? false;
   const tried = new Set<string>();
+  const cache = new Map<string, Promise<string | undefined>>();
   if (frames.length === 1) {
     const f = frames[0]!;
-    saveBlob(await framePng(designId, f, kit, anyway, tried), frameFileName(f));
+    saveBlob(await framePng(designId, f, kit, anyway, tried, cache), frameFileName(f));
     return [];
   }
   const files: { name: string; bytes: Uint8Array }[] = [];
@@ -99,7 +120,7 @@ export async function exportFrames(
   // One at a time: a design can hold long page mockups, and each is drawn at full size.
   for (const f of frames) {
     try {
-      files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit, anyway, tried)).arrayBuffer()) });
+      files.push({ name: frameFileName(f), bytes: new Uint8Array(await (await framePng(designId, f, kit, anyway, tried, cache)).arrayBuffer()) });
     } catch (err) {
       if (!(err instanceof MissingFilesError)) throw err;
       left.push({ key: f.key, title: f.title, missing: err.missing });

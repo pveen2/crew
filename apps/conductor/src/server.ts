@@ -2,8 +2,10 @@
 // the app token from ~/.crew/conductor.json; bridge calls use a per-session
 // token instead.
 
+import { createReadStream } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { gzip } from 'node:zlib';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { DESIGN_LIMITS } from '@crew/protocol';
 import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
@@ -58,10 +60,28 @@ async function readBinary(req: IncomingMessage, maxBytes: number): Promise<Buffe
   return Buffer.concat(chunks, size);
 }
 
-/** Sends a media file, honouring single byte Range requests so videos can stream and seek. */
-function sendMedia(req: IncomingMessage, res: ServerResponse, file: { mime: string; data: Buffer }, headers: Record<string, string>): void {
-  const total = file.data.length;
+type MediaSource = { mime: string; data: Buffer } | { mime: string; path: string; size: number };
+
+/** Sends a media file, honouring single byte Range requests and streaming from disk when possible. */
+function sendMedia(req: IncomingMessage, res: ServerResponse, file: MediaSource, headers: Record<string, string>): void {
+  const total = 'data' in file ? file.data.length : file.size;
   const range = req.headers.range;
+  const pipeRange = (start: number, end: number) => {
+    if ('data' in file) {
+      res.end(file.data.subarray(start, end + 1));
+      return;
+    }
+    if (total === 0) {
+      res.end();
+      return;
+    }
+    const stream = createReadStream(file.path, { start, end });
+    stream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  };
   if (typeof range === 'string' && /^bytes=(?:\d+-\d*|-\d+)$/.test(range.trim())) {
     const [rawStart, rawEnd] = range.trim().slice(6).split('-');
     let start: number;
@@ -79,25 +99,49 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: { mime: stri
       res.end();
       return;
     }
-    const slice = file.data.subarray(start, end + 1);
     res.writeHead(206, {
       'content-type': file.mime,
-      'content-length': String(slice.length),
+      'content-length': String(end - start + 1),
       'content-range': `bytes ${start}-${end}/${total}`,
       'accept-ranges': 'bytes',
       ...headers,
     });
-    res.end(slice);
+    pipeRange(start, end);
     return;
   }
   res.writeHead(200, { 'content-type': file.mime, 'content-length': String(total), 'accept-ranges': 'bytes', ...headers });
-  res.end(file.data);
+  pipeRange(0, Math.max(0, total - 1));
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   if (res.writableEnded) return;
+  const json = JSON.stringify(body);
+  const accept = String(res.req?.headers['accept-encoding'] ?? '');
+  const acceptsGzip = accept.split(',').some((item) => {
+    const [encoding, quality] = item.trim().toLowerCase().split(/\s*;\s*/);
+    return encoding === 'gzip' && (quality === undefined || /^q=/.test(quality) && Number(quality.slice(2)) > 0);
+  });
+  if (json.length >= 2048) res.setHeader('vary', 'accept-encoding');
+  if (json.length >= 2048 && acceptsGzip) {
+    gzip(json, (err, compressed) => {
+      if (res.writableEnded) return;
+      if (err) {
+        res.writeHead(status, { ...headers, 'content-type': 'application/json' });
+        res.end(json);
+        return;
+      }
+      res.writeHead(status, {
+        ...headers,
+        'content-type': 'application/json',
+        'content-encoding': 'gzip',
+        'content-length': String(compressed.length),
+      });
+      res.end(compressed);
+    });
+    return;
+  }
   res.writeHead(status, { ...headers, 'content-type': 'application/json' });
-  res.end(JSON.stringify(body));
+  res.end(json);
 }
 
 /** The thread a socket message is about, if any. */
@@ -119,6 +163,7 @@ function threadOf(msg: ServerMessage): string | null {
       return msg.design.threadId;
     case 'presence':
     case 'draft':
+    case 'draft_delta':
       return msg.threadId;
     case 'dm':
       return msg.dm.id;
@@ -403,7 +448,8 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
             return send(res, 200, { ok: true });
           }
           if (id && req.method === 'GET' && action === 'file') {
-            const file = media.file(id);
+            const file = url.searchParams.get('preview') === '1' ? await media.thumbnail(id)
+              : typeof media.filePath === 'function' ? media.filePath(id) : media.file(id);
             if (!file) return send(res, 404, { error: 'Not found' });
             sendMedia(req, res, file, { 'cache-control': 'private, max-age=31536000, immutable' });
             return;
@@ -436,10 +482,9 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
             return send(res, 200, { ok: true });
           }
           if (id && req.method === 'GET' && action === 'file') {
-            const file = runtime.references.modelFile(id);
+            const file = typeof runtime.references.modelFilePath === 'function' ? runtime.references.modelFilePath(id) : runtime.references.modelFile(id);
             if (!file) return send(res, 404, { error: 'Not found' });
-            res.writeHead(200, { 'content-type': file.mime, 'content-length': String(file.data.length), 'cache-control': 'private, max-age=31536000, immutable' });
-            res.end(file.data);
+            sendMedia(req, res, file, { 'cache-control': 'private, max-age=31536000, immutable' });
             return;
           }
           return send(res, 404, { error: 'Not found' });
@@ -596,7 +641,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
 
       // An attached image, video or PDF, for the app: /api/attachments/<threadId>/<file>
       if (a === 'attachments' && id && action && req.method === 'GET') {
-        const file = runtime.attachmentFile(id, action);
+        const file = typeof runtime.attachmentPath === 'function' ? runtime.attachmentPath(id, action) : runtime.attachmentFile(id, action);
         if (!file) return send(res, 404, { error: 'Not found' });
         // A DM's files are never cached: whoever uses this browser next may not be in the DM.
         sendMedia(req, res, file, { 'cache-control': runtime.isDm(id) ? 'private, no-store' : 'private, max-age=31536000, immutable' });
@@ -826,9 +871,12 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
   server.headersTimeout = 60_000;
   server.keepAliveTimeout = 5_000;
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
   /** Each connection and who it is (null without Access: one person). */
   const clients = new Map<WebSocket, string | null>();
+  /** Clients that opted into O(1) incremental `draft_delta` frames via `/ws?deltas=1`. */
+  const deltaClients = new Set<WebSocket>();
+  const drafts = new Map<string, Extract<ServerMessage, { kind: 'draft' }>>();
 
   server.on('upgrade', async (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -838,8 +886,10 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       socket.destroy();
       return;
     }
+    const wantsDeltas = url.searchParams.get('deltas') === '1';
     wss.handleUpgrade(req, socket, head, (ws) => {
       clients.set(ws, who);
+      if (wantsDeltas) deltaClients.add(ws);
       ws.on('message', (data) => {
         if (!who) return;
         let msg: ClientMessage;
@@ -851,11 +901,18 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         if (msg?.kind !== 'presence') return;
         const threadId = typeof msg.threadId === 'string' && runtime.canSee(msg.threadId, who) ? msg.threadId : null;
         const before = presence.get(ws)?.threadId ?? null;
-        presence.set(ws, { threadId, typingUntil: threadId && msg.typing ? Date.now() + TYPING_MS : 0 });
+        const typingUntil = threadId && msg.typing ? Date.now() + TYPING_MS : 0;
+        presence.set(ws, { threadId, typingUntil });
+        if (typingUntil) ensureTypingTimer();
         if (before && before !== threadId) sendPresence(before);
         if (threadId) sendPresence(threadId);
       });
       ws.send(JSON.stringify({ kind: 'hello', version: 1 } satisfies ServerMessage));
+      if (wantsDeltas) {
+        for (const draft of drafts.values()) {
+          if (!who || runtime.canSee(draft.threadId, who)) ws.send(JSON.stringify(draft));
+        }
+      }
       if (who) {
         ws.send(JSON.stringify({ kind: 'online', people: online() } satisfies ServerMessage));
         // Someone came online: everyone hears it (a second window of theirs changes nothing).
@@ -864,6 +921,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       const gone = () => {
         if (!clients.has(ws)) return;
         clients.delete(ws);
+        deltaClients.delete(ws);
         alive.delete(ws);
         expires.delete(ws);
         if (who && ![...clients.values()].includes(who)) broadcast({ kind: 'online', people: online() });
@@ -925,32 +983,74 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
     }
     broadcast({ kind: 'presence', threadId, viewing: [...viewing], typing: [...typing] });
   };
-  // Typing stops on its own when the app stops saying so.
-  const typingTimer = setInterval(() => {
-    const now = Date.now();
-    const ended = new Set<string>();
-    for (const p of presence.values()) {
-      if (p.typingUntil && p.typingUntil <= now) {
-        p.typingUntil = 0;
-        if (p.threadId) ended.add(p.threadId);
+  // Typing stops on its own when the app stops saying so. Runs only while someone is typing.
+  let typingTimer: NodeJS.Timeout | null = null;
+  const ensureTypingTimer = () => {
+    if (typingTimer) return;
+    typingTimer = setInterval(() => {
+      const now = Date.now();
+      const ended = new Set<string>();
+      let remaining = 0;
+      for (const p of presence.values()) {
+        if (!p.typingUntil) continue;
+        if (p.typingUntil <= now) {
+          p.typingUntil = 0;
+          if (p.threadId) ended.add(p.threadId);
+        } else {
+          remaining++;
+        }
       }
-    }
-    for (const t of ended) sendPresence(t);
-  }, 1000);
-  typingTimer.unref();
+      for (const t of ended) sendPresence(t);
+      if (remaining === 0 && typingTimer) {
+        clearInterval(typingTimer);
+        typingTimer = null;
+      }
+    }, 1000);
+    typingTimer.unref();
+  };
 
   const broadcast = (msg: ServerMessage) => {
-    const data = JSON.stringify(msg);
+    if (msg.kind === 'draft') {
+      if (msg.text) drafts.set(msg.sessionId, msg);
+      else drafts.delete(msg.sessionId);
+    } else if (msg.kind === 'event' && (msg.event.type === 'turn_done' || (msg.event.type === 'message' && msg.event.role === 'assistant'))) {
+      drafts.delete(msg.event.sessionId);
+    }
+    if (!clients.size) return;
+    if (msg.kind === 'activity') {
+      let localActivity: string | null = null;
+      for (const [ws, who] of clients) {
+        if (ws.readyState !== ws.OPEN) continue;
+        if (!who) {
+          localActivity ??= JSON.stringify({ ...msg, activity: msg.activity.filter((a) => runtime.canSee(a.threadId, null)) });
+          ws.send(localActivity);
+        } else {
+          const filtered = msg.activity.filter((a) => runtime.canSee(a.threadId, who));
+          ws.send(JSON.stringify({ kind: 'activity', activity: filtered } satisfies ServerMessage));
+        }
+      }
+      return;
+    }
+    let data: string | null = null;
     const threadId = threadOf(msg);
     for (const [ws, who] of clients) {
       if (ws.readyState !== ws.OPEN) continue;
+      // Route incremental draft_delta only to delta-capable clients, legacy full-text draft to others.
+      if (msg.kind === 'draft_delta' && !deltaClients.has(ws)) continue;
+      if (msg.kind === 'draft' && deltaClients.has(ws)) continue;
       // DMs go only to the people in them.
       if (threadId && who && !runtime.canSee(threadId, who)) continue;
+      data ??= JSON.stringify(msg);
       ws.send(data);
     }
   };
 
-  runtime.subscribe(broadcast);
+  const unsubscribe = runtime.subscribe(broadcast);
+  server.once('close', () => {
+    unsubscribe?.();
+    clearInterval(pingTimer);
+    if (typingTimer) clearInterval(typingTimer);
+  });
 
   return new Promise<typeof server>((resolve, reject) => {
     server.once('error', reject);

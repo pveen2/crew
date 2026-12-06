@@ -157,7 +157,7 @@ const mount = () => { if (!host.isConnected) document.documentElement.appendChil
 
 // ----- hooking documents: the top one and every same-origin iframe, now and later
 const hooked = new WeakSet();
-const cursorStyles = new Set();
+
 function hook(doc) {
   if (!doc || hooked.has(doc)) return;
   hooked.add(doc);
@@ -176,9 +176,20 @@ function hook(doc) {
   }
   win.addEventListener('keydown', onKey, opts);
   win.addEventListener('keyup', (e) => { if (e.isTrusted && e.key === 'Alt') { alt = false; refreshHover(); } }, opts);
+  for (const type of ['scroll', 'resize', 'load', 'transitionend', 'animationend']) win.addEventListener(type, scheduleDraw, opts);
+  new ResizeObserver(scheduleDraw).observe(doc.documentElement);
   const scan = () => { for (const f of doc.querySelectorAll('iframe')) watchFrame(f); };
   scan();
-  new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
+  new MutationObserver((records) => {
+    scheduleDraw();
+    for (const r of records) {
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.tagName === 'IFRAME') watchFrame(n);
+        else if (n.querySelectorAll) { for (const f of n.querySelectorAll('iframe')) watchFrame(f); }
+      }
+    }
+  }).observe(doc.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
   if (on) addCursor(doc);
 }
 function watchFrame(f) {
@@ -191,7 +202,7 @@ function watchFrame(f) {
 function addCursor(doc) {
   try {
     let st = doc.getElementById('__crew-notes-cursor');
-    if (!st) { st = doc.createElement('style'); st.id = '__crew-notes-cursor'; (doc.head || doc.documentElement).appendChild(st); cursorStyles.add(st); }
+    if (!st) { st = doc.createElement('style'); st.id = '__crew-notes-cursor'; (doc.head || doc.documentElement).appendChild(st); }
     st.textContent = '*,*::before,*::after{cursor:crosshair!important;user-select:none!important}';
   } catch {}
 }
@@ -227,18 +238,25 @@ function onMove(doc, e) {
   }
   if (fromPin(e)) { hov.style.display = tag.style.display = 'none'; hoverEl = null; return; }
   hoverEl = targetAt(doc, e);
-  refreshHover();
+  scheduleDraw();
 }
+let lastHoverEl = null;
+let lastHoverAlt = false;
+let lastHoverDesc = null;
 function refreshHover() {
-  if (!on || !hoverEl || hidden || !hoverEl.isConnected) { hov.style.display = tag.style.display = 'none'; return; }
+  if (!on || !hoverEl || hidden || !hoverEl.isConnected) { hov.style.display = tag.style.display = 'none'; lastHoverEl = null; return; }
   let el = hoverEl;
   if (alt && el.parentElement && el.parentElement !== el.ownerDocument.body) el = el.parentElement;
   const b = topRect(el);
   Object.assign(hov.style, { display: 'block', left: b.x - 2 + 'px', top: b.y - 2 + 'px', width: b.w + 4 + 'px', height: b.h + 4 + 'px' });
-  const d = describe(el);
-  tag.innerHTML = '';
-  if (d.context) { const c = document.createElement('b'); c.textContent = d.context; tag.appendChild(c); }
-  tag.appendChild(document.createTextNode(d.label));
+  if (el !== lastHoverEl || alt !== lastHoverAlt || !lastHoverDesc) {
+    lastHoverEl = el;
+    lastHoverAlt = alt;
+    lastHoverDesc = describe(el);
+    tag.innerHTML = '';
+    if (lastHoverDesc.context) { const c = document.createElement('b'); c.textContent = lastHoverDesc.context; tag.appendChild(c); }
+    tag.appendChild(document.createTextNode(lastHoverDesc.label));
+  }
   tag.style.display = 'block';
   const ty = b.y - 24 < 4 ? b.y + b.h + 6 : b.y - 24;
   tag.style.left = Math.max(4, Math.min(b.x - 2, innerWidth - 430)) + 'px';
@@ -362,22 +380,42 @@ function drawPins() {
   }
   for (const [id, el] of pinEls) if (!pins.some((p) => p.id === id)) { el.pin.remove(); el.box && el.box.remove(); pinEls.delete(id); }
 }
+let rafId = 0;
+function scheduleDraw() {
+  if (rafId || hidden || (!on && !pins.length)) return;
+  rafId = requestAnimationFrame(loop);
+}
+function stopLoop() {
+  if (!rafId) return;
+  cancelAnimationFrame(rafId);
+  rafId = 0;
+}
 function loop() {
-  drawPins();
+  rafId = 0;
+  if (hidden || (!on && !pins.length)) return;
+  if (pins.length || pinEls.size) drawPins();
   if (on && hoverEl && !drag) refreshHover();
-  requestAnimationFrame(loop);
 }
 
 const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 globalThis.__crewNotes = {
-  start() { on = true; mount(); eachDoc(hook); eachDoc(addCursor); return true; },
+  start() { on = true; mount(); eachDoc(hook); eachDoc(addCursor); drawPins(); scheduleDraw(); return true; },
   stop() {
-    on = false; drag = null; hoverEl = null; areaBox.hidden = true;
+    on = false; drag = null; hoverEl = null; lastHoverEl = null; areaBox.hidden = true;
     hov.style.display = tag.style.display = 'none';
     eachDoc((d) => { const st = d.getElementById('__crew-notes-cursor'); if (st) st.remove(); });
+    drawPins();
+    if (!pins.length) stopLoop();
     return true;
   },
-  pins(list) { pins = list; for (const id of [...anchors.keys()]) if (!list.some((p) => p.id === id)) anchors.delete(id); drawPins(); return true; },
+  pins(list) {
+    pins = list;
+    for (const id of [...anchors.keys()]) if (!list.some((p) => p.id === id)) anchors.delete(id);
+    drawPins();
+    if (on || pins.length) scheduleDraw();
+    else stopLoop();
+    return true;
+  },
   rect(id) {
     const a = anchors.get(id);
     if (!a || !a.el.isConnected) return null;
@@ -393,15 +431,14 @@ globalThis.__crewNotes = {
     return true;
   },
   // The document and address: a crop is only kept from the page (and route) the spot was picked on.
-  async hide() { hidden = true; hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight, doc: docTag + ' ' + location.href }; },
-  show() { hidden = false; drawPins(); return docTag + ' ' + location.href; },
+  async hide() { hidden = true; stopLoop(); hov.style.display = tag.style.display = 'none'; drawPins(); await frames(); return { w: innerWidth, h: innerHeight, doc: docTag + ' ' + location.href }; },
+  show() { hidden = false; drawPins(); scheduleDraw(); return docTag + ' ' + location.href; },
   // One poll at a time: a newer one (or stop) releases the older with nothing.
   next() { if (queue.length) return Promise.resolve(queue.splice(0)); if (waiter) waiter([]); return new Promise((r) => { waiter = r; }); },
   release() { if (waiter) { const w = waiter; waiter = null; w([]); } return true; },
 };
 mount();
 hook(document);
-loop();
 return true;
 })()`;
 
@@ -424,6 +461,9 @@ function setupPageNotes({ ipcMain, webContents }) {
     await ensure(guest);
     return run(guest, `globalThis.__crewNotes.${expr}`);
   };
+  /** Runs `expr` only if `__crewNotes` is already injected (avoids injecting on idle tabs). */
+  const callIfReady = (guest, expr) =>
+    run(guest, `typeof globalThis.__crewNotes === "object" ? globalThis.__crewNotes.${expr} : true`);
 
   // Hands the page's events to the window as they come (a long poll on `next()`).
   // A newer `next()` releases the older one in the page, so at most one poll waits per tab.
@@ -435,12 +475,13 @@ function setupPageNotes({ ipcMain, webContents }) {
       while (pumps.get(id) === gen && !guest.isDestroyed() && !host.isDestroyed()) {
         let events;
         try {
-          events = await call(guest, 'next()');
+          events = await run(guest, 'typeof globalThis.__crewNotes === "object" ? globalThis.__crewNotes.next() : null');
+          if (events === null) return;
         } catch {
           return;
         }
         if (pumps.get(id) !== gen || host.isDestroyed()) return;
-        if (events.length) host.send('crew:page-notes-event', id, events);
+        if (Array.isArray(events) && events.length) host.send('crew:page-notes-event', id, events);
       }
     })();
   };
@@ -457,13 +498,13 @@ function setupPageNotes({ ipcMain, webContents }) {
       case 'stop':
         // The pump ends (a newer generation), and its waiting poll is released with nothing.
         pumps.set(guest.id, (pumps.get(guest.id) ?? 0) + 1);
-        await call(guest, 'stop()');
-        return call(guest, 'release()');
+        return run(guest, 'if (globalThis.__crewNotes) { globalThis.__crewNotes.stop(); globalThis.__crewNotes.release(); }');
       case 'keys':
         if (arg?.send) sendable.add(guest.id);
         else sendable.delete(guest.id);
         return true;
       case 'pins':
+        if (!Array.isArray(arg) || !arg.length) return callIfReady(guest, 'pins([])');
         return call(guest, `pins(${json})`);
       case 'rect':
         return call(guest, `rect(${json})`);

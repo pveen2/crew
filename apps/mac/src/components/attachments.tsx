@@ -1,11 +1,12 @@
 // Images, videos and PDFs in messages: the attach button, paste and drop handling, the tray of
 // picked files under construction, and the attachments shown in a thread.
 
+import { displayBlob } from '../blob-url';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
 import { Icon, IconButton, toast } from '@crew/ui';
-import { attachmentUrl, normalizeMediaMime, pinFile } from '../store';
+import { attachmentBlob, normalizeMediaMime, pinFile } from '../store';
 import { mediaFile } from '../media';
 import { PinnableImage } from './Boards';
 import { ImageLightbox } from './ImageZoom';
@@ -406,13 +407,15 @@ export function MessageImages({ threadId, attachments }: { threadId: string; att
 function MessagePdf({ threadId, attachment }: { threadId: string; attachment: Attachment }) {
   const [failed, setFailed] = useState(false);
   const save = () =>
-    attachmentUrl(threadId, attachment.file).then(
-      (url) => {
+    attachmentBlob(threadId, attachment.file).then(
+      (blob) => {
+        const url = URL.createObjectURL(blob);
         setFailed(false);
         const a = document.createElement('a');
         a.href = url;
         a.download = attachment.name;
         a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       },
       () => {
         setFailed(true);
@@ -437,15 +440,12 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   const closeBtn = useRef<HTMLButtonElement>(null);
   const videoEl = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    let live = true;
     setFailed(false);
-    attachmentUrl(threadId, attachment.file).then(
-      (u) => live && setUrl(u),
-      () => live && setFailed(true),
+    return displayBlob(
+      attachmentBlob(threadId, attachment.file),
+      (u) => setUrl(u),
+      () => setFailed(true),
     );
-    return () => {
-      live = false;
-    };
   }, [threadId, attachment.file, attempt]);
 
   const dismiss = () => {
@@ -486,20 +486,35 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, video]);
 
+  const inlineVideoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = inlineVideoRef.current;
+    if (!v || !video || !url || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void v.play().catch(() => undefined);
+        else v.pause();
+      },
+      { rootMargin: '120px' },
+    );
+    io.observe(v);
+    return () => io.disconnect();
+  }, [video, url]);
+
   let body: ReactNode;
   if (failed) body = <span className="message-image-missing">{attachment.name} · Retry</span>;
   else if (!url) body = <span className="message-image-loading" />;
   else if (video)
     body = (
       <>
-        <video src={url} muted loop playsInline autoPlay aria-label={attachment.name} />
+        <video ref={inlineVideoRef} src={url} muted loop playsInline preload="metadata" aria-label={attachment.name} />
         <span className="pin-card__video-badge" aria-hidden>
           <Icon name="play" size={11} />
           Video
         </span>
       </>
     );
-  else body = <img src={url} alt={attachment.name} />;
+  else body = <img src={url} alt={attachment.name} loading="lazy" decoding="async" />;
 
   const image = (
     <button

@@ -1,6 +1,7 @@
 // Client-side state. Everything comes from the conductor: an initial fetch,
 // then live updates over the WebSocket. The app never runs agent logic.
 
+import { blobDataUrl } from './blob-url';
 import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
@@ -92,6 +93,7 @@ declare global {
       platform: string;
       startConductor?: () => Promise<void>;
       conductorInfo: () => Promise<{ url: string; token: string } | null>;
+      onConductorReady?: (cb: () => void) => () => void;
       /** Draws a design frame's self-contained page offscreen at a scale of 1: its PNG bytes (design-export.ts). */
       renderDesignFrame?: (html: string, width: number, height: number) => Promise<Uint8Array>;
       /**
@@ -228,37 +230,60 @@ export interface ThreadIndex {
   turnDone: Map<string, EventOf<'turn_done'>>;
   /** A turn's events, in order. */
   byTurn: Map<string, CrewEvent[]>;
+  deliveries: Map<number, EventOf<'message_delivery'>[]>;
+  deliveryTurns: Map<string, CrewEvent[]>;
   /** Each session's latest turn_started. */
   lastTurnStarted: Map<string, EventOf<'turn_started'>>;
 }
 
 const threadIndexes = new WeakMap<CrewEvent[], ThreadIndex>();
+function addEventToIndex(index: ThreadIndex, e: CrewEvent): void {
+  if (e.turnId) {
+    const turn = index.byTurn.get(e.turnId);
+    if (turn) turn.push(e);
+    else index.byTurn.set(e.turnId, [e]);
+  }
+  if (e.type === 'message_delivery') {
+    const updates = index.deliveries.get(e.messageId);
+    if (updates) updates.push(e);
+    else index.deliveries.set(e.messageId, [e]);
+  } else if (e.turnId && (e.type === 'turn_done' || e.type === 'turn_started' || e.type === 'status')) {
+    const updates = index.deliveryTurns.get(e.turnId);
+    if (updates) updates.push(e);
+    else index.deliveryTurns.set(e.turnId, [e]);
+  }
+  if (e.type === 'tool_result') index.results.set(e.callId, e);
+  else if (e.type === 'turn_started') index.lastTurnStarted.set(e.sessionId, e);
+  // Of these the first one counts, as when the events were searched from the start.
+  else if (e.type === 'subagent_done') {
+    if (!index.subagentDone.has(e.childTurnId)) index.subagentDone.set(e.childTurnId, e);
+  } else if (e.type === 'turn_done') {
+    if (e.turnId && !index.turnDone.has(e.turnId)) index.turnDone.set(e.turnId, e);
+  }
+}
 /**
- * The lookups for a thread's events, made once per list of events (a new list for every event that
- * comes in) and shared by every row: a row that searched the events itself made a long thread
- * slower with each row it had.
+ * The lookups for a thread's events, maintained incrementally on live event appends so a long
+ * thread stays O(1) per event instead of rescanning every event on every update.
  */
 export function threadIndex(events: CrewEvent[]): ThreadIndex {
   let index = threadIndexes.get(events);
   if (index) return index;
-  index = { results: new Map(), subagentDone: new Map(), turnDone: new Map(), byTurn: new Map(), lastTurnStarted: new Map() };
-  for (const e of events) {
-    if (e.turnId) {
-      const turn = index.byTurn.get(e.turnId);
-      if (turn) turn.push(e);
-      else index.byTurn.set(e.turnId, [e]);
-    }
-    if (e.type === 'tool_result') index.results.set(e.callId, e);
-    else if (e.type === 'turn_started') index.lastTurnStarted.set(e.sessionId, e);
-    // Of these the first one counts, as when the events were searched from the start.
-    else if (e.type === 'subagent_done') {
-      if (!index.subagentDone.has(e.childTurnId)) index.subagentDone.set(e.childTurnId, e);
-    } else if (e.type === 'turn_done') {
-      if (e.turnId && !index.turnDone.has(e.turnId)) index.turnDone.set(e.turnId, e);
-    }
-  }
+  index = { deliveries: new Map(), deliveryTurns: new Map(), results: new Map(), subagentDone: new Map(), turnDone: new Map(), byTurn: new Map(), lastTurnStarted: new Map() };
+  for (const e of events) addEventToIndex(index, e);
   threadIndexes.set(events, index);
   return index;
+}
+
+/** O(1) index handoff when appending one live event to a thread's events list. */
+function appendEventWithIndex(prev: CrewEvent[], e: CrewEvent): CrewEvent[] {
+  const next = [...prev, e];
+  const prevIdx = threadIndexes.get(prev);
+  if (prevIdx) {
+    threadIndexes.delete(prev);
+    addEventToIndex(prevIdx, e);
+    threadIndexes.set(next, prevIdx);
+  }
+  return next;
 }
 
 export type CreateTab = MediaFilter | 'products' | 'models';
@@ -870,6 +895,12 @@ state = { ...state, ...placeFor(state.view, state.preview) };
 if (linkedDocHash) linkedDocSince = place();
 
 const listeners = new Set<() => void>();
+const subscribeStore = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
 function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): void {
   const p = typeof patch === 'function' ? patch(state) : patch;
   state = { ...state, ...p };
@@ -877,13 +908,37 @@ function set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): v
 }
 
 export function useApp<T>(select: (s: AppState) => T): T {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => select(state),
-  );
+  return useSyncExternalStore(subscribeStore, () => select(state));
+}
+
+/**
+ * Isolated channel for live streamed draft text (20Hz): updating a draft only notifies the
+ * single streaming AgentMessage and draft-key hook instead of every `useApp` selector in the app.
+ */
+const draftListeners = new Set<() => void>();
+const subscribeDrafts = (l: () => void) => {
+  draftListeners.add(l);
+  return () => {
+    draftListeners.delete(l);
+  };
+};
+function notifyDrafts(): void {
+  for (const l of draftListeners) l();
+}
+function updateDraft(sessionId: string, next: { key: string; text: string } | undefined): void {
+  const had = state.drafts[sessionId];
+  if (had?.key === next?.key && had?.text === next?.text) return;
+  const drafts = { ...state.drafts };
+  if (next) drafts[sessionId] = next;
+  else delete drafts[sessionId];
+  state = { ...state, drafts };
+  notifyDrafts();
+}
+export function useDraftText(sessionId: string | undefined): string | undefined {
+  return useSyncExternalStore(subscribeDrafts, () => (sessionId ? state.drafts[sessionId]?.text : undefined));
+}
+export function useDraftKey(sessionId: string | undefined): string | undefined {
+  return useSyncExternalStore(subscribeDrafts, () => (sessionId ? state.drafts[sessionId]?.key : undefined));
 }
 
 export const getState = () => state;
@@ -1039,9 +1094,12 @@ export function conductorUrl(): string {
 }
 
 let refreshTimer: number | undefined;
+/** True once the conductor pushes live `activity` updates over WS (no need to hammer /api/state). */
+let serverPushesActivity = false;
 function scheduleStateRefresh(): void {
+  if (serverPushesActivity) return;
   window.clearTimeout(refreshTimer);
-  refreshTimer = window.setTimeout(() => void refreshState().catch(() => undefined), 400);
+  refreshTimer = window.setTimeout(() => void refreshState().catch(() => undefined), 2000);
 }
 
 async function refreshState(): Promise<void> {
@@ -1134,12 +1192,28 @@ function onMessage(msg: ServerMessage): void {
     case 'turn':
       break;
     case 'draft':
-      set((s) => {
-        const drafts = { ...s.drafts };
-        if (msg.text) drafts[msg.sessionId] = { key: drafts[msg.sessionId]?.key ?? `draft:${msg.sessionId}:${++draftCount}`, text: msg.text };
-        else delete drafts[msg.sessionId];
-        return { drafts };
-      });
+      if (msg.text) {
+        const key = state.drafts[msg.sessionId]?.key ?? `draft:${msg.sessionId}:${++draftCount}`;
+        updateDraft(msg.sessionId, { key, text: msg.text });
+      } else {
+        updateDraft(msg.sessionId, undefined);
+      }
+      break;
+    case 'draft_delta': {
+      const prev = state.drafts[msg.sessionId];
+      const text = msg.reset ? msg.delta : (prev?.text ?? '') + msg.delta;
+      if (text) {
+        const key = prev?.key ?? `draft:${msg.sessionId}:${++draftCount}`;
+        updateDraft(msg.sessionId, { key, text });
+      } else {
+        updateDraft(msg.sessionId, undefined);
+      }
+      break;
+    }
+    case 'activity':
+      serverPushesActivity = true;
+      window.clearTimeout(refreshTimer);
+      set({ activity: msg.activity });
       break;
     case 'presence':
       set((s) => ({ presence: { ...s.presence, [msg.threadId]: { viewing: msg.viewing, typing: msg.typing } } }));
@@ -1175,6 +1249,8 @@ function onMessage(msg: ServerMessage): void {
     case 'event': {
       const e = msg.event;
       for (const l of eventListeners) l(e);
+      const hadDraft = Boolean(state.drafts[e.sessionId]);
+      let clearedDraft = false;
       set((s) => {
         const d = s.details[e.threadId];
         const patch: Partial<AppState> = {};
@@ -1184,10 +1260,18 @@ function onMessage(msg: ServerMessage): void {
           const drafts = { ...s.drafts };
           delete drafts[e.sessionId];
           patch.drafts = drafts;
-          if (e.type === 'message') patch.streamKeys = { ...s.streamKeys, [e.id]: draft.key };
+          clearedDraft = true;
+          if (e.type === 'message') {
+            const nextKeys: Record<number, string> = { ...s.streamKeys, [e.id]: draft.key };
+            const ids = Object.keys(nextKeys);
+            if (ids.length > 200) {
+              for (const k of ids.slice(0, ids.length - 200)) delete nextKeys[Number(k)];
+            }
+            patch.streamKeys = nextKeys;
+          }
         }
-        if (!d || d.events.some((x) => x.id === e.id)) return patch;
-        patch.details = { ...s.details, [e.threadId]: { ...d, events: [...d.events, e] } };
+        if (!d || (d.events.length > 0 && d.events[d.events.length - 1]!.id >= e.id && d.events.some((x) => x.id === e.id))) return patch;
+        patch.details = { ...s.details, [e.threadId]: { ...d, events: appendEventWithIndex(d.events, e) } };
         // A new doc becomes the selected one, but does not open by itself: the owner stays
         // in the chat and opens it from its card.
         // While the owner reads a doc in this thread, the page stays on it.
@@ -1195,6 +1279,7 @@ function onMessage(msg: ServerMessage): void {
         if (e.type === 'preview' && !reading) patch.preview = { ...s.preview, [e.threadId]: e.previewId };
         return patch;
       });
+      if (hadDraft && clearedDraft) notifyDrafts();
       // A session we have not seen yet (a new specialist): load it.
       if (state.details[e.threadId] && !state.details[e.threadId]!.sessions[e.sessionId]) void loadThread(e.threadId);
       if (e.type === 'subagent_started' && state.details[e.threadId] && !state.details[e.threadId]!.sessions[e.childSessionId]) {
@@ -1368,10 +1453,11 @@ export async function connect(): Promise<void> {
 
   const found = await resolveConductor();
   if (mine !== attempt) return;
+  serverPushesActivity = false;
   conn = found;
   if (!conn) return retry();
 
-  const socket = new WebSocket(conn.url.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(conn.token)}`);
+  const socket = new WebSocket(conn.url.replace(/^http/, 'ws') + `/ws?token=${encodeURIComponent(conn.token)}&deltas=1`);
   ws = socket;
   pending = [];
   socket.onmessage = (m) => {
@@ -1414,6 +1500,7 @@ export async function connect(): Promise<void> {
       dmHasMore: currentDm && s.dmHasMore[currentDm] !== undefined ? { [currentDm]: s.dmHasMore[currentDm]! } : {},
       drafts: {},
     }));
+    notifyDrafts();
     await refreshState();
     // Signed in again as someone else meanwhile: what is on screen is the other person's. Start over.
     // (Also from an attempt that was replaced: its snapshot is in the store already.)
@@ -1653,26 +1740,39 @@ export async function ensureDoc(id: string): Promise<void> {
 }
 
 const docContents = new Map<string, Promise<DocResponse>>();
-/** A doc with its content (cached: a doc's content never changes, only its status). */
+const DOC_CONTENTS_MAX = 60;
+/** A doc with its content (LRU-cached: a doc's content never changes, only its status). */
 export function loadDoc(id: string): Promise<DocResponse> {
   let p = docContents.get(id);
-  if (!p) {
-    p = api<DocResponse>('GET', `/api/docs/${encodeURIComponent(id)}`);
-    p.catch(() => docContents.delete(id));
+  if (p) {
+    docContents.delete(id);
     docContents.set(id, p);
+    return p;
+  }
+  p = api<DocResponse>('GET', `/api/docs/${encodeURIComponent(id)}`);
+  p.catch(() => docContents.delete(id));
+  docContents.set(id, p);
+  while (docContents.size > DOC_CONTENTS_MAX) {
+    const oldest = docContents.keys().next().value;
+    if (oldest === undefined) break;
+    docContents.delete(oldest);
   }
   return p;
 }
 
 
 /** With `thread`, archiving takes every version in the doc's thread (the conductor picks them). */
+let saveWidthTimer: number | undefined;
 function saveWidth(key: string, width: number | null): void {
-  try {
-    if (width == null) localStorage.removeItem(key);
-    else localStorage.setItem(key, String(Math.round(width)));
-  } catch {
-    // Not persisted; the width still applies until the app restarts.
-  }
+  window.clearTimeout(saveWidthTimer);
+  saveWidthTimer = window.setTimeout(() => {
+    try {
+      if (width == null) localStorage.removeItem(key);
+      else localStorage.setItem(key, String(Math.round(width)));
+    } catch {
+      // Not persisted; the width still applies until the app restarts.
+    }
+  }, 200);
 }
 
 export function setPreviewWidth(previewWidth: number | null): void {
@@ -1699,46 +1799,43 @@ async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
 }
 
 const attachmentBlobs = new Map<string, Promise<Blob>>();
-/** An attached image's bytes, fetched from the conductor with the app token (cached). */
-function attachmentBlob(threadId: string, file: string, retried = false): Promise<Blob> {
+const ATTACHMENT_BLOBS_MAX = 80;
+/** An attached image's bytes, fetched from the conductor with the app token (LRU-cached). */
+export function attachmentBlob(threadId: string, file: string, retried = false): Promise<Blob> {
   const key = `${threadId}/${file}`;
   let p = retried ? undefined : attachmentBlobs.get(key);
-  if (!p) {
-    p = (async () => {
-      if (!conn) throw new Error('Not connected to Crew');
-      const target = conn;
-      const res = await fetch(`${target.url}/api/attachments/${encodeURIComponent(threadId)}/${encodeURIComponent(file)}`, {
-        headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
-        redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
-      });
-      if (res.type === 'opaqueredirect' || (res.status === 403 && !/^(image|video)\//.test(res.headers.get('content-type') ?? ''))) {
-        const next = retried ? null : await reauth();
-        if (next && next.url === target.url && conn?.url === target.url) return attachmentBlob(threadId, file, true);
-        throw new Error(SIGNED_OUT);
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.blob();
-    })();
-    p.catch(() => attachmentBlobs.delete(key));
+  if (p) {
+    attachmentBlobs.delete(key);
     attachmentBlobs.set(key, p);
+    return p;
   }
-  return p;
-}
-
-const attachmentUrls = new Map<string, Promise<string>>();
-/** An attached image as a blob: URL, for the app's own <img> tags (cached). */
-export function attachmentUrl(threadId: string, file: string): Promise<string> {
-  const key = `${threadId}/${file}`;
-  let p = attachmentUrls.get(key);
-  if (!p) {
-    p = attachmentBlob(threadId, file).then((blob) => URL.createObjectURL(blob));
-    p.catch(() => attachmentUrls.delete(key));
-    attachmentUrls.set(key, p);
+  p = (async () => {
+    if (!conn) throw new Error('Not connected to Crew');
+    const target = conn;
+    const res = await fetch(`${target.url}/api/attachments/${encodeURIComponent(threadId)}/${encodeURIComponent(file)}`, {
+      headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
+      redirect: target.url.startsWith('https:') ? 'manual' : 'follow',
+    });
+    if (res.type === 'opaqueredirect' || (res.status === 403 && !/^(image|video)\//.test(res.headers.get('content-type') ?? ''))) {
+      const next = retried ? null : await reauth();
+      if (next && next.url === target.url && conn?.url === target.url) return attachmentBlob(threadId, file, true);
+      throw new Error(SIGNED_OUT);
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
+  })();
+  p.catch(() => attachmentBlobs.delete(key));
+  attachmentBlobs.set(key, p);
+  while (attachmentBlobs.size > ATTACHMENT_BLOBS_MAX) {
+    const oldest = attachmentBlobs.keys().next().value;
+    if (oldest === undefined) break;
+    attachmentBlobs.delete(oldest);
   }
   return p;
 }
 
 const attachmentDataUrls = new Map<string, Promise<string>>();
+const ATTACHMENT_DATA_URLS_MAX = 40;
 /**
  * A thread image as a data: URL, for HTML documents. They render in a sandboxed frame with
  * no origin of its own, which cannot load the app's blob: URLs.
@@ -1746,19 +1843,19 @@ const attachmentDataUrls = new Map<string, Promise<string>>();
 export function attachmentDataUrl(threadId: string, file: string): Promise<string> {
   const key = `${threadId}/${file}`;
   let p = attachmentDataUrls.get(key);
-  if (!p) {
-    // Straight from the bytes: the app's CSP has no blob: in connect-src, so fetch() on a blob: URL fails.
-    p = attachmentBlob(threadId, file).then(
-      (blob) =>
-        new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
-          reader.readAsDataURL(blob);
-        }),
-    );
-    p.catch(() => attachmentDataUrls.delete(key));
+  if (p) {
+    attachmentDataUrls.delete(key);
     attachmentDataUrls.set(key, p);
+    return p;
+  }
+  // Straight from the bytes: the app's CSP has no blob: in connect-src, so fetch() on a blob: URL fails.
+  p = attachmentBlob(threadId, file).then(blobDataUrl);
+  p.catch(() => attachmentDataUrls.delete(key));
+  attachmentDataUrls.set(key, p);
+  while (attachmentDataUrls.size > ATTACHMENT_DATA_URLS_MAX) {
+    const oldest = attachmentDataUrls.keys().next().value;
+    if (oldest === undefined) break;
+    attachmentDataUrls.delete(oldest);
   }
   return p;
 }
@@ -2804,7 +2901,18 @@ export function setChatBeside(chatBeside: boolean): void {
 }
 
 // Keeps the thread on screen's place: which doc is open in it, if any, and the chat beside it.
+let lastPlaceState: { view: View; previewOpen: boolean; chatBeside: boolean; preview: Record<string, string | undefined> } | null = null;
 subscribe(() => {
+  if (
+    lastPlaceState &&
+    lastPlaceState.view === state.view &&
+    lastPlaceState.previewOpen === state.previewOpen &&
+    lastPlaceState.chatBeside === state.chatBeside &&
+    lastPlaceState.preview === state.preview
+  ) {
+    return;
+  }
+  lastPlaceState = { view: state.view, previewOpen: state.previewOpen, chatBeside: state.chatBeside, preview: state.preview };
   const id = leadThreadOf(state.view);
   if (!id) return;
   // The lead's chat by its session id, known only once the thread is: restore it now, then save from there.
@@ -2945,7 +3053,28 @@ export function closeServerLogin(): void {
   void loadConnections(true);
 }
 
-// Coming back from Terminal or the browser: check again, past the cache.
+// Connect immediately when the local conductor finishes booting (no waiting for exponential backoff).
+if (typeof window !== 'undefined') {
+  window.crewHost?.onConductorReady?.(() => {
+    if (state.connection !== 'online' && !state.signedOut) {
+      attempts = 0;
+      void connect();
+    }
+  });
+}
+
+// Coming back from Terminal or the browser: only re-check connections when on Settings, signing in,
+// or a team-used connection is currently broken (and at most once per 15s), instead of spawning 6+ CLIs on every Cmd-Tab.
+let lastFocusCheck = 0;
 window.addEventListener('focus', () => {
-  if (state.connection === 'online' && !state.signedOut) void loadConnections(true);
+  if (state.connection !== 'online' || state.signedOut) return;
+  const needsRefresh =
+    state.view.name === 'settings' ||
+    Object.keys(state.signingIn).length > 0 ||
+    state.connections.some((c) => c.usedBy.length > 0 && c.status !== 'connected');
+  if (!needsRefresh) return;
+  const now = Date.now();
+  if (now - lastFocusCheck < 15_000) return;
+  lastFocusCheck = now;
+  void loadConnections();
 });

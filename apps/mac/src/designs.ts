@@ -54,19 +54,19 @@ let state: DesignsState = { list: null, open: {}, loading: {}, errors: {}, savin
 let epoch = 0;
 
 const listeners = new Set<() => void>();
+const subscribeDesigns = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
 function set(patch: Partial<DesignsState> | ((s: DesignsState) => Partial<DesignsState>)): void {
   state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
   for (const l of listeners) l();
 }
 
 export function useDesigns<T>(select: (s: DesignsState) => T): T {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => select(state),
-  );
+  return useSyncExternalStore(subscribeDesigns, () => select(state));
 }
 
 export const designsState = () => state;

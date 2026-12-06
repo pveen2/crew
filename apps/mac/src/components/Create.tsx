@@ -3,13 +3,14 @@
 // its actions written out. On a board the same composer makes images from the picked pins; they
 // appear in the board's chat stream so you can review, iterate, or pin the ones you want.
 
+import { displayBlob, blobDataUrl } from '../blob-url';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
 import type { MediaImageSize, MediaItem, MediaRatio, MediaRef, MediaVideoResolution, Pin, Thread } from '@crew/protocol';
 import { MEDIA_RATIOS } from '@crew/protocol';
 import { Button, ChipSelect, Composer, Icon, IconButton, NavItem, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, TextField, Tip, cx, toast } from '@crew/ui';
-import { attachmentUrl, blobBase64, navigate, personName, pinImage, pinsOf, unpin, useApp, type CreateTab } from '../store';
+import { attachmentDataUrl, blobBase64, navigate, personName, pinImage, pinsOf, unpin, useApp, type CreateTab } from '../store';
 import {
   deleteMedia,
   deriveMedia,
@@ -204,14 +205,7 @@ function useThumb(id: string | undefined): string {
   const [src, setSrc] = useState<{ id: string; url: string }>({ id: '', url: '' });
   useEffect(() => {
     if (!id) return;
-    let live = true;
-    mediaThumb(id).then(
-      (url) => live && setSrc({ id, url }),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
+    return displayBlob(mediaThumb(id), (url) => setSrc({ id, url }));
   }, [id]);
   return id && src.id === id ? src.url : '';
 }
@@ -220,14 +214,7 @@ function useFull(id: string | undefined): string {
   const [src, setSrc] = useState<{ id: string; url: string }>({ id: '', url: '' });
   useEffect(() => {
     if (!id) return;
-    let live = true;
-    mediaFull(id).then(
-      (url) => live && setSrc({ id, url }),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
+    return displayBlob(mediaFull(id), (url) => setSrc({ id, url }));
   }, [id]);
   return id && src.id === id ? src.url : '';
 }
@@ -485,7 +472,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
   useEffect(() => {
     if (!editing) return;
     let live = true;
-    void mediaThumb(editing.id).then((url) => {
+    void mediaThumb(editing.id).then(blobDataUrl).then((url) => {
       if (!live) return;
       // Taken only once it is in the composer (an effect that ran twice must not lose it).
       if (board) editInBoardComposer(board, null);
@@ -543,7 +530,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
       setError('Use at most 10 images to work from.');
       return;
     }
-    const url = await mediaThumb(item.id);
+    const url = await mediaThumb(item.id).then(blobDataUrl);
     setRefs((list) => {
       if (list.some((r) => 'media' in r.ref && r.ref.media === item.id)) return list;
       if (list.length + fixedCount >= 10) return list;
@@ -561,7 +548,7 @@ export function GenerateComposer({ board, autoFocus, onGenerated }: { board?: st
       setError('Use at most 10 images to work from.');
       return;
     }
-    const url = await attachmentUrl(boardId, pin.file);
+    const url = await attachmentDataUrl(boardId, pin.file);
     setRefs((list) => {
       if (list.some((r) => 'board' in r.ref && r.ref.board === boardId && r.ref.file === pin.file)) return list;
       if (list.length + fixedCount >= 10) return list;
@@ -817,7 +804,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const models = useMedia((s) => s.models);
   const people = useApp((s) => s.people);
   const me = useApp((s) => s.me);
-  const threads = useApp((s) => s.threads);
+  const board = useApp((s) => (item.boardId ? s.threads[item.boardId] : undefined));
   const now = useNow(60_000);
   const video = item.kind === 'video';
   const full = useFull(item.status === 'ready' ? item.id : undefined);
@@ -827,7 +814,7 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   const [busy, setBusy] = useState('');
   const back = () => navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }) });
   const go = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(filter === 'all' ? {} : { filter }), item: to.id });
-  const ready = list.filter((i) => i.status === 'ready');
+  const ready = useMemo(() => list.filter((i) => i.status === 'ready'), [list]);
   const at = ready.findIndex((i) => i.id === item.id);
   const closeFullscreen = () => {
     setFullscreen(false);
@@ -840,18 +827,22 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
   }, [fullscreen, video, item.status]);
 
   // ← and → step through the grid, Esc goes back to it.
+  const navRef = useRef({ ready, at, filter });
+  navRef.current = { ready, at, filter };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable], [role="dialog"], [role="menu"], [role="listbox"]')) return;
-      if (e.key === 'ArrowLeft') go(ready[at - 1]);
-      else if (e.key === 'ArrowRight') go(ready[at + 1]);
-      else if (e.key === 'Escape') back();
+      const cur = navRef.current;
+      const step = (to: MediaItem | undefined) => to && navigate({ name: 'create', ...(cur.filter === 'all' ? {} : { filter: cur.filter }), item: to.id });
+      if (e.key === 'ArrowLeft') step(cur.ready[cur.at - 1]);
+      else if (e.key === 'ArrowRight') step(cur.ready[cur.at + 1]);
+      else if (e.key === 'Escape') navigate({ name: 'create', ...(cur.filter === 'all' ? {} : { filter: cur.filter }) });
       else return;
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   // Its versions: what it was made from, what was made with it, and those made alongside it.
   const versions = useMemo(() => {
@@ -924,7 +915,6 @@ function MediaDetail({ item, list, filter }: { item: MediaItem; list: MediaItem[
       navigate({ name: 'new' });
     });
 
-  const board = item.boardId ? threads[item.boardId] : undefined;
   const by = item.by && me ? (item.by === me.toLowerCase() ? 'You' : personName(item.by, people)) : null;
   const modelLabel = models?.image.find((m) => m.id === item.model)?.label ?? (video ? 'Gemini Omni' : item.model);
   return (

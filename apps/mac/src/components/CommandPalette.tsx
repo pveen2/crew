@@ -146,8 +146,21 @@ function useMessageHits(query: string, open: boolean): { hits: SearchHit[]; load
 /**
  * Search (⌘K): every thread, open or done, every doc, the agents and the people. This is where the
  * Done and Agents screens went. A doc opens in the thread it came from; Go to → Docs opens the gallery.
+ * Unmounts shortly after closing so none of its 17 store subscriptions run while closed.
  */
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  useEffect(() => {
+    if (open || !mounted) return;
+    const t = window.setTimeout(() => setMounted(false), 220);
+    return () => window.clearTimeout(t);
+  }, [open, mounted]);
+  if (!mounted) return null;
+  return <CommandPaletteBody open={open} onClose={onClose} />;
+}
+
+function CommandPaletteBody({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState<'search' | 'keys'>('search');
   const view = useApp((s) => s.view);

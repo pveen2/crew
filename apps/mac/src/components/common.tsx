@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, Tip, toast, type FaceSize, type IconName } from '@crew/ui';
@@ -116,10 +116,10 @@ function onMarkdownClick(e: MouseEvent<HTMLDivElement>): void {
   );
 }
 
-export function Markdown({ text, className }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => markdownHtml(text), [text]);
   return <div className={`md ${className ?? ''}`} onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />;
-}
+});
 
 // ---------------------------------------------------------------------------
 // Streaming: an agent message shows while it is being written, at an even pace.
@@ -292,7 +292,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, fresh }: { text: strin
  * on screen before this mounted (`seen` characters) do not fade again.
  */
 function BlockMarkdown({ text, seen, writing }: { text: string; seen: number; writing: boolean }) {
-  const blocks = splitMarkdownBlocks(text);
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
   const [seenBlocks] = useState(() => (seen > 0 ? splitMarkdownBlocks(text.slice(0, seen)).length : 0));
   return (
     <div className={writing ? 'md md--streaming' : 'md'} onClick={onMarkdownClick}>
@@ -388,14 +388,47 @@ export function RoleFaces({ roles, size = 'xs' }: { roles: string[]; size?: Face
   return <FaceStack roles={roles} labels={labels} size={size} />;
 }
 
+/** Shared interval clocks so many mounted timestamps share a single setInterval per cadence. */
+const clocks = new Map<number, { now: number; timer: number | null; listeners: Set<() => void> }>();
+function clockFor(intervalMs: number) {
+  let c = clocks.get(intervalMs);
+  if (!c) {
+    c = { now: Date.now(), timer: null, listeners: new Set() };
+    clocks.set(intervalMs, c);
+  }
+  return c;
+}
+const NOOP_SUBSCRIBE = () => () => {};
+
 export function useNow(intervalMs = 1000, active = true): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(t);
+  const subscribe = useMemo(() => {
+    if (!active) return NOOP_SUBSCRIBE;
+    const c = clockFor(intervalMs);
+    return (l: () => void) => {
+      c.listeners.add(l);
+      if (c.timer === null) {
+        c.now = Date.now();
+        c.timer = window.setInterval(() => {
+          c.now = Date.now();
+          for (const fn of c.listeners) fn();
+        }, intervalMs);
+      }
+      return () => {
+        c.listeners.delete(l);
+        if (c.listeners.size === 0 && c.timer !== null) {
+          window.clearInterval(c.timer);
+          c.timer = null;
+        }
+      };
+    };
   }, [intervalMs, active]);
-  return now;
+  const frozen = useRef(Date.now());
+  return useSyncExternalStore(subscribe, () => {
+    if (!active) return frozen.current;
+    const c = clockFor(intervalMs);
+    frozen.current = c.now;
+    return c.now;
+  });
 }
 
 /** "45s", "3m", "1h 20m": durations in running text. */

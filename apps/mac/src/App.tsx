@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
 import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
@@ -7,20 +7,24 @@ import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { LinkPrompt } from './components/LinkPrompt';
-import { ThreadView } from './components/ThreadView';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
-import { TeamView } from './components/TeamView';
-import { DocsView } from './components/DocsView';
-import { BoardsView } from './components/BoardsView';
-import { DesignsView } from './components/Designs';
-import { DesignCanvas, DesignMissing } from './components/DesignCanvas';
 import { loadDesign, useDesigns } from './designs';
-import { CreateView } from './components/Create';
-import { SettingsView } from './components/SettingsView';
 import { AllThreadsView, DoneView, NewThreadView, StartingThreadView } from './components/Screens';
 import { CommandPalette } from './components/CommandPalette';
-import { ShareDialog } from './components/ShareDialog';
-import { DmView, NewMessageView } from './components/MessagesView';
+
+// Route-level code splitting so heavy secondary workspaces don't delay initial boot & first paint.
+const ThreadView = lazy(() => import('./components/ThreadView').then((m) => ({ default: m.ThreadView })));
+const TeamView = lazy(() => import('./components/TeamView').then((m) => ({ default: m.TeamView })));
+const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ default: m.DocsView })));
+const BoardsView = lazy(() => import('./components/BoardsView').then((m) => ({ default: m.BoardsView })));
+const DesignsView = lazy(() => import('./components/Designs').then((m) => ({ default: m.DesignsView })));
+const DesignCanvas = lazy(() => import('./components/DesignCanvas').then((m) => ({ default: m.DesignCanvas })));
+const DesignMissing = lazy(() => import('./components/DesignCanvas').then((m) => ({ default: m.DesignMissing })));
+const CreateView = lazy(() => import('./components/Create').then((m) => ({ default: m.CreateView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const ShareDialog = lazy(() => import('./components/ShareDialog').then((m) => ({ default: m.ShareDialog })));
+const DmView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.DmView })));
+const NewMessageView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.NewMessageView })));
 
 export function App() {
   const view = useApp((s) => s.view);
@@ -173,7 +177,11 @@ export function App() {
       <ServerLoginDialog />
       <LinkPrompt />
       <CommandPalette open={searching} onClose={() => setSearching(false)} />
-      {shareDialog && <ShareDialog threadId={shareDialog} onClose={() => openShareDialog(null)} />}
+      {shareDialog && (
+        <Suspense fallback={null}>
+          <ShareDialog threadId={shareDialog} onClose={() => openShareDialog(null)} />
+        </Suspense>
+      )}
       <Toasts />
       <div className="app-body">
       <Sidebar
@@ -215,6 +223,7 @@ export function App() {
         <div className="panes">
           {/* A fresh view per route: a thread's scroll position relies on it. */}
           <PaneErrorBoundary resetKey={viewKey}>
+          <Suspense fallback={null}>
           {view.name === 'new' && <NewThreadView key={view.role ?? ''} initialRole={view.role} />}
           {view.name === 'starting' && <StartingThreadView />}
           {view.name === 'done' && <DoneView />}
@@ -229,6 +238,7 @@ export function App() {
           {view.name === 'thread' && <ThreadView key={view.threadId} threadId={view.threadId} sessionId={view.sessionId} />}
           {view.name === 'dm' && <DmView key={view.dmId} dmId={view.dmId} />}
           {view.name === 'message' && <NewMessageView initialTo={view.to} />}
+          </Suspense>
           </PaneErrorBoundary>
         </div>
       </div>

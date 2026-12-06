@@ -246,17 +246,27 @@ function sendLeave() {
   emit({ type: 'leave' });
 }
 
+let moveRaf = 0;
+let pendingMove = null;
 function onMove(doc, e) {
   if (!on || locked || !e.isTrusted) return;
   if (e.buttons !== 0) return;
-  const found = findMediaAt(doc, e);
-  if (!found) {
-    if (current) sendLeave();
-    return;
-  }
-  const id = rememberTarget({ el: found.el, kind: found.kind, src: found.src, poster: found.poster, alt: found.alt });
-  current = { id, el: found.el, kind: found.kind, src: found.src, poster: found.poster, alt: found.alt };
-  sendHover({ ...current, rect: found.rect });
+  pendingMove = { doc, target: e.target, clientX: e.clientX, clientY: e.clientY };
+  if (moveRaf) return;
+  moveRaf = requestAnimationFrame(() => {
+    moveRaf = 0;
+    const m = pendingMove;
+    pendingMove = null;
+    if (!m || !on || locked) return;
+    const found = findMediaAt(m.doc, m);
+    if (!found) {
+      if (current) sendLeave();
+      return;
+    }
+    const id = rememberTarget({ el: found.el, kind: found.kind, src: found.src, poster: found.poster, alt: found.alt });
+    current = { id, el: found.el, kind: found.kind, src: found.src, poster: found.poster, alt: found.alt };
+    sendHover({ ...current, rect: found.rect });
+  });
 }
 
 function onContextMenu(doc, e) {
@@ -310,7 +320,17 @@ function hook(doc) {
   }
   const scan = () => { for (const f of doc.querySelectorAll('iframe')) watchFrame(f); };
   scan();
-  if (doc.documentElement) new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
+  if (doc.documentElement) {
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          if (n.tagName === 'IFRAME') watchFrame(n);
+          else if (n.querySelectorAll) { for (const f of n.querySelectorAll('iframe')) watchFrame(f); }
+        }
+      }
+    }).observe(doc.documentElement, { childList: true, subtree: true });
+  }
 }
 function watchFrame(f) {
   if (f.__crewPinsWatched) return;
@@ -731,7 +751,6 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
     await ensure(guest);
     return run(guest, `globalThis.__crewPins.${expr}`);
   };
-
   const scaleEvent = (guest, ev) => {
     const z = typeof guest.getZoomFactor === 'function' ? guest.getZoomFactor() : 1;
     if (z === 1 || !ev) return ev;
@@ -746,15 +765,21 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
     const gen = (pumps.get(id) ?? 0) + 1;
     pumps.set(id, gen);
     (async () => {
+      try {
+        await ensure(guest);
+      } catch {
+        return;
+      }
       while (pumps.get(id) === gen && !guest.isDestroyed() && !host.isDestroyed()) {
         let events;
         try {
-          events = await call(guest, 'next()');
+          events = await run(guest, 'typeof globalThis.__crewPins === "object" ? globalThis.__crewPins.next() : null');
+          if (events === null) return;
         } catch {
           return;
         }
         if (pumps.get(id) !== gen || host.isDestroyed()) return;
-        if (events.length) host.send('crew:page-pins-event', id, events.map((ev) => scaleEvent(guest, ev)));
+        if (Array.isArray(events) && events.length) host.send('crew:page-pins-event', id, events.map((ev) => scaleEvent(guest, ev)));
       }
     })();
   };
@@ -771,8 +796,7 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
       case 'stop':
         activeTabs.delete(guest.id);
         pumps.set(guest.id, (pumps.get(guest.id) ?? 0) + 1);
-        await call(guest, 'stop()');
-        return call(guest, 'release()');
+        return run(guest, 'if (globalThis.__crewPins) { globalThis.__crewPins.stop(); globalThis.__crewPins.release(); }');
       case 'lock':
         return call(guest, `lock(${Boolean(arg)})`);
       case 'fetch': {

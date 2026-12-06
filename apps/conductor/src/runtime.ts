@@ -690,6 +690,11 @@ export class Runtime {
   }
 
   private broadcast(msg: ServerMessage): void {
+    // Activity contains the live thread title, session state and most recent work or message.
+    if (msg.kind === 'thread' || msg.kind === 'session' || (msg.kind === 'event' &&
+        ['message', 'tool_call', 'subagent_started', 'turn_done'].includes(msg.event.type))) {
+      this.scheduleActivityBroadcast();
+    }
     for (const fn of this.listeners) {
       try {
         fn(msg);
@@ -697,6 +702,16 @@ export class Runtime {
         console.warn('[runtime] listener failed', err);
       }
     }
+  }
+
+  private activityTimer: NodeJS.Timeout | null = null;
+  private scheduleActivityBroadcast(): void {
+    if (this.shuttingDown || !this.listeners.size || this.activityTimer) return;
+    this.activityTimer = setTimeout(() => {
+      this.activityTimer = null;
+      this.broadcast({ kind: 'activity', activity: this.activity() });
+    }, 150);
+    this.activityTimer.unref();
   }
 
   private emit(session: SessionRow, turnId: string | null, body: CrewEventBody): CrewEvent {
@@ -1036,8 +1051,49 @@ export class Runtime {
     return out;
   }
 
-  async roles(): Promise<RoleSummary[]> {
-    const crew = await loadCrew();
+  private batchWithMeta(threads: Array<Omit<Thread, 'roles' | 'statusText' | 'usage'>>): Thread[] {
+    if (!threads.length) return [];
+    const meta = this.store.batchThreadMeta(threads);
+    const emptyUsage: Usage = { costUsd: null, inputTokens: 0, outputTokens: 0, unpricedTokens: 0 };
+    let peopleNames: Map<string, string> | null = null;
+    const nameFor = (email: string) => {
+      const e = email.toLowerCase();
+      peopleNames ??= namePeople(this.store.people());
+      return peopleNames.get(e) ?? namePeople([...peopleNames.keys(), e]).get(e) ?? e;
+    };
+    return threads.map((t) => {
+      const sessions = meta.sessions.get(t.id) ?? [];
+      const roles = [...new Set(sessions.map((s) => s.role))];
+      let statusText = '';
+      if (t.status === 'needs_you') statusText = 'Needs you';
+      else if (t.status === 'interrupted') statusText = 'Interrupted';
+      else if (t.status === 'error') statusText = 'Failed';
+      else if (t.status === 'running') {
+        const busy = sessions.filter((s) => s.status === 'running').at(-1);
+        const last = busy && meta.latestWork.get(busy.id);
+        if (last?.type === 'subagent_started') statusText = `Waiting for ${last.role}`;
+        else if (last?.type === 'tool_call') statusText = `Using ${last.name.replace(/^mcp__\w+?__/, '')}`;
+        else statusText = 'Working';
+      } else {
+        const held = meta.held.get(t.id);
+        const waiting = held ? [...new Set(held.flatMap((e) => (e.type === 'message' ? (e.mentions ?? []) : [])))] : [];
+        statusText = waiting.length ? `Waiting for ${waiting.map(nameFor).join(', ')}` : 'Done';
+      }
+      const pins = t.board ? (meta.pins.get(t.id) ?? []) : undefined;
+      return {
+        ...t,
+        roles,
+        statusText,
+        usage: meta.usage.get(t.id) ?? emptyUsage,
+        people: meta.people.get(t.id) ?? [],
+        left: meta.left.get(t.id) ?? [],
+        ...(pins ? { pins: { count: pins.length, cover: pins.slice(-COVER_PINS).reverse().map(({ file, name, mime, size }) => ({ file, name, mime, size })) } } : {}),
+      };
+    });
+  }
+
+  async roles(loaded?: LoadedCrew): Promise<RoleSummary[]> {
+    const crew = loaded ?? (await loadCrew());
     return Object.values(crew.agents).map((a) => ({
       name: a.name,
       label: a.label,
@@ -1050,10 +1106,7 @@ export class Runtime {
   }
 
   activity(): AgentActivity[] {
-    return this.store.sessionsWithStatus('running', 'queued', 'interrupted').map((s) => {
-      const thread = this.store.thread(s.threadId);
-      const turn = this.store.lastTurnOfSession(s.id);
-      const last = this.store.lastEventOfSession(s.id, ['tool_call', 'message', 'subagent_started']);
+    return this.store.activeSessionDetails().map(({ session: s, title, since, last }) => {
       let doing = s.status === 'interrupted' ? 'Interrupted, waiting to resume' : 'Starting…';
       if (s.status !== 'interrupted' && last) {
         if (last.type === 'tool_call') doing = `Using ${last.name.replace(/^mcp__\w+?__/, '')}`;
@@ -1064,22 +1117,37 @@ export class Runtime {
         role: s.role,
         sessionId: s.id,
         threadId: s.threadId,
-        threadTitle: thread?.title ?? '',
+        threadTitle: title,
         status: s.status,
         doing,
-        since: turn?.startedAt ?? s.updatedAt,
+        since,
       };
     });
   }
+
+  /**
+   * Cached visibility per thread/DM id: DM membership and old-DM flags are immutable once created,
+   * so high-frequency WebSocket broadcasts avoid 2 SQLite queries per client per frame.
+   */
+  private visibilityCache = new Map<string, { dmPeople: Set<string> | null; oldDm: boolean }>();
 
   /**
    * Whether someone may see a thread or DM (by id): every thread, a DM only when they
    * are in it, and an old DM thread never. Without people (a Mac), every thread.
    */
   canSee(id: string, email: string | null): boolean {
-    const people = this.store.dmPeople(id);
-    if (people.length) return Boolean(email && people.includes(email.toLowerCase()));
-    return !this.store.isDmThread(id);
+    let entry = this.visibilityCache.get(id);
+    if (!entry) {
+      const people = this.store.dmPeople(id);
+      entry = {
+        dmPeople: people.length ? new Set(people) : null,
+        oldDm: people.length ? false : this.store.isDmThread(id),
+      };
+      if (this.visibilityCache.size >= 2000) this.visibilityCache.clear();
+      this.visibilityCache.set(id, entry);
+    }
+    if (entry.dmPeople) return Boolean(email && entry.dmPeople.has(email.toLowerCase()));
+    return !entry.oldDm;
   }
 
   /**
@@ -1164,6 +1232,7 @@ export class Runtime {
   sendDmTo(by: string, others: string[], text: string, uploads?: AttachmentUpload[], clientId?: string): { dm: Dm; message: DmMessage } {
     this.dmsReadyOrThrow();
     const dm = this.store.dmFor(this.dmPeople(by, others), () => newId('d'));
+    this.visibilityCache.delete(dm.id);
     return this.sendDm(dm.id, by, text, uploads, clientId);
   }
 
@@ -1187,16 +1256,18 @@ export class Runtime {
 
   async state(): Promise<StateResponse> {
     const crew = await loadCrew();
-    const threads = this.store.threads();
+    const active = this.store.activeThreads();
+    const done = this.store.recentDoneThreads(200);
+    const enriched = this.batchWithMeta([...active, ...done]);
     return {
       team: {
         name: crew.config.name,
         suggestions: crew.config.suggestions ?? [],
       },
-      threads: threads.filter((t) => !t.archived).map((t) => this.withMeta(t)),
-      done: threads.filter((t) => t.archived).slice(0, 200).map((t) => this.withMeta(t)),
+      threads: enriched.slice(0, active.length),
+      done: enriched.slice(active.length),
       inbox: this.store.openInbox(),
-      roles: await this.roles(),
+      roles: await this.roles(crew),
       activity: this.activity(),
     };
   }
@@ -2354,17 +2425,22 @@ export class Runtime {
       let draft = '';
       let draftSent = '';
       let draftTimer: NodeJS.Timeout | null = null;
-      const sendDraft = (text: string) => this.broadcast({ kind: 'draft', threadId: session.threadId, sessionId, text });
+      const sendDraft = (text: string, delta: string, reset: boolean) => {
+        this.broadcast({ kind: 'draft', threadId: session.threadId, sessionId, text });
+        this.broadcast({ kind: 'draft_delta', threadId: session.threadId, sessionId, delta, ...(reset ? { reset: true } : {}) });
+      };
       const flushDraft = () => {
         draftTimer = null;
         if (draft === draftSent) return;
+        const reset = !draftSent;
+        const delta = reset ? draft : draft.slice(draftSent.length);
         draftSent = draft;
-        sendDraft(draft);
+        sendDraft(draft, delta, reset);
       };
       /** The draft is done with. Tells the app to drop it when `drop`: no message replaces it. */
       const endDraft = (drop: boolean) => {
         if (draftTimer) clearTimeout(draftTimer);
-        if (drop && draftSent) sendDraft('');
+        if (drop && draftSent) sendDraft('', '', true);
         draftTimer = null;
         draft = draftSent = '';
       };
@@ -2377,12 +2453,12 @@ export class Runtime {
               draft = '';
               if (draftTimer) clearTimeout(draftTimer);
               draftTimer = null;
-              if (draftSent) sendDraft('');
+              if (draftSent) sendDraft('', '', true);
               draftSent = '';
             }
             draft += e.text;
             // Nothing to show yet, or it may still become the quiet answer.
-            if (!draft.trim() || QUIET.startsWith(draft.trim())) break;
+            if (!draftSent && (!draft.trim() || QUIET.startsWith(draft.trim()))) break;
             if (!draftSent) flushDraft();
             else draftTimer ??= setTimeout(flushDraft, 50);
             break;
@@ -2515,16 +2591,30 @@ export class Runtime {
     return outcome;
   }
 
-  /** An attached image, video or PDF for the app, or undefined. */
-  attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined {
+  /** An attached image, video or PDF on disk (for streaming without buffering up to 100 MB in RAM). */
+  attachmentPath(threadId: string, file: string): { mime: string; path: string; size: number } | undefined {
     if (!/^[\w-]+$/.test(threadId) || !/^[\w.-]+$/.test(file) || file.startsWith('.')) return undefined;
     const p = join(paths.attachments, threadId, file);
-    if (!existsSync(p)) return undefined;
+    let size: number;
+    try {
+      const st = statSync(p);
+      if (!st.isFile()) return undefined;
+      size = st.size;
+    } catch {
+      return undefined;
+    }
     const ext = file.split('.').pop()?.toLowerCase() ?? '';
     const mime =
       Object.entries(ATTACHMENT_TYPES).find(([, e]) => e === ext)?.[0] ??
       (ext === 'jpeg' ? 'image/jpeg' : ext === 'm4v' ? 'video/mp4' : 'application/octet-stream');
-    return { mime, data: readFileSync(p) };
+    return { mime, path: p, size };
+  }
+
+  /** An attached image, video or PDF for the app, or undefined. */
+  attachmentFile(threadId: string, file: string): { mime: string; data: Buffer } | undefined {
+    const info = this.attachmentPath(threadId, file);
+    if (!info) return undefined;
+    return { mime: info.mime, data: readFileSync(info.path) };
   }
 
   /** An attachment's size, without reading it (undefined: no such file). */
@@ -3370,6 +3460,7 @@ export class Runtime {
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    if (this.activityTimer) clearTimeout(this.activityTimer);
     for (const c of this.titleJobs.values()) c.abort();
     const pending = [...this.running.values()];
     for (const r of pending) r.controller.abort('shutdown' satisfies AbortReason);

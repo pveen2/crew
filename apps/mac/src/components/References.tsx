@@ -1,6 +1,7 @@
 // References inside Create: Products (live Shopify lookup) and Models (saved turnaround sheets /
 // model photos), plus the popover pickers and @mention builders shared by Create and chat.
 
+import { displayBlob } from '../blob-url';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import type { ModelReference, ProductReference } from '@crew/protocol';
 import { Button, Icon, IconButton, Panel, PanelHeader, Spinner, Text, TextField, cx, toast, type MentionOption } from '@crew/ui';
@@ -36,14 +37,7 @@ export function useModelThumb(id: string | undefined): string {
   const [src, setSrc] = useState<{ id: string; url: string }>({ id: '', url: '' });
   useEffect(() => {
     if (!id) return;
-    let live = true;
-    modelThumb(id).then(
-      (url) => live && setSrc({ id, url }),
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
+    return displayBlob(modelThumb(id), (url) => setSrc({ id, url }));
   }, [id]);
   return id && src.id === id ? src.url : '';
 }

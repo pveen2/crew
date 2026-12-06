@@ -3,11 +3,9 @@
 // copies it into the app as Resources/runtime, and the installed app runs the
 // conductor from there on its own built-in Node (see electron/main.cjs).
 //
-// Same layout as the repo (apps/conductor, packages/*, crew), so the conductor
-// runs from its TypeScript sources unchanged. Workspace packages are symlinked
-// into node_modules; Node follows the links to packages/, outside any
-// node_modules folder, where it may strip TypeScript types.
+// Keep the repo layout for module-relative paths, team imports and subprocess entry points.
 
+import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -33,6 +31,15 @@ writeFileSync(join(out, '.npmrc'), 'node-linker=hoisted\n');
 execFileSync('pnpm', ['install', '--prod', '--ignore-scripts', '--no-frozen-lockfile', '--config.confirmModulesPurge=false'], {
   cwd: out,
   stdio: 'inherit',
+});
+await build({
+  entryPoints: [join(repo, 'apps/conductor/src/main.ts')],
+  outfile: join(out, 'apps/conductor/src/main.mjs'),
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'esm',
+  packages: 'external',
 });
 rmSync(join(out, '.npmrc'));
 console.log(`runtime ready in ${out}`);
