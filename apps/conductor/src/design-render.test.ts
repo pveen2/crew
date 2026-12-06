@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ import {
   renderQueued,
   renderableHtml,
   sniffWebImage,
+  sweepRenderProfiles,
   type FetchedImage,
 } from './design-render.ts';
 
@@ -347,6 +348,126 @@ describe('A render never takes the conductor down', () => {
     assert.doesNotMatch(other.out, /alive/);
     assert.match(other.err, /a real bug/);
     assert.ok(new RenderBusyError('x') instanceof RenderError);
+  });
+
+  /**
+   * A stand-in Chrome that renders (answers DevTools well enough for one frame) and, as `extra` says,
+   * leaves its profile hard to delete: `locked` puts a folder in it that cannot be emptied, `writer`
+   * starts a process outside Chrome's group (out of reach of its kill) that writes in it for `writer` ms.
+   */
+  function renderingChrome(dir: string, extra: { locked?: boolean; writer?: number }): string {
+    const cdp = join(dir, 'cdp.mjs');
+    writeFileSync(
+      cdp,
+      `import { WebSocketServer } from ${JSON.stringify(import.meta.resolve('ws'))};
+      import { spawn } from 'node:child_process';
+      import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+      const profile = process.argv.find((a) => a.startsWith('--user-data-dir=')).slice(16);
+      if (${!!extra.locked}) {
+        mkdirSync(profile + '/Locked');
+        writeFileSync(profile + '/Locked/file', 'x');
+        chmodSync(profile + '/Locked', 0o500);
+      }
+      if (${extra.writer ?? 0}) {
+        const code = "const fs = require('node:fs'); const end = Date.now() + ${extra.writer ?? 0}; let i = 0;" +
+          "(function go() { try { fs.writeFileSync(process.argv[1] + '/w' + i++, 'x'); } catch {} if (Date.now() < end) setImmediate(go); })();";
+        spawn(process.execPath, ['-e', code, profile], { detached: true, stdio: 'ignore' }).unref();
+      }
+      // DevTools comes up once the writer writes, so it is at it before the render ends.
+      while (${extra.writer ?? 0} && !existsSync(profile + '/w0')) await new Promise((r) => setTimeout(r, 10));
+      const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 }, () => {
+        process.stderr.write('DevTools listening on ws://127.0.0.1:' + wss.address().port + '/devtools/browser/x\\n');
+      });
+      wss.on('connection', (ws) => {
+        ws.on('message', (m) => {
+          const { id, method } = JSON.parse(String(m));
+          const result = method === 'Target.createTarget' ? { targetId: 't' } : method === 'Target.attachToTarget' ? { sessionId: 's' } :
+            method === 'Page.captureScreenshot' ? { data: ${JSON.stringify(RED.toString('base64'))} } : {};
+          ws.send(JSON.stringify({ id, result }));
+          if (method === 'Page.navigate') ws.send(JSON.stringify({ method: 'Page.domContentEventFired', params: {}, sessionId: 's' }));
+        });
+      });`,
+    );
+    return fakeChrome(dir, `exec "${process.execPath}" "${cdp}" "$@"`);
+  }
+
+  /** Runs `fn` with renders making their profiles in a folder of their own; answers it and what was warned. */
+  async function withProfiles(fn: (tmp: string) => Promise<void>): Promise<string[]> {
+    const tmp = mkdtempSync(join(tmpdir(), 'crew-render-profiles-'));
+    const was = process.env.TMPDIR;
+    const warn = console.warn;
+    const warned: string[] = [];
+    console.warn = (...args: unknown[]) => void warned.push(args.join(' '));
+    process.env.TMPDIR = tmp;
+    try {
+      await fn(tmp);
+    } finally {
+      process.env.TMPDIR = was;
+      console.warn = warn;
+      for (const name of readdirSync(tmp)) if (existsSync(join(tmp, name, 'Locked'))) chmodSync(join(tmp, name, 'Locked'), 0o700);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    return warned;
+  }
+
+  const notRoot = process.getuid?.() === 0 ? 'root can delete anything' : false;
+
+  it('a profile that cannot be deleted never fails the render: it is left, said once, and swept later', { skip: notRoot }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-render-locked-'));
+    try {
+      const chrome = renderingChrome(dir, { locked: true });
+      const warned = await withProfiles(async (tmp) => {
+        const out = await renderFrames([{ frame: { width: 1, height: 1, html: '<p>x</p>' } }], { kit: { css: '' }, chrome, file: () => undefined });
+        assert.equal(out.shots.length, 1);
+        const left = readdirSync(tmp).filter((n) => n.startsWith('crew-design-render-'));
+        assert.equal(left.length, 1);
+        // Fresh, it stays (it could be a render running now); once old and deletable, the sweep takes it.
+        chmodSync(join(tmp, left[0]!, 'Locked'), 0o700);
+        sweepRenderProfiles(60_000, tmp);
+        assert.equal(readdirSync(tmp).length, 1);
+        sweepRenderProfiles(0, tmp);
+        assert.deepEqual(readdirSync(tmp), []);
+      });
+      assert.equal(warned.length, 1, warned.join('\n'));
+      assert.match(warned[0]!, /Left Chrome's profile .*crew-design-render-/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps trying to delete a profile something still writes in, and the render succeeds with it gone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-render-writer-'));
+    try {
+      const chrome = renderingChrome(dir, { writer: 1800 });
+      const warned = await withProfiles(async (tmp) => {
+        const out = await renderFrames([{ frame: { width: 1, height: 1, html: '<p>x</p>' } }], { kit: { css: '' }, chrome, file: () => undefined });
+        assert.equal(out.shots.length, 1);
+        await new Promise((r) => setTimeout(r, 300));
+        assert.deepEqual(readdirSync(tmp), []);
+      });
+      assert.deepEqual(warned, []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sweeps only old profiles that no running Chrome holds, and nothing else', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'crew-render-sweep-'));
+    try {
+      const old = Date.now() / 1000 - 3600;
+      for (const name of ['crew-design-render-old', 'crew-design-render-live', 'crew-design-render-dead', 'something-else']) {
+        mkdirSync(join(tmp, name));
+        writeFileSync(join(tmp, name, 'f'), 'x');
+      }
+      symlinkSync(`host.local-${process.pid}`, join(tmp, 'crew-design-render-live', 'SingletonLock'));
+      symlinkSync('host.local-99999999', join(tmp, 'crew-design-render-dead', 'SingletonLock'));
+      for (const name of readdirSync(tmp)) utimesSync(join(tmp, name), old, old);
+      mkdirSync(join(tmp, 'crew-design-render-new'));
+      sweepRenderProfiles(5 * 60_000, tmp);
+      assert.deepEqual(readdirSync(tmp).sort(), ['crew-design-render-live', 'crew-design-render-new', 'something-else']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("kills Chrome's helpers even when Chrome itself exited first", async () => {

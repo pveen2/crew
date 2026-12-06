@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import { DESIGN_LIMITS, designRefs, resolveDesignRefs, type DesignFrame, type ServerMessage } from '@crew/protocol';
-import { defaultKit, deriveChoices, loadDesignKit, parseKitJson, rewriteKitUrls } from '@crew/sdk/design-kit';
+import { defaultKit, deriveChoices, designKitGuide, loadDesignKit, parseKitJson, rewriteKitUrls, withFaces } from '@crew/sdk/design-kit';
 import { Store } from './db.ts';
 import { DesignConflictError, DesignInputError, Designs, FRAME_GAP, ROW_GAP, placeFrame } from './designs.ts';
 import type { Runtime } from './runtime.ts';
@@ -253,6 +253,89 @@ describe('The design kit', () => {
     assert.deepEqual(parseKitJson('not json'), {});
   });
 
+  it("gives fonts their style and weight: from kit.json, else from a family's only @font-face", () => {
+    const w: string[] = [];
+    const given = parseKitJson(
+      JSON.stringify({
+        fonts: [
+          { label: 'Acme Serif italic', value: 'var(--type-serif)', style: 'italic', weight: 300 },
+          { label: 'Acme Grotesk', value: 'var(--type-grotesk)', style: 'normal', weight: 'normal' },
+          { label: 'Bad', value: 'serif', style: 'slanted', weight: 2000 },
+        ],
+      }),
+      w,
+    );
+    assert.deepEqual(given.fonts, [
+      { label: 'Acme Serif italic', value: 'var(--type-serif)', style: 'italic', weight: 300 },
+      { label: 'Acme Grotesk', value: 'var(--type-grotesk)', style: 'normal', weight: 400 },
+      { label: 'Bad', value: 'serif' },
+    ]);
+    assert.equal(w.length, 2);
+    const css =
+      '@font-face{font-family:"Acme Serif";src:url(kit/s.woff2);font-weight:300;font-style:italic}' +
+      "@font-face{font-family:'Acme Grotesk';src:url(kit/g.woff2)}" +
+      '@font-face{font-family:Acme Mono;src:url(kit/m1.woff2);font-weight:400}@font-face{font-family:Acme Mono;src:url(kit/m2.woff2);font-weight:700}' +
+      ':root{--type-serif:"Acme Serif",serif;--type-grotesk:var(--grotesk);--grotesk:"Acme Grotesk",sans-serif;--type-mono:"Acme Mono",monospace}';
+    // The serif's only face is an italic at 300; the grotesk's a plain 400 (the defaults); the mono has two faces, so nothing is guessed.
+    assert.deepEqual(
+      withFaces(
+        [
+          { label: 'Serif', value: 'var(--type-serif)' },
+          { label: 'Grotesk', value: 'var(--type-grotesk)' },
+          { label: 'Mono', value: 'var(--type-mono)' },
+          { label: 'Said', value: 'var(--type-serif)', weight: 400 },
+        ],
+        css,
+      ),
+      [
+        { label: 'Serif', value: 'var(--type-serif)', style: 'italic', weight: 300 },
+        { label: 'Grotesk', value: 'var(--type-grotesk)', style: 'normal', weight: 400 },
+        { label: 'Mono', value: 'var(--type-mono)' },
+        { label: 'Said', value: 'var(--type-serif)', weight: 400, style: 'italic' },
+      ],
+    );
+    const guide = designKitGuide({ ...defaultKit().kit, fonts: [{ label: 'Acme Serif', value: 'var(--type-serif)', style: 'italic', weight: 300 }] });
+    assert.match(guide, /Acme Serif \(font-family: var\(--type-serif\); font-style: italic; font-weight: 300\)/);
+    assert.match(guide, /style and weight as listed/);
+  });
+
+  it('reads the grid from kit.json, refuses what makes no sense, and tells agents its columns per width', () => {
+    const w: string[] = [];
+    const { grid } = parseKitJson(
+      JSON.stringify({
+        grid: {
+          color: '#ABC',
+          breakpoints: [
+            { minWidth: 1024, columns: 36 },
+            { minWidth: 0, columns: 18 },
+            { minWidth: 600, columns: 0 },
+            { minWidth: 1024, columns: 12 },
+            { minWidth: 1600, columns: 12, gutter: 24, margin: 80 },
+          ],
+        },
+      }),
+      w,
+    );
+    assert.deepEqual(grid, {
+      color: '#aabbcc',
+      breakpoints: [
+        { minWidth: 0, columns: 18 },
+        { minWidth: 1024, columns: 36 },
+        { minWidth: 1600, columns: 12, gutter: 24, margin: 80 },
+      ],
+    });
+    assert.equal(w.length, 2);
+    assert.equal(parseKitJson('{"grid":{"columns":12}}', w).grid, undefined);
+    const guide = designKitGuide({ ...defaultKit().kit, grid });
+    assert.match(guide, /frames narrower than 1024px: 18 columns, no gutters, no side margins; frames 1024px to 1599px wide: 36 columns/);
+    assert.match(guide, /frames 1600px wide and up: 12 columns, 24px gutters, 80px margins/);
+    assert.match(guide, /1080px wide: 36 columns of 30px; 1200px wide: 36 columns of 33\.33px; 1440px wide: 36 columns of 40px; 390px wide: 18 columns of 21\.67px/);
+    // The default kit has a plain 12-column grid; a kit without one says nothing of a grid.
+    assert.deepEqual(defaultKit().kit.grid?.breakpoints, [{ minWidth: 0, columns: 12 }]);
+    assert.match(designKitGuide(defaultKit().kit), /every frame: 12 columns/);
+    assert.doesNotMatch(designKitGuide({ ...defaultKit().kit, grid: undefined }), /grid/);
+  });
+
   it('loads a team design/ folder, serves only its files, and changes version with them', () => {
     const root = mkdtempSync(join(tmpdir(), 'crew-kit-'));
     try {
@@ -262,12 +345,14 @@ describe('The design kit', () => {
       writeFileSync(join(root, 'secret.txt'), 'no');
       writeFileSync(join(root, 'design', 'fonts', 'a.woff2'), 'font-1');
       writeFileSync(join(root, 'design', 'kit.css'), '@font-face{font-family:A;src:url(fonts/a.woff2)}:root{--color-ink:#111}');
-      writeFileSync(join(root, 'design', 'kit.json'), '{"sizes":[{"label":"Big","value":"72px"}]}');
+      writeFileSync(join(root, 'design', 'kit.json'), '{"sizes":[{"label":"Big","value":"72px"}],"grid":{"breakpoints":[{"minWidth":0,"columns":6}]}}');
       symlinkSync(join(root, 'secret.txt'), join(root, 'design', 'leak.png'));
       const one = loadDesignKit(root);
       assert.match(one.kit.css, /kit\/fonts\/a\.woff2/);
       assert.deepEqual(one.kit.sizes, [{ label: 'Big', value: '72px' }]);
-      assert.deepEqual(one.kit.fonts, [{ label: 'A', value: '"A", sans-serif' }]);
+      // Its only face, said nowhere else: the defaults, a plain 400.
+      assert.deepEqual(one.kit.fonts, [{ label: 'A', value: '"A", sans-serif', style: 'normal', weight: 400 }]);
+      assert.deepEqual(one.kit.grid, { breakpoints: [{ minWidth: 0, columns: 6 }] });
       assert.equal(one.file('fonts/a.woff2')?.mime, 'font/woff2');
       for (const bad of ['leak.png', '../secret.txt', 'kit.json', 'fonts/../kit.css', 'nope.woff2']) assert.equal(one.file(bad), undefined, bad);
       writeFileSync(join(root, 'design', 'fonts', 'a.woff2'), 'font-two');

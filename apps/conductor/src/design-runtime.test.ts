@@ -75,7 +75,7 @@ describe('Design tools in the runtime', () => {
     const env = internals.buildMcp(crew, lead, thread('t_1'), true).crew!.env;
     assert.equal(env.CREW_HAS_DESIGNS, '1');
     assert.match(env.CREW_DESIGN_GUIDE!, /var\(--color-clay\) #c8553d/);
-    assert.match(env.CREW_DESIGN_GUIDE!, /var\(--font-display\) \(Acme Display\)/);
+    assert.match(env.CREW_DESIGN_GUIDE!, /Acme Display \(font-family: var\(--font-display\)\)/);
     const own = { ...lead, tools: [{ name: 'render_design', file: '/x/render_design.ts', description: '', env: [] }] };
     assert.equal(internals.buildMcp({ agents: { lead: own }, config: {} }, own, thread('t_2'), true).crew!.env.CREW_HAS_DESIGNS, '0');
   });

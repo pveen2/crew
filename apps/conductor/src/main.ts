@@ -12,7 +12,7 @@ import { costOf, loadPrices, onPrices } from './pricing.ts';
 import { startServer } from './server.ts';
 import { accessEnabled } from './access.ts';
 import { startTeamSync } from './team-sync.ts';
-import { installRenderSafetyNet } from './design-render.ts';
+import { installRenderSafetyNet, sweepRenderProfiles } from './design-render.ts';
 
 // The team may sit in another repo without Crew's packages installed.
 resolveTeamImportsFrom(import.meta.url);
@@ -21,6 +21,8 @@ resolveTeamImportsFrom(import.meta.url);
 // leaves turns or the database in a state no one checked should not run on. The exception is a
 // design render, whose failures belong to the request that asked for it (design-render.ts).
 installRenderSafetyNet();
+// Chrome profiles an earlier run could not delete (design-render.ts removeProfile).
+sweepRenderProfiles();
 
 ensureDirs();
 

@@ -162,10 +162,24 @@ Every frame is drawn with the team's design kit, the `design/` folder next to
   `--type-<pixels>` (sizes) and `--color-<name>: #rrggbb` (colours). Or list
   the choices exactly in `design/kit.json`:
   `{ "fonts": [{ "label", "value" }], "sizes": [...], "colors": [{ "label", "value", "hex" }] }`.
+- A font can carry its face: `{ "label", "value", "style": "italic", "weight": 300 }`.
+  The toolbar sets family, style and weight together and recognises a font by
+  all three, so a serif that only comes as an italic at 300 stays that face.
+  Left out, they are taken from the family's `@font-face` rule when it has
+  exactly one.
+- The column grid, in `design/kit.json` too:
+  `"grid": { "color": "#rrggbb", "breakpoints": [{ "minWidth", "columns", "gutter", "margin" }] }`
+  (pixels; a frame uses the last breakpoint its width reaches). **Grid** (or
+  G) on the artboard shows it over every frame; it is never in an export or a
+  render, and agents are told its columns per width.
 - The fonts and logos it names, in `design/` too.
 
 Without a `design/` folder Crew uses a plain kit: system fonts, a few neutral
-colours and a size scale. `crew/design/` is a small example.
+colours, a size scale and a 12-column grid. `crew/design/` is a small example.
+
+`get_design` with `saveTo` writes each frame as a page in the agent's
+`drafts/`; `keys` limits it (or the html it returns) to some frames, and only
+those count as read when the agent puts frames back over your edits.
 
 ## Safe by default
 

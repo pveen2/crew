@@ -304,6 +304,28 @@ describe('Design tools', () => {
     }
   });
 
+  it('get_design keys: saves only those frames, and only they count as read', async () => {
+    const s = setup();
+    try {
+      const id = (await s.run('create_design', { title: 'Ads' })).json.design.id as string;
+      const frame = (key: string, html: string) => ({ key, row: 'r', title: key, width: 100, height: 100, html });
+      await s.run('put_design_frames', { design: id, frames: [frame('a', '<p>a</p>'), frame('b', '<p>b</p>')] });
+      for (const f of s.designs.get(id)!.frames) s.designs.ownerEdit(id, { frames: [{ key: f.key, html: `<p>owner ${f.key}</p>`, baseUpdatedAt: f.updatedAt }] });
+      const got = await s.run('get_design', { design: id, saveTo: 'drafts/only-a', keys: ['a'] });
+      assert.deepEqual(got.json.frames.map((f: { key: string }) => f.key), ['a']);
+      assert.ok(existsSync(join(s.workdir, 'drafts/only-a/a.html')));
+      assert.ok(!existsSync(join(s.workdir, 'drafts/only-a/b.html')));
+      await s.run('put_design_frames', { design: id, frames: [frame('a', '<p>agent a</p>')] });
+      await assert.rejects(s.run('put_design_frames', { design: id, frames: [frame('b', '<p>agent b</p>')] }), /get_design first/);
+      const inline = await s.run('get_design', { design: id, keys: ['b'] });
+      assert.deepEqual(inline.json.frames.map((f: { key: string; html: string }) => [f.key, f.html]), [['b', '<p>owner b</p>']]);
+      await s.run('put_design_frames', { design: id, frames: [frame('b', '<p>agent b</p>')] });
+      await assert.rejects(s.run('get_design', { design: id, keys: ['nope'] }), /No frame nope/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   it('renders frames: a full PNG saved, a smaller look inline for big frames', async () => {
     const jobsSeen: Array<{ scale?: number; format?: string }> = [];
     const s = setup({

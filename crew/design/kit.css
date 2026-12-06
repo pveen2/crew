@@ -4,7 +4,8 @@
  * with a hex value (colours). url(...)s are relative to this folder; frames name
  * these files kit/<file>, e.g. <img src="kit/logo.svg">. Put font files here too
  * (fonts/brand.woff2) with an @font-face rule. kit.json can list the toolbar's
- * choices exactly instead.
+ * choices exactly instead (a font with its style and weight too), and holds the
+ * column grid the owner can show over frames (the Grid toggle).
  */
 :root {
   --font-sans: "Helvetica Neue", Helvetica, Arial, sans-serif;

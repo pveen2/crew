@@ -3,8 +3,8 @@
 // catches, the owner's undo history, and turning resolved file addresses back into the names
 // frames store. Frames are placed freely; rows only come back with Tidy up.
 
-import type { DesignFrame, DesignKit, DesignKitChoice } from '@crew/protocol';
-import { CREW_BODY_ATTRS, DESIGN_LIMITS, designFrameDocument, designOutsideImages, designRefs, mapHtmlUrls, resolveOutsideImages, splitLeadingStyles, withoutNestedPages, wrapCrewBody } from '@crew/protocol';
+import type { DesignFrame, DesignKit, DesignKitChoice, DesignKitGrid } from '@crew/protocol';
+import { CREW_BODY_ATTRS, DESIGN_LIMITS, designGridAt, designFrameDocument, designOutsideImages, designRefs, mapHtmlUrls, resolveOutsideImages, splitLeadingStyles, withoutNestedPages, wrapCrewBody } from '@crew/protocol';
 
 export const FRAME_GAP = 96;
 export const ROW_GAP = 600;
@@ -294,6 +294,54 @@ export function nearestChoice<T>(px: number, choices: readonly { choice: T; px: 
   let best: { choice: T; px: number } | null = null;
   for (const c of choices) if (!best || Math.abs(c.px - px) < Math.abs(best.px - px)) best = c;
   return best?.choice ?? null;
+}
+
+/** A text's face as the browser computes it (getComputedStyle): its family list, style and weight. */
+export interface ComputedFace {
+  fontFamily: string;
+  fontStyle: string;
+  fontWeight: string;
+}
+
+/** "italic" for italic and oblique, else "normal". */
+const styleOf = (computed: string) => (/^(?:italic|oblique)/.test(computed.trim()) ? 'italic' : 'normal');
+
+/**
+ * The kit font a text is set in, by all a choice names: its family (as `families[i]` measured it in
+ * the frame), and its style and weight when the choice has them. Of several that match, the one
+ * naming the most wins (a "Serif italic" over a plain "Serif" for italic text). -1: none of them.
+ */
+export function fontChoiceAt(face: ComputedFace, families: readonly string[], fonts: readonly DesignKitChoice[]): number {
+  let best = -1;
+  let named = -1;
+  fonts.forEach((f, i) => {
+    if (families[i] !== face.fontFamily) return;
+    if (f.style && styleOf(face.fontStyle) !== f.style) return;
+    if (f.weight && Math.round(parseFloat(face.fontWeight)) !== Math.round(f.weight)) return;
+    const n = (f.style ? 1 : 0) + (f.weight ? 1 : 0);
+    if (n > named) {
+      best = i;
+      named = n;
+    }
+  });
+  return best;
+}
+
+/**
+ * The inline styles a kit font sets: its family with its style and weight together (an earlier canvas's toolbar
+ * did the same), so an <em> switched to an upright grotesk is upright, not a slanted copy of it. What
+ * a choice leaves out is left as the text has it.
+ */
+export function fontStyles(font: DesignKitChoice): Partial<Pick<CSSStyleDeclaration, 'fontFamily' | 'fontStyle' | 'fontWeight'>> {
+  return { fontFamily: font.value, ...(font.style ? { fontStyle: font.style } : {}), ...(font.weight ? { fontWeight: String(font.weight) } : {}) };
+}
+
+/** What the font menu says for a text set in none of the kit's fonts: its family, and its face when that is not plain. */
+export function customFontLabel(face: ComputedFace): string {
+  const family = face.fontFamily.split(',')[0]?.trim().replace(/^["']|["']$/g, '') || 'Font';
+  const weight = Math.round(parseFloat(face.fontWeight));
+  const extra = [styleOf(face.fontStyle) === 'italic' ? 'italic' : '', weight && weight !== 400 ? String(weight) : ''].filter(Boolean).join(' ');
+  return extra ? `${family} ${extra}` : family;
 }
 
 /** The kit colour a computed CSS colour (rgb(…) or #hex) is, by its hex. */
@@ -718,4 +766,75 @@ export const TOOLBAR_ROOM = 46;
  */
 export function toolbarBelow(top: number, zoom: number): boolean {
   return top * zoom < TOOLBAR_ROOM;
+}
+
+// ---------------------------------------------------------------------------
+// The grid over frames
+
+/** The grid's colour when the kit does not say. */
+export const GRID_COLOR = '#ff4d8d';
+/** Where the Grid toggle is remembered on this device. */
+export const GRID_STORAGE_KEY = 'crew-design-grid';
+
+/** A frame's grid as the app draws it: one element of stripes, the column numbers above them. */
+export interface GridOverlay {
+  /** The striped box: inside the side margins. */
+  left: number;
+  width: number;
+  /** One column and the gutter after it: the stripes' period. */
+  period: number;
+  column: number;
+  gutter: number;
+  columns: number;
+  color: string;
+}
+
+/**
+ * How the grid of `kit` is drawn over a frame `width` wide, or null without one. No gutter: a line at
+ * each column's right edge (the last on the frame's edge); with gutters, the columns are tinted.
+ */
+export function gridOverlay(grid: DesignKitGrid | undefined, width: number): GridOverlay | null {
+  const g = designGridAt(grid, width);
+  if (!g) return null;
+  return {
+    left: g.margin,
+    width: width - 2 * g.margin,
+    period: g.column + g.gutter,
+    column: g.column,
+    gutter: g.gutter,
+    columns: g.columns,
+    color: grid?.color ?? GRID_COLOR,
+  };
+}
+
+/**
+ * The stripes as one CSS background: a repeating gradient, so a frame's whole grid is one element
+ * however many columns (pan and zoom stay as fast with it on). `line` is the line's width in CSS.
+ */
+export function gridBackground(o: GridOverlay, line = 'calc(1px * max(1, var(--inv, 1)))'): string {
+  const px = (n: number) => `${Math.round(n * 1000) / 1000}px`;
+  if (!o.gutter) {
+    const ink = `color-mix(in srgb, ${o.color} 55%, transparent)`;
+    return `repeating-linear-gradient(to right, transparent 0 calc(${px(o.column)} - ${line}), ${ink} calc(${px(o.column)} - ${line}) ${px(o.column)})`;
+  }
+  const tint = `color-mix(in srgb, ${o.color} 14%, transparent)`;
+  return `repeating-linear-gradient(to right, ${tint} 0 ${px(o.column)}, transparent ${px(o.column)} ${px(o.period)})`;
+}
+
+/** Whether the grid is on, as remembered on this device. */
+export function gridShown(storage: Pick<Storage, 'getItem'> | null): boolean {
+  try {
+    return storage?.getItem(GRID_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function rememberGrid(storage: Pick<Storage, 'setItem' | 'removeItem'> | null, on: boolean): void {
+  try {
+    if (on) storage?.setItem(GRID_STORAGE_KEY, '1');
+    else storage?.removeItem(GRID_STORAGE_KEY);
+  } catch {
+    /* storage full or off: the grid is still toggled for now */
+  }
 }

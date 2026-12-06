@@ -789,6 +789,57 @@ export interface DesignKitChoice {
   value: string;
   /** Colours: the hex it stands for, to show a swatch and to recognise the colour of a text. */
   hex?: string;
+  /**
+   * Fonts: the face's style and weight, set together with the family (a serif whose only face is an
+   * italic at 300 is "italic", 300), so switching a font never asks for a face the kit does not have.
+   * Left out: the text keeps whatever style and weight it has.
+   */
+  style?: 'normal' | 'italic';
+  weight?: number;
+}
+
+/** The grid at one frame width and up: `columns` across, `gutter` between them, `margin` at each side (frame pixels). */
+export interface DesignKitGridBreakpoint {
+  minWidth: number;
+  columns: number;
+  gutter?: number;
+  margin?: number;
+}
+
+/**
+ * The team's column grid, which the owner can show over every frame (never part of a frame, an
+ * export or a render). The breakpoint for a frame is the last whose minWidth its width reaches.
+ */
+export interface DesignKitGrid {
+  /** The lines' colour, "#rrggbb". */
+  color?: string;
+  /** Narrowest first. */
+  breakpoints: DesignKitGridBreakpoint[];
+}
+
+/** The grid of a frame `width` wide: its columns' left edges and width, in frame pixels. */
+export interface DesignGridColumns {
+  columns: number;
+  gutter: number;
+  margin: number;
+  /** One column's width. */
+  column: number;
+  /** Each column's left edge, column 1 first. */
+  lefts: number[];
+}
+
+/** The grid over a frame `width` wide, or null without one (or none that fits: no room for its columns). */
+export function designGridAt(grid: DesignKitGrid | undefined, width: number): DesignGridColumns | null {
+  if (!grid?.breakpoints.length) return null;
+  const sorted = [...grid.breakpoints].sort((a, b) => a.minWidth - b.minWidth);
+  // Narrower than every breakpoint: the narrowest still applies.
+  const bp = [...sorted].reverse().find((b) => width >= b.minWidth) ?? sorted[0]!;
+  const gutter = Math.max(0, bp.gutter ?? 0);
+  const margin = Math.max(0, bp.margin ?? 0);
+  const columns = Math.max(1, Math.floor(bp.columns));
+  const column = (width - 2 * margin - (columns - 1) * gutter) / columns;
+  if (!(column > 0)) return null;
+  return { columns, gutter, margin, column, lefts: Array.from({ length: columns }, (_, i) => margin + i * (column + gutter)) };
 }
 
 /**
@@ -803,6 +854,8 @@ export interface DesignKit {
   fonts: DesignKitChoice[];
   sizes: DesignKitChoice[];
   colors: DesignKitChoice[];
+  /** The column grid the owner can show over frames. Absent: the kit has none (an older conductor too). */
+  grid?: DesignKitGrid;
 }
 
 /** GET /api/designs: the designs this person can see, newest first. `archived=1` lists the closed ones. */

@@ -22,7 +22,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as dns } from 'node:dns';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP, type AddressInfo } from 'node:net';
@@ -156,6 +156,103 @@ function killGroup(pgid: number | undefined, child?: ChildProcess): void {
     } catch {
       /* already gone */
     }
+  }
+}
+
+/** Whether anything is left in the process group `pgid`. */
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: something is there, only not ours to signal.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Waits until Chrome's process group is empty, for at most `ms`: its helpers write to the profile until they are gone. */
+async function groupGone(pgid: number | undefined, ms: number): Promise<void> {
+  if (pgid === undefined) return;
+  const until = Date.now() + ms;
+  while (groupAlive(pgid) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+}
+
+const PROFILE_PREFIX = 'crew-design-render-';
+/** How long the delete of a profile keeps trying, in steps that grow from 50 ms. */
+export const PROFILE_DELETE_MS = 2500;
+/** A profile left behind older than this is a render's that has ended (no render runs this long). */
+export const STALE_PROFILE_MS = 5 * 60_000;
+
+/** Deletes a folder now, or answers why not; never throws. */
+function tryRemove(dir: string): Error | undefined {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return undefined;
+  } catch (err) {
+    return err as Error;
+  }
+}
+
+/**
+ * Deletes a render's Chrome profile, trying again for a while (something still writing in it makes
+ * the delete fail with ENOTEMPTY). When it still fails it is left for sweepRenderProfiles and said
+ * once: the render itself succeeded, and cleaning up after it never fails it.
+ */
+export async function removeProfile(dir: string, ms = PROFILE_DELETE_MS): Promise<boolean> {
+  const until = Date.now() + ms;
+  let wait = 50;
+  for (;;) {
+    const err = tryRemove(dir);
+    if (!err) return true;
+    if (Date.now() + wait > until) {
+      console.warn(`[design render] Left Chrome's profile ${dir} to be removed later (${err.message}).`);
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, wait));
+    wait = Math.min(wait * 2, 800);
+  }
+}
+
+/** Whether a Chrome is still running on the profile `dir` (a long render's): its lock names its pid. */
+function chromeRunsIn(dir: string): boolean {
+  let lock: string;
+  try {
+    lock = readlinkSync(join(dir, 'SingletonLock'));
+  } catch {
+    return false;
+  }
+  const pid = Number(/-(\d+)$/.exec(lock)?.[1]);
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Removes the profiles renders left behind (see removeProfile) once they are older than `olderThanMs`,
+ * so a render running now keeps its own. Run at conductor start and before every render; never throws.
+ */
+export function sweepRenderProfiles(olderThanMs = STALE_PROFILE_MS, dir = tmpdir()): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const name of names) {
+    if (!name.startsWith(PROFILE_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      if (now - statSync(path).mtimeMs < olderThanMs) continue;
+    } catch {
+      continue;
+    }
+    if (chromeRunsIn(path)) continue;
+    tryRemove(path);
   }
 }
 
@@ -669,14 +766,15 @@ export async function renderFrames(jobs: RenderJob[], opts: RenderOptions): Prom
   server.on('error', () => undefined);
   const self = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   const origin = `http://${self}`;
-  const profile = mkdtempSync(join(tmpdir(), 'crew-design-render-'));
+  sweepRenderProfiles();
+  const profile = mkdtempSync(join(tmpdir(), PROFILE_PREFIX));
   let child: ChildProcess | undefined;
   /** Chrome's process group, kept until cleanup is done (its helpers may outlive Chrome). */
   let pgid: number | undefined;
-  const removeProfile = () => rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
   const forget = onConductorExit(() => {
     killGroup(pgid, child);
-    removeProfile();
+    // The process is going: one try, and what is left goes in the next start's sweep.
+    tryRemove(profile);
   });
   // Aborted, or Chrome gone: the render stops at once instead of waiting on a dead connection.
   const stop = new AbortController();
@@ -825,10 +923,11 @@ export async function renderFrames(jobs: RenderJob[], opts: RenderOptions): Prom
       killGroup(pgid, child);
       // Chrome's helpers write to the profile until they are gone.
       await withTimeout(exited, 'quit', 5000).catch(() => undefined);
-      // Helpers that outlived Chrome (or were started as it went) go too.
+      // Helpers that outlived Chrome (or were started as it went) go too, and are waited for.
       killGroup(pgid, child);
+      await groupGone(pgid, 3000);
     }
-    removeProfile();
+    await removeProfile(profile);
     forget();
     pgid = undefined;
   }

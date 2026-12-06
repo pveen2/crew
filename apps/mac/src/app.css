@@ -6840,6 +6840,29 @@ body,
 .design-frame__outline--thin {
   box-shadow: 0 0 0 calc(1px * var(--inv, 1)) var(--design-accent);
 }
+/* The kit's column grid over a frame (the Grid toggle): beside the page, never in it. */
+.design-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.design-grid__numbers {
+  position: absolute;
+  inset: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--grid-columns), var(--grid-column));
+  column-gap: var(--grid-gutter);
+  padding-top: calc(6px * max(1, var(--inv, 1)));
+  color: var(--grid-color);
+  font: min(calc(10px * max(1, var(--inv, 1))), calc(var(--grid-column) * 0.5)) / 1 ui-monospace, Menlo, monospace;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.design-grid-toggle[aria-pressed='true'] {
+  background: var(--cr-color-bg-fill-selected);
+  color: var(--cr-color-text);
+}
 .design-handle {
   position: absolute;
   width: calc(8px * var(--inv, 1));

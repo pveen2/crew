@@ -1,0 +1,9 @@
+{
+  "grid": {
+    "color": "#3d7bff",
+    "breakpoints": [
+      { "minWidth": 0, "columns": 4, "gutter": 16, "margin": 24 },
+      { "minWidth": 768, "columns": 12, "gutter": 24, "margin": 64 }
+    ]
+  }
+}

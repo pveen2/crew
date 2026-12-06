@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { designFrameDocument, designRefs, type DesignFrame } from '@crew/protocol';
+import { designFrameDocument, designGridAt, designRefs, type DesignFrame, type DesignKitChoice, type DesignKitGrid } from '@crew/protocol';
 import {
   DesignFileCache,
   DesignViews,
@@ -13,6 +13,13 @@ import {
   clampCoord,
   isArtboardKeyTarget,
   colorChoice,
+  customFontLabel,
+  fontChoiceAt,
+  fontStyles,
+  gridBackground,
+  gridOverlay,
+  gridShown,
+  rememberGrid,
   designFilePath,
   designsBeforeThreads,
   leftOutNote,
@@ -595,4 +602,101 @@ test('web images are fetched a few at a time, stored files are not held up by th
   }
   assert.equal((await Promise.all(web)).filter(Boolean).length, 12);
   assert.equal(most, 4);
+});
+
+test('the font menu knows a kit font by its family, style and weight, and sets all three together', () => {
+  const fonts: DesignKitChoice[] = [
+    { label: 'Acme Grotesk', value: 'var(--type-grotesk)', style: 'normal', weight: 400 },
+    { label: 'Acme Serif italic', value: 'var(--type-serif)', style: 'italic', weight: 300 },
+    { label: 'Acme Serif', value: 'var(--type-serif)' },
+    { label: 'Plain', value: 'var(--type-plain)' },
+  ];
+  // What each choice's family measures as in the frame.
+  const families = ['"Acme Grotesk", sans-serif', '"Acme Serif", serif', '"Acme Serif", serif', 'Georgia'];
+  const face = (fontFamily: string, fontStyle: string, fontWeight: string) => ({ fontFamily, fontStyle, fontWeight });
+  assert.equal(fontChoiceAt(face('"Acme Grotesk", sans-serif', 'normal', '400'), families, fonts), 0);
+  // An <em> the kit sets in the serif italic: the italic choice, the one naming the most.
+  assert.equal(fontChoiceAt(face('"Acme Serif", serif', 'italic', '300'), families, fonts), 1);
+  // The grotesk family but slanted (an <em> given only the family): not the grotesk choice.
+  assert.equal(fontChoiceAt(face('"Acme Grotesk", sans-serif', 'italic', '400'), families, fonts), -1);
+  assert.equal(fontChoiceAt(face('"Acme Grotesk", sans-serif', 'normal', '700'), families, fonts), -1);
+  // The serif upright: only the choice that names no face fits.
+  assert.equal(fontChoiceAt(face('"Acme Serif", serif', 'normal', '400'), families, fonts), 2);
+  assert.equal(fontChoiceAt(face('Georgia', 'oblique 14deg', '700'), families, fonts), 3);
+  assert.equal(fontChoiceAt(face('Arial', 'normal', '400'), families, fonts), -1);
+
+  assert.deepEqual(fontStyles(fonts[0]!), { fontFamily: 'var(--type-grotesk)', fontStyle: 'normal', fontWeight: '400' });
+  assert.deepEqual(fontStyles(fonts[1]!), { fontFamily: 'var(--type-serif)', fontStyle: 'italic', fontWeight: '300' });
+  assert.deepEqual(fontStyles(fonts[3]!), { fontFamily: 'var(--type-plain)' });
+  // Switching an italic text to the grotesk and back: it is recognised each time.
+  const el = face('"Acme Serif", serif', 'italic', '300');
+  const set = (f: DesignKitChoice) => {
+    const st = fontStyles(f);
+    el.fontFamily = families[fonts.indexOf(f)]!;
+    if (st.fontStyle) el.fontStyle = st.fontStyle;
+    if (st.fontWeight) el.fontWeight = st.fontWeight;
+  };
+  set(fonts[0]!);
+  assert.equal(fontChoiceAt(el, families, fonts), 0);
+  set(fonts[1]!);
+  assert.equal(fontChoiceAt(el, families, fonts), 1);
+
+  assert.equal(customFontLabel(face('"Acme Grotesk", sans-serif', 'italic', '400')), 'Acme Grotesk italic');
+  assert.equal(customFontLabel(face("'Other', serif", 'normal', '700')), 'Other 700');
+  assert.equal(customFontLabel(face('Arial', 'normal', '400')), 'Arial');
+});
+
+test('the grid: columns by frame width, gutters and margins, and lines one element wide', () => {
+  const grid: DesignKitGrid = { color: '#3d7bff', breakpoints: [{ minWidth: 0, columns: 18 }, { minWidth: 1024, columns: 36 }] };
+  // The narrowest breakpoint below its width too; the last reached above.
+  assert.equal(designGridAt(grid, 1080)!.columns, 36);
+  assert.equal(designGridAt(grid, 1023)!.columns, 18);
+  assert.equal(designGridAt(grid, 1024)!.column, 1024 / 36);
+  assert.equal(designGridAt({ breakpoints: [{ minWidth: 500, columns: 4 }] }, 200)!.columns, 4);
+  const story = designGridAt(grid, 1080)!;
+  assert.equal(story.column, 30);
+  assert.deepEqual(story.lefts.slice(0, 3), [0, 30, 60]);
+  assert.equal(story.lefts.at(-1), 1050);
+  const page = designGridAt({ breakpoints: [{ minWidth: 0, columns: 12, gutter: 24, margin: 80 }] }, 1440)!;
+  assert.equal(page.column, (1440 - 160 - 11 * 24) / 12);
+  assert.equal(page.lefts[0], 80);
+  assert.ok(Math.abs(page.lefts[11]! + page.column - (1440 - 80)) < 1e-9);
+  // No room for the columns, or no grid at all: nothing drawn.
+  assert.equal(designGridAt({ breakpoints: [{ minWidth: 0, columns: 12, gutter: 50 }] }, 500), null);
+  assert.equal(designGridAt(undefined, 1080), null);
+  assert.equal(gridOverlay(undefined, 1080), null);
+
+  const lines = gridOverlay(grid, 1080)!;
+  assert.deepEqual(lines, { left: 0, width: 1080, period: 30, column: 30, gutter: 0, columns: 36, color: '#3d7bff' });
+  assert.equal(
+    gridBackground(lines, '1px'),
+    'repeating-linear-gradient(to right, transparent 0 calc(30px - 1px), color-mix(in srgb, #3d7bff 55%, transparent) calc(30px - 1px) 30px)',
+  );
+  const bands = gridOverlay({ breakpoints: [{ minWidth: 0, columns: 12, gutter: 24, margin: 80 }] }, 1440)!;
+  assert.equal(bands.left, 80);
+  assert.equal(bands.width, 1280);
+  assert.equal(bands.period, bands.column + 24);
+  assert.match(gridBackground(bands), /^repeating-linear-gradient\(to right, color-mix\(in srgb, #ff4d8d 14%, transparent\) 0 84\.667px, transparent 84\.667px 108\.667px\)$/);
+});
+
+test('the Grid toggle is remembered on this device, and storage that fails leaves it off', () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+  assert.equal(gridShown(storage), false);
+  rememberGrid(storage, true);
+  assert.equal(gridShown(storage), true);
+  rememberGrid(storage, false);
+  assert.equal(gridShown(storage), false);
+  const broken = {
+    getItem: () => {
+      throw new Error('off');
+    },
+    setItem: () => {
+      throw new Error('full');
+    },
+    removeItem: () => undefined,
+  };
+  assert.equal(gridShown(broken), false);
+  rememberGrid(broken, true);
+  assert.equal(gridShown(null), false);
 });

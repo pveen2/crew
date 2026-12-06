@@ -40,7 +40,14 @@ import {
   clampCoord,
   isArtboardKeyTarget,
   colorChoice,
+  customFontLabel,
   fitView,
+  fontChoiceAt,
+  fontStyles,
+  gridBackground,
+  gridOverlay,
+  gridShown,
+  rememberGrid,
   frameAt,
   frameHtml,
   isNearView,
@@ -147,6 +154,15 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
   const [renamingFrame, setRenamingFrame] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  // The kit's column grid over every frame, as the owner left it on this device.
+  const [gridOn, setGridOn] = useState(() => gridShown(typeof localStorage === 'undefined' ? null : localStorage));
+  const hasGrid = Boolean(kit.grid?.breakpoints.length);
+  const toggleGrid = useCallback(() => {
+    setGridOn((on) => {
+      rememberGrid(typeof localStorage === 'undefined' ? null : localStorage, !on);
+      return !on;
+    });
+  }, []);
   const [, setMeasure] = useState(0);
   const remeasure = useCallback(() => setMeasure((n) => n + 1), []);
   const titleButton = useRef<HTMLButtonElement>(null);
@@ -481,6 +497,12 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
         fitSelection();
         return;
       }
+      if (key === 'g' && !mod && !e.altKey && !e.shiftKey) {
+        if (!hasGrid) return;
+        e.preventDefault();
+        if (!e.repeat) toggleGrid();
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !innerRef.current) {
         e.preventDefault();
         deleteSelected();
@@ -505,7 +527,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
       window.removeEventListener('keyup', onUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [byKey, deleteSelected, duplicateSelected, fitAll, fitSelection, moveFrames, replay, zoomBy, zoomTo]);
+  }, [byKey, deleteSelected, duplicateSelected, fitAll, fitSelection, hasGrid, moveFrames, replay, toggleGrid, zoomBy, zoomTo]);
 
   // Typing in a frame: Escape commits, Enter is a line break, a press outside the text commits too.
   useEffect(() => {
@@ -877,6 +899,11 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
           />
           <IconButton icon="plus" label="Zoom in" shortcut="mod+=" iconSize={13} onClick={() => zoomBy(ZOOM_STEP)} />
         </span>
+        <Tip content={hasGrid ? "Show the kit's column grid over every frame" : "This team's kit has no grid (design/kit.json \"grid\")"} shortcut={hasGrid ? 'g' : undefined}>
+          <Button size="slim" variant="tertiary" className="design-grid-toggle" aria-pressed={hasGrid && gridOn} disabled={!hasGrid} onClick={toggleGrid}>
+            Grid
+          </Button>
+        </Tip>
         <Tip content="Lay frames out in rows again">
           <Button size="slim" variant="tertiary" disabled={frames.length < 2} onClick={tidy}>
             Tidy up
@@ -934,6 +961,7 @@ export function DesignCanvas({ design, chatShown, onToggleChat, threadTitle }: {
               single={selected.size === 1}
               editing={inner?.key === f.key && inner.editing}
               renaming={renamingFrame === f.key}
+              grid={hasGrid && gridOn}
               shown={shown.current}
               onIframe={onIframe}
               onLoad={onLoad}
@@ -1001,6 +1029,7 @@ const FrameView = memo(function FrameView({
   single,
   editing,
   renaming,
+  grid,
   shown,
   onIframe,
   onLoad,
@@ -1018,6 +1047,8 @@ const FrameView = memo(function FrameView({
   single: boolean;
   editing: boolean;
   renaming: boolean;
+  /** The kit's grid is shown over frames. */
+  grid: boolean;
   shown: Map<string, string>;
   onIframe: (key: string, iframe: HTMLIFrameElement | null) => void;
   onLoad: (key: string) => void;
@@ -1105,6 +1136,7 @@ const FrameView = memo(function FrameView({
       ) : (
         <div className="design-frame__stand-in" />
       )}
+      {grid ? <FrameGrid grid={kit.grid} width={frame.width} /> : null}
       {selected && single ? (
         <span className="design-frame__outline">
           <Handles />
@@ -1113,6 +1145,30 @@ const FrameView = memo(function FrameView({
         <span className="design-frame__outline design-frame__outline--thin" />
       ) : null}
     </div>
+  );
+});
+
+/**
+ * The kit's column grid over a frame: drawn by the app beside the frame's page, never in it, so no
+ * export, save or render has it. The lines are one element (a repeating gradient) at least one
+ * screen pixel wide at any zoom; the column numbers sit along the top.
+ */
+const FrameGrid = memo(function FrameGrid({ grid, width }: { grid: DesignKit['grid']; width: number }) {
+  const o = useMemo(() => gridOverlay(grid, width), [grid, width]);
+  if (!o) return null;
+  return (
+    <span
+      className="design-grid"
+      aria-hidden="true"
+      data-gutter={o.gutter ? '' : undefined}
+      style={{ left: o.left, width: o.width, background: gridBackground(o), '--grid-color': o.color, '--grid-column': `${o.column}px`, '--grid-gutter': `${o.gutter}px`, '--grid-columns': o.columns } as CSSProperties}
+    >
+      <span className="design-grid__numbers">
+        {Array.from({ length: o.columns }, (_, i) => (
+          <span key={i}>{i + 1}</span>
+        ))}
+      </span>
+    </span>
   );
 });
 
@@ -1146,7 +1202,8 @@ function TextToolbar({ element, kit, editing, onChange }: { element: HTMLElement
   const style = doc.defaultView!.getComputedStyle(element);
   const fonts = useMemo(() => measureChoices(doc, 'fontFamily', kit.fonts), [doc, kit.fonts]);
   const sizes = useMemo(() => measureChoices(doc, 'fontSize', kit.sizes).map((s) => parseFloat(s)), [doc, kit.sizes]);
-  const fontAt = fonts.findIndex((f) => f === style.fontFamily);
+  // A kit font by its family, style and weight together: a serif's italic at 300 is not the same choice as its upright.
+  const fontAt = fontChoiceAt(style, fonts, kit.fonts);
   const px = parseFloat(style.fontSize);
   const exactSize = sizes.findIndex((s) => Math.abs(s - px) < 0.5);
   const near = nearestChoice(
@@ -1174,12 +1231,12 @@ function TextToolbar({ element, kit, editing, onChange }: { element: HTMLElement
           value={fontAt >= 0 ? String(fontAt) : 'custom'}
           onChange={(e) => {
             const next = kit.fonts[Number(e.target.value)];
-            if (next) onChange((el) => (el.style.fontFamily = next.value));
+            if (next) onChange((el) => Object.assign(el.style, fontStyles(next)));
           }}
         >
           {fontAt < 0 ? (
             <option value="custom" disabled>
-              {style.fontFamily.split(',')[0]?.replace(/["']/g, '') || 'Font'}
+              {customFontLabel(style)}
             </option>
           ) : null}
           {kit.fonts.map((f, i) => (

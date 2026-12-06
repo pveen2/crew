@@ -256,34 +256,39 @@ async function getDesign(deps: DesignToolDeps, ctx: DesignToolContext, args: Rec
   const design = findDesign(deps, ctx, args.design);
   const saveTo = typeof args.saveTo === 'string' && args.saveTo.trim() ? args.saveTo : undefined;
   const meta = (f: DesignFrame) => ({ key: f.key, row: f.row, title: f.title, width: f.width, height: f.height, updatedBy: f.updatedBy, updatedAt: new Date(f.updatedAt).toISOString() });
+  // Only some frames: only they are given (or saved), and only they count as read for the overwrite guard.
+  const only = Array.isArray(args.keys) && args.keys.length ? [...new Set(args.keys.map(parseFrameKey))] : undefined;
+  const missing = (only ?? []).filter((k) => !design.frames.some((f) => f.key === k));
+  if (missing.length) throw new DesignInputError(`No frame ${missing.join(', ')} on this design.`);
+  const frames = only ? design.frames.filter((f) => only.includes(f.key)) : design.frames;
   if (!saveTo) {
-    deps.designs.markSeen(design.id, ctx.threadId);
-    return JSON.stringify({ design: brief(design), frames: design.frames.map((f) => ({ ...meta(f), html: f.html })) }, null, 2);
+    deps.designs.markSeen(design.id, ctx.threadId, only);
+    return JSON.stringify({ design: brief(design), frames: frames.map((f) => ({ ...meta(f), html: f.html })) }, null, 2);
   }
   const base = draftSegments(saveTo, 'saveTo');
   const { kit, file } = deps.kit();
   const files: Array<{ path: string[]; data: string | Buffer }> = [{ path: ['kit', 'kit.css'], data: kitStylesheet(kit) }];
   const refs = new Set<string>(designRefs(kit.css, 'css'));
-  for (const f of design.frames) {
+  for (const f of frames) {
     files.push({ path: [`${f.key}.html`], data: frameToPage(f) });
     for (const r of designRefs(f.html)) refs.add(r);
   }
-  const missing: string[] = [];
+  const notFound: string[] = [];
   for (const ref of refs) {
     const [top, ...rest] = ref.split('/');
     const data = top === 'assets' ? deps.designs.assetFile(design.id, rest.join('/'))?.data : file(rest.join('/'))?.data;
     if (data) files.push({ path: [top!, ...rest], data });
-    else missing.push(ref);
+    else notFound.push(ref);
   }
   writeDraftFiles(ctx, base, files);
-  deps.designs.markSeen(design.id, ctx.threadId);
+  deps.designs.markSeen(design.id, ctx.threadId, only);
   const folder = `drafts/${base.join('/')}`;
   return JSON.stringify(
     {
       design: brief(design),
       folder,
-      frames: design.frames.map((f) => ({ ...meta(f), file: `${folder}/${f.key}.html` })),
-      ...(missing.length ? { missing } : {}),
+      frames: frames.map((f) => ({ ...meta(f), file: `${folder}/${f.key}.html` })),
+      ...(notFound.length ? { missing: notFound } : {}),
       note:
         'Each frame is a page you can edit and open on its own (kit/kit.css and assets/ are beside it; do not edit kit/). ' +
         'Frames by the owner (updatedBy "owner") hold their edits: build on them. Put changed pages back with put_design_frames { frames: [{ key, file }] }.',
