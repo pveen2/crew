@@ -552,6 +552,15 @@ body,
   outline: none;
   box-shadow: none;
 }
+/* The sidebar already ends at the page's edge: its handle shows a line only on hover or drag. */
+.pane-resizer--sidebar::after {
+  background: transparent;
+}
+/* Dragging the sidebar's edge: its width follows the pointer, not an animation. */
+.is-resizing .sidebar,
+.is-resizing .sidebar-panel {
+  transition: none;
+}
 /* While dragging: the col-resize cursor everywhere, no text selection, and iframes must not swallow the pointer. */
 .is-resizing,
 .is-resizing * {

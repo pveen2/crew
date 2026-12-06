@@ -1,10 +1,11 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
-import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
+import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, setSidebarWidth, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
+import { PaneResizer } from './components/PaneResizer';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { LinkPrompt } from './components/LinkPrompt';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
@@ -26,11 +27,15 @@ const ShareDialog = lazy(() => import('./components/ShareDialog').then((m) => ({
 const DmView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.DmView })));
 const NewMessageView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.NewMessageView })));
 
+/** --cr-width-sidebar-rail: the icon rail, which the sidebar's resize handle leaves as it is. */
+const SIDEBAR_RAIL = 48;
+
 export function App() {
   const view = useApp((s) => s.view);
   const connection = useApp((s) => s.connection);
   const startError = useApp((s) => s.conductorStartError);
   const collapsed = useApp((s) => s.sidebarCollapsed);
+  const sidebarWidth = useApp((s) => s.sidebarWidth);
   const shareDialog = useApp((s) => s.shareDialog);
   const navOpen = useApp((s) => s.navOpen);
   const phone = useIsPhone();
@@ -155,7 +160,10 @@ export function App() {
   if (signedOut) return <SignedOutPage team={teamName} leaving={signedOut === 'leaving'} />;
 
   return (
-    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}${collapsed ? ' sidebar-folded' : ''}`}>
+    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}${collapsed ? ' sidebar-folded' : ''}`}
+      // A dragged sidebar width; a phone's drawer keeps the default.
+      style={sidebarWidth && !phone ? ({ '--cr-width-sidebar': `${sidebarWidth}px` } as CSSProperties) : undefined}
+    >
       {/* The window controls share the desktop pane headers' row. */}
       <header className="titlebar cr-drag">
         <span className="titlebar-lights" aria-hidden />
@@ -191,6 +199,20 @@ export function App() {
           setSearching(true);
         }}
       />
+      {!collapsed && !phone && (
+        <PaneResizer
+          target="before"
+          className="pane-resizer--sidebar"
+          label="Resize the sidebar"
+          offset={SIDEBAR_RAIL}
+          sized=".sidebar-panel"
+          min={200}
+          max={480}
+          minOther={480}
+          onResize={setSidebarWidth}
+          onReset={() => setSidebarWidth(null)}
+        />
+      )}
       {/* Always there on a phone so it can fade in, and follow a swipe (swipe.ts). */}
       <div className={`nav-backdrop${navOpen ? ' nav-backdrop--open' : ''}`} aria-hidden onClick={() => toggleNav(false)} />
       <div ref={workspace} className="workspace" inert={navOpen && phone}>
