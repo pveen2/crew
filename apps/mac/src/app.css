@@ -557,8 +557,8 @@ body,
   background: transparent;
 }
 /* Dragging the sidebar's edge: its width follows the pointer, not an animation. */
-.is-resizing .sidebar,
-.is-resizing .sidebar-panel {
+.app:has(.pane-resizer--sidebar.is-active) .sidebar,
+.app:has(.pane-resizer--sidebar.is-active) .sidebar-panel {
   transition: none;
 }
 /* While dragging: the col-resize cursor everywhere, no text selection, and iframes must not swallow the pointer. */

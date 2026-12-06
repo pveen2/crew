@@ -38,13 +38,15 @@ export function PaneResizer({
   const endDrag = useRef<(() => void) | null>(null);
   useEffect(() => () => endDrag.current?.(), []);
 
-  const measure = (handle: HTMLElement) => {
+  // `exact`: the width the pane is now, even mid-animation (a drag starts under the pointer);
+  // otherwise the width it is going to (arrow keys step from there).
+  const measure = (handle: HTMLElement, exact = false) => {
     const pane = (target === 'after' ? handle.nextElementSibling : handle.previousElementSibling) as HTMLElement | null;
     const panes = handle.parentElement;
     if (!pane || !panes) return null;
-    const box = sized ? pane.querySelector(sized) : pane;
+    const box = sized && !exact ? pane.querySelector(sized) : pane;
     if (!box) return null;
-    const width = box.getBoundingClientRect().width - (sized ? 0 : offset);
+    const width = box.getBoundingClientRect().width - (box === pane ? offset : 0);
     const gap = parseFloat(getComputedStyle(panes).columnGap) || 0;
     const max = Math.max(min, Math.min(maxWidth, panes.getBoundingClientRect().width - minOther - gap - offset));
     return { width, max };
@@ -53,7 +55,7 @@ export function PaneResizer({
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const handle = e.currentTarget;
-    const m = measure(handle);
+    const m = measure(handle, true);
     if (!m) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);

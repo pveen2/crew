@@ -1777,16 +1777,29 @@ export function loadDoc(id: string): Promise<DocResponse> {
 /** With `thread`, archiving takes every version in the doc's thread (the conductor picks them). */
 /** One pending save per width, so dragging one never drops the other's. */
 const saveWidthTimers = new Map<string, number>();
+const pendingWidths = new Map<string, number | null>();
+function writeWidth(key: string, width: number | null): void {
+  try {
+    if (width == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(width)));
+  } catch {
+    // Not persisted; the width still applies until the app restarts.
+  }
+}
 function saveWidth(key: string, width: number | null): void {
   window.clearTimeout(saveWidthTimers.get(key));
+  pendingWidths.set(key, width);
   saveWidthTimers.set(key, window.setTimeout(() => {
-    try {
-      if (width == null) localStorage.removeItem(key);
-      else localStorage.setItem(key, String(Math.round(width)));
-    } catch {
-      // Not persisted; the width still applies until the app restarts.
-    }
+    pendingWidths.delete(key);
+    writeWidth(key, width);
   }, 200));
+}
+// Closing or reloading right after a drag: the last width is still kept.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    for (const [key, width] of pendingWidths) writeWidth(key, width);
+    pendingWidths.clear();
+  });
 }
 
 export function setPreviewWidth(previewWidth: number | null): void {
