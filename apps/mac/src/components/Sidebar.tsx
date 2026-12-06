@@ -11,6 +11,7 @@ import {
   navigate,
   openDoc,
   personName,
+  sameEmail,
   startConductor,
   threadUnread,
   togglePreview,
@@ -21,7 +22,7 @@ import {
   type UpdateInfo,
 } from '../store';
 import { offerMacApp } from '../macApp';
-import { OnlineFace, PersonFace, RoleFace, age, otherPeople, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
+import { OnlineFace, PersonFace, RoleFace, age, otherPeople, roleLabel, usageLabel, usageTitle, useHeldOrder, useNow, useRoleLabels, useUpdateWaiting, threadStatus } from './common';
 import { NewBoardButton } from './Boards';
 
 const BoardsSidebar = lazy(() => import('./BoardsView').then((m) => ({ default: m.BoardsSidebar })));
@@ -435,16 +436,13 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   };
   const threadRow = (t: Thread) => {
     const unread = unreadIds.has(t.id);
-    const baseStatus = threadStatus(t, labels);
-    const doneUnread = !baseStatus && unread && t.status === 'idle';
     return (
       <ThreadRow
         key={t.id}
         surface="dark"
         title={t.title}
         thread={t}
-        status={doneUnread ? 'Done' : baseStatus}
-        statusTone={doneUnread ? 'done' : undefined}
+        status={threadStatus(t, labels)}
         unread={unread}
         since={runningSince.get(t.id)}
         me={me}
@@ -823,21 +821,22 @@ function UpdateButton({ info }: { info: UpdateInfo }) {
 }
 
 /** Isolated 1s spinner label so only actively running rows tick, not the entire Sidebar. */
-function WorkingSpinner({ since }: { since: number }) {
-  const now = useNow(1000, true);
-  return <Spinner size={11} label={`Working ${age(since, now)}`} />;
+/** When, at the end of a row's second line: "· 5m". Ticks each second while work runs, else each minute. */
+function RowAge({ ts, live, lead = true }: { ts: number; live?: boolean; lead?: boolean }) {
+  const now = useNow(live ? 1000 : 60_000);
+  return <span className="thread-row__when numeric">{lead ? '· ' : ''}{age(ts, now)}</span>;
 }
 
 /**
- * A thread in the list: its title and when; under it what is happening (or what it asks of you)
- * and what it spent; on the right the agents in it, and who started it when that is someone else.
+ * A thread in the list, always two lines so it never changes height: the title on one line with the
+ * people and agents in it on the right; under it what is happening (it asks you, it works), else the
+ * newest message ("Annie: Here are the four versions…"), and when.
  */
 const ThreadRow = memo(function ThreadRow({
   surface,
   title,
   thread,
   status,
-  statusTone,
   strong,
   unread,
   since,
@@ -850,7 +849,6 @@ const ThreadRow = memo(function ThreadRow({
   title: string;
   thread?: Thread;
   status: string;
-  statusTone?: 'done';
   /** This row needs the user's attention. */
   strong?: boolean;
   unread?: boolean;
@@ -860,6 +858,8 @@ const ThreadRow = memo(function ThreadRow({
   selected: boolean;
   onClick: () => void;
 }) {
+  const labels = useRoleLabels();
+  const people = useApp((s) => s.people);
   const others = thread ? otherPeople(thread, me) : [];
   const spent = showSpend && thread ? usageLabel(thread.usage) : '';
   // The pile beside the title: the other people in it, then the agents, overlapping; two at most and a
@@ -880,39 +880,71 @@ const ThreadRow = memo(function ThreadRow({
       ) : null}
     </span>
   ) : null;
+
+  const tone = strong || thread?.status === 'needs_you' ? 'ask' : thread?.status === 'running' ? 'working' : thread?.status === 'error' ? 'failed' : null;
+  const last = thread?.lastMessage;
+  // Unread shows here, on the second line; the dot beside the title (with its label) is hidden.
+  const newDot = <span className="thread-row__dot thread-row__dot--new" role="img" aria-label="Unread" />;
+  let line: React.ReactNode;
+  if (status) {
+    line = (
+      <>
+        {tone === 'working' ? (
+          <Spinner size={11} label="Working" />
+        ) : tone ? (
+          <span className={`thread-row__dot thread-row__dot--${tone}`} {...(unread ? { role: 'img', 'aria-label': 'Unread' } : { 'aria-hidden': true })} />
+        ) : unread ? (
+          newDot
+        ) : null}
+        <span className={cx('thread-row__text', tone && `thread-row__status--${tone}`)}>{status}</span>
+        {since !== undefined ? <RowAge ts={since} live /> : null}
+      </>
+    );
+  } else if (last) {
+    // A person's message without a sender is from before sign-ins: whoever started the thread, else this Mac's owner.
+    const by = last.by ?? thread?.createdBy;
+    const author = last.from === 'owner' ? (!by || sameEmail(by, me) ? 'You' : personName(by, people)) : roleLabel(labels, last.from);
+    line = (
+      <>
+        {unread ? newDot : null}
+        <span className="thread-row__text">
+          <span className="thread-row__who">{author}:</span> {last.text}
+        </span>
+        <RowAge ts={last.at} />
+      </>
+    );
+  } else if (thread) {
+    // From a conductor without lastMessage: what is new, and when.
+    line = unread ? (
+      <>
+        {newDot}
+        <span className="thread-row__text thread-row__who">New reply</span>
+        <RowAge ts={thread.updatedAt} />
+      </>
+    ) : (
+      <RowAge ts={thread.updatedAt} lead={false} />
+    );
+  }
   return (
     <ListItem
       surface={surface}
-      // The title wraps to a second line, so a long name reads in full (the faces stay on its first line).
-      className={strong ? 'thread-list-item sidebar-waiting' : 'thread-list-item'}
+      className={cx('thread-list-item', strong && 'sidebar-waiting', unread && 'thread-list-item--unread')}
       data-thread-id={thread?.id}
       title={title}
       tooltip={title}
       unread={unread}
       selected={selected}
       onClick={onClick}
-      // The faces beside the title's first line, no date (the list is newest first); a status line only when
-      // there is something to say (it asks you, it is working, what it spent).
-      meta={
-        since !== undefined || faces ? (
-          <>
-            {since !== undefined ? <WorkingSpinner since={since} /> : null}
-            {faces}
-          </>
-        ) : undefined
-      }
+      meta={faces ?? undefined}
       subtitle={
-        status || spent ? (
-          <>
-            <span className={strong ? 'sidebar-status-action' : statusTone === 'done' ? 'sidebar-status-done' : undefined}>{status}</span>
-            {spent ? (
-              <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
-                {status ? ' · ' : ''}
-                {spent}
-              </span>
-            ) : null}
-          </>
-        ) : undefined
+        <>
+          {line}
+          {spent ? (
+            <span className="thread-row__when sidebar-cost numeric" title={usageTitle(thread!.usage)}>
+              · {spent}
+            </span>
+          ) : null}
+        </>
       }
     />
   );

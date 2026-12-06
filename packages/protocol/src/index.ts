@@ -16,6 +16,58 @@ export type ThreadStatus = 'idle' | 'running' | 'needs_you' | 'interrupted' | 'e
 export type SessionStatus = 'idle' | 'running' | 'queued' | 'interrupted' | 'error';
 export type TurnStatus = 'running' | 'done' | 'interrupted' | 'error' | 'cancelled';
 
+/** A thread's newest message, short, for its sidebar row. */
+export interface ThreadLastMessage {
+  /** 'owner' for a person's message, else the agent's role ("gm", "web-researcher"). */
+  from: string;
+  /** Team server: who sent a person's message (their sign-in email). */
+  by?: string;
+  /** The start of the message as plain text, on one line (no Markdown). "Sent an image" for a message with only files. */
+  text: string;
+  at: number;
+}
+
+/** How much of a message the sidebar gets: more than a row shows, so the app cuts it, not the server. */
+const PREVIEW_CHARS = 200;
+
+/**
+ * The start of a message as one line of plain text, for a thread's sidebar row: no Markdown marks,
+ * no links' addresses, no code fences. "Sent an image" for a message that is only files.
+ */
+export function messagePreview(text: string, attachments: Attachment[] = []): string {
+  const plain = text
+    .replace(/```[^\n]*\n?/g, ' ')
+    // Reference link definitions ("[1]: https://…") are addresses only.
+    .replace(/^ {0,3}\[[^\]\n]+\]:\s+(?:<[^>\n]*>|(?:https?:|mailto:|www\.|\/|#)\S*)(?:\s+["'(].*)?$/gm, '')
+    // Links read as their text (which may hold code); images as their description.
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
+    // Code spans and bare addresses keep their text as written (`List<T>`, `a | b`, a__b); the rest loses its marks.
+    .split(/(`+[^`\n]+?`+|<(?:https?|mailto):[^>\s]+>)/)
+    .map((part, i) =>
+      i % 2
+        ? (part.startsWith('`') ? part.replace(/^`+|`+$/g, '') : part.slice(1, -1)).replace(/\|/g, '\u2223')
+        : part
+            .replace(/<\/?[a-zA-Z][\w-]*(?:\s[^<>\n]*)?\/?>/g, ' ')
+            .replace(/(\*\*|__|~~)/g, '')
+            .replace(/(^|[\s(])[*_](\S(?:[^*_\n]*\S)?)[*_](?=[\s).,!?:;]|$)/gm, '$1$2'),
+    )
+    .join('')
+    .split('\n')
+    // Table rules and heading underlines say nothing.
+    .filter((line) => !/^[\s|:=-]+$/.test(line) || !/[-=]/.test(line))
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '').replace(/\|/g, ' '))
+    .join(' ')
+    .replace(/\u2223/g, '|')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain) return plain.length > PREVIEW_CHARS ? `${plain.slice(0, PREVIEW_CHARS).trimEnd()}…` : plain;
+  if (!attachments.length) return '';
+  const images = attachments.every((a) => a.mime.startsWith('image/'));
+  const noun = images ? 'image' : 'file';
+  return attachments.length === 1 ? `Sent ${images ? 'an' : 'a'} ${noun}` : `Sent ${attachments.length} ${noun}s`;
+}
+
 export interface Thread {
   id: string;
   title: string;
@@ -29,6 +81,11 @@ export interface Thread {
   roles: string[];
   /** One line for the sidebar: what is happening now ("Needs you", "Store manager: using shopify_query", …). */
   statusText: string;
+  /**
+   * The newest message in the thread's own chat (its lead's session), for the sidebar's second line:
+   * "Annie: Here are the four versions…". Missing on threads without one and from older conductors.
+   */
+  lastMessage?: ThreadLastMessage;
   /** Specialists switched off for this thread: the lead cannot call them. */
   benched: string[];
   /** What every turn in the thread used so far, all agents together. */

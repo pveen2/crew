@@ -891,10 +891,12 @@ export class Runtime {
         : 'Done';
     }
     const pins = t.board ? this.store.pinsOf(t.id) : undefined;
+    const lastMessage = this.store.lastMessages([t]).get(t.id);
     return {
       ...t,
       roles,
       statusText,
+      ...(lastMessage ? { lastMessage } : {}),
       usage: this.store.usageOfThread(t.id),
       people: this.store.peopleOfThread(t.id),
       left: this.store.leftOfThread(t.id),
@@ -1056,6 +1058,7 @@ export class Runtime {
   private batchWithMeta(threads: Array<Omit<Thread, 'roles' | 'statusText' | 'usage'>>): Thread[] {
     if (!threads.length) return [];
     const meta = this.store.batchThreadMeta(threads);
+    const lastMessages = this.store.lastMessages(threads);
     const emptyUsage: Usage = { costUsd: null, inputTokens: 0, outputTokens: 0, unpricedTokens: 0 };
     let peopleNames: Map<string, string> | null = null;
     const nameFor = (email: string) => {
@@ -1082,10 +1085,12 @@ export class Runtime {
         statusText = waiting.length ? `Waiting for ${waiting.map(nameFor).join(', ')}` : 'Done';
       }
       const pins = t.board ? (meta.pins.get(t.id) ?? []) : undefined;
+      const lastMessage = lastMessages.get(t.id);
       return {
         ...t,
         roles,
         statusText,
+        ...(lastMessage ? { lastMessage } : {}),
         usage: meta.usage.get(t.id) ?? emptyUsage,
         people: meta.people.get(t.id) ?? [],
         left: meta.left.get(t.id) ?? [],
