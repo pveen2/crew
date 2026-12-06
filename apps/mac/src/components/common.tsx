@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ActionMenu, Face, FaceStack, IconButton, Tip, toast, type FaceSize, type IconName } from '@crew/ui';
 import type { Thread, Usage } from '@crew/protocol';
-import { closeThread, CLOSE_UNDO_MS, isPhone, followThread, getState, leaveThread, reopenThread, personName, sameEmail, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
+import { boardThreadChoice, chooseBoardThread, closeBoardLater, reopenBoard, shownBoardThread, closeThread, CLOSE_UNDO_MS, isPhone, followThread, getState, leaveThread, reopenThread, personName, sameEmail, useApp, UPDATE_FOUND_EVENT, type UpdateInfo } from '../store';
 
 /** True on macOS/iOS, where shortcuts use ⌘ rather than Ctrl. */
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -637,16 +637,30 @@ export function MoreMenu({
   return <ActionMenu label={label} items={items} finalFocus={finalFocus} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
 }
 
-/** Take a done thread (or a closed board) back into the list. */
+/** Take a done thread back into the list. */
 export function reopen(threadId: string): void {
-  const noun = nounOf(threadId);
-  void reopenThread(threadId).catch((err: Error) => toast.error({ title: `Could not reopen the ${noun}`, description: err.message }));
+  void reopenThread(threadId).catch((err: Error) => toast.error({ title: 'Could not reopen the thread', description: err.message }));
 }
 
-/** What closing this does: a board is closed, a thread marked done. Read from the thread, not told by callers. */
-function nounOf(threadId: string): 'thread' | 'board' {
-  const s = getState();
-  return (s.threads[threadId] ?? s.done[threadId] ?? s.closedBoards?.[threadId] ?? s.details[threadId]?.thread)?.board ? 'board' : 'thread';
+/** Reopen board: back in Boards. */
+export function reopenBoardNow(boardId: string): void {
+  void reopenBoard(boardId).catch((err: Error) => toast.error({ title: 'Could not reopen the board', description: err.message }));
+}
+
+/** Close board, with "Board closed · Undo" at the bottom while the close waits to be sent. */
+export function closeBoardWithUndo(boardId: string): void {
+  const failed = (err: Error) => toast.error({ title: 'Could not close the board', description: err.message });
+  let toastId = '';
+  const { undo, commit } = closeBoardLater(boardId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  toastId = toast({
+    title: 'Board closed',
+    description: 'Boards › Closed has it',
+    duration: CLOSE_UNDO_MS,
+    action: { label: 'Undo', onAction: undo },
+    onDismiss: (d) => {
+      if (d.reason !== 'action') void commit().catch(failed);
+    },
+  });
 }
 
 /** Leave a thread, with "Left the thread · Undo" (Undo joins it again). */
@@ -668,19 +682,29 @@ export function leave(threadId: string): void {
 }
 
 /**
- * Mark a thread done, or close a board, with "Marked done · Undo" ("Board closed · Undo") at the
- * bottom while the close waits to be sent.
+ * Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. On a
+ * board that finishes only the thread: the board stays (Close board is on the board).
  */
 export function closeWithUndo(threadId: string): void {
-  const noun = nounOf(threadId);
-  const failed = (err: Error) => toast.error({ title: `Could not close the ${noun}`, description: err.message });
+  const s = getState();
+  const boardId = (s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread)?.boardId;
+  const onBoard = Boolean(boardId);
+  // Shown beside its board: the board goes back to its empty composer (Undo puts it back there).
+  const wasShown = Boolean(boardId && shownBoardThread(boardId) === threadId);
+  if (boardId && wasShown) chooseBoardThread(boardId, 'new');
+  const failed = (err: Error) => toast.error({ title: 'Could not mark the thread done', description: err.message });
   let toastId = '';
   // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
-  const { undo, commit } = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  const closing = closeThread(threadId, { onError: failed, onSent: () => toastId && toast.dismiss(toastId) });
+  const commit = closing.commit;
+  const undo = () => {
+    closing.undo();
+    if (boardId && wasShown && boardThreadChoice(boardId) === 'new') chooseBoardThread(boardId, threadId);
+  };
   toastId = toast({
-    title: noun === 'board' ? 'Board closed' : 'Marked done',
+    title: 'Marked done',
     // The sidebar shows open threads only: say where a done one is found again.
-    description: noun === 'board' ? 'Boards › Closed has it' : isPhone() ? 'Search finds it again' : '⌘K finds it again',
+    description: onBoard ? 'Its board still lists it' : isPhone() ? 'Search finds it again' : '⌘K finds it again',
     duration: CLOSE_UNDO_MS,
     action: { label: 'Undo', onAction: undo },
     // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.

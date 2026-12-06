@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import type { PinResponse, Thread } from '@crew/protocol';
+import type { Board, PinResponse } from '@crew/protocol';
 import { inputOf } from './engines/codex.ts';
 import { attachedText, attachmentNote, normalizeMediaMime, PIN_TYPES, type Runtime } from './runtime.ts';
 import { stillNames } from './video-frames.ts';
@@ -71,19 +71,14 @@ describe('HTTP binary pin upload and Range media streaming', () => {
   it('accepts raw binary video pins (.mov, .mp4) and streams attachment byte ranges', async () => {
     const files = new Map<string, { mime: string; data: Buffer }>();
     const pinCalls: Array<{ board?: string; mime?: string; name?: string; size?: number; url?: string }> = [];
-    const board: Thread = {
-      id: 't_board1',
+    const board: Board = {
+      id: 'b_board1',
       title: 'Video Moodboard',
-      status: 'idle',
-      rootSessionId: 's_1',
+      createdBy: null,
       createdAt: 1,
       updatedAt: 2,
-      archived: false,
-      roles: ['gm'],
-      statusText: '',
-      benched: [],
-      usage: { costUsd: 0, inputTokens: 0, outputTokens: 0 },
-      board: true,
+      closedAt: null,
+      pins: { count: 0, cover: [] },
     };
     const stubRuntime = {
       subscribe: () => () => {},

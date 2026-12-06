@@ -81,13 +81,14 @@ export function mediaOf(items: Record<string, MediaItem>, filter: MediaFilter): 
 
 /**
  * Generations belonging to a thread, grouped by request in chronological order (oldest first):
- * on a board, the ones made for it (from its Generate composer or by its agent); in a chat, the
- * ones its agents made. With `sessionId`: only the ones that agent's session made (a specialist's chat).
+ * on a board's thread, the ones made in it (from the board's Generate composer or by its agent);
+ * in a chat, the ones its agents made. With `sessionId`: only the ones that agent's session made (a specialist's chat).
  */
 export function threadMediaBatches(items: Record<string, MediaItem>, threadId: string, sessionId?: string): MediaBatch[] {
   const byJob = new Map<string, MediaItem[]>();
   for (const item of Object.values(items)) {
-    if ((item.boardId ?? item.threadId) !== threadId) continue;
+    // By the thread it was made in: a board has several threads, each shows its own.
+    if ((item.threadId ?? item.boardId) !== threadId) continue;
     if (sessionId && item.sessionId !== sessionId) continue;
     const list = byJob.get(item.jobId);
     if (list) list.push(item);

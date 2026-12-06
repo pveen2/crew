@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
-import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
+import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, shownBoardThread, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
@@ -17,6 +17,7 @@ const ThreadView = lazy(() => import('./components/ThreadView').then((m) => ({ d
 const TeamView = lazy(() => import('./components/TeamView').then((m) => ({ default: m.TeamView })));
 const DocsView = lazy(() => import('./components/DocsView').then((m) => ({ default: m.DocsView })));
 const BoardsView = lazy(() => import('./components/BoardsView').then((m) => ({ default: m.BoardsView })));
+const BoardView = lazy(() => import('./components/BoardView').then((m) => ({ default: m.BoardView })));
 const DesignsView = lazy(() => import('./components/Designs').then((m) => ({ default: m.DesignsView })));
 const DesignCanvas = lazy(() => import('./components/DesignCanvas').then((m) => ({ default: m.DesignCanvas })));
 const DesignMissing = lazy(() => import('./components/DesignCanvas').then((m) => ({ default: m.DesignMissing })));
@@ -132,16 +133,16 @@ export function App() {
         navigate({ name: 'settings' });
       }
       // ⌘⇧D: mark the open thread done (the same as its Mark done button, with Undo), or reopen a done one.
-      // Not while a dialog (share, search…) is over the thread, nor while its Undo moment runs. Never a
-      // board: it closes only with Close board, on purpose.
+      // Not while a dialog (share, search…) is over the thread, nor while its Undo moment runs.
       if (mod && e.shiftKey && e.key.toLowerCase() === 'd') {
         const { view, threads, done, details, closing } = getState();
-        const open = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId] ?? details[view.threadId]?.thread) : undefined;
-        if (view.name === 'thread' && !open?.board && !closing[view.threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
-          const isDone = !threads[view.threadId] && (done[view.threadId] ?? details[view.threadId]?.thread)?.archived;
-          if (threads[view.threadId] || isDone) {
+        // On a board it acts on the thread beside it (the board itself never closes this way).
+        const threadId = view.name === 'thread' ? view.threadId : view.name === 'board' ? shownBoardThread(view.boardId) : undefined;
+        if (threadId && !closing[threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+          const isDone = !threads[threadId] && (done[threadId] ?? details[threadId]?.thread)?.archived;
+          if (threads[threadId] || isDone) {
             e.preventDefault();
-            if (!e.repeat) (isDone ? reopen : closeWithUndo)(view.threadId);
+            if (!e.repeat) (isDone ? reopen : closeWithUndo)(threadId);
           }
         }
       }
@@ -231,6 +232,7 @@ export function App() {
           {view.name === 'done' && <DoneView />}
           {view.name === 'docs' && <DocsView />}
           {view.name === 'boards' && <BoardsView />}
+          {view.name === 'board' && <BoardView key={view.boardId} boardId={view.boardId} />}
           {view.name === 'designs' && <DesignsView />}
           {view.name === 'design' && <DesignRoute key={view.designId} designId={view.designId} />}
           {view.name === 'create' && <CreateView filter={view.filter} item={view.item} />}

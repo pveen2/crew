@@ -268,12 +268,13 @@ function ThreadListView({ which }: { which: 'done' | 'all' }) {
   /** The row keys last went to: when it leaves the list (reopened from Done), the next one takes its place. */
   const lastRow = useRef(-1);
   const sorted = useMemo(() => {
-    if (which === 'done') return Object.values(done).filter((t) => isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt);
+    // A board's threads list on their board.
+    if (which === 'done') return Object.values(done).filter((t) => !t.boardId && isMine(t, me)).sort((a, b) => b.updatedAt - a.updatedAt);
     // A thread in both maps for a moment (a late load of it after it closed): once, the newer copy, else the done one.
     const byId = new Map<string, Thread>();
     for (const t of [...Object.values(done), ...Object.values(open)]) {
-      // Open boards live under Boards; closed ones stay reachable in Done / Search.
-      if (t.board && !t.archived) continue;
+      // A board's threads list on their board (⌘K finds them too).
+      if (t.boardId) continue;
       const seen = byId.get(t.id);
       if (!seen || t.updatedAt > seen.updatedAt) byId.set(t.id, t);
     }

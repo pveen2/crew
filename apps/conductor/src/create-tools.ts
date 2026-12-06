@@ -57,6 +57,8 @@ export interface CreateToolDeps {
   attachmentsRoot: string;
   /** After new files went into the thread's attachments: copy them into the agent's folder. */
   syncAttachments(threadId: string, workdir: string): void;
+  /** A pin's size on a board (undefined: not on it). Board threads' agents can use the board's pins. */
+  boardPinSize?(boardId: string, file: string): number | undefined;
   /**
    * Asked before anything runs: the agent's approval policy, and for a call that spends money
    * (`spends`), the owner's OK unless they allowed it for this thread.
@@ -67,8 +69,8 @@ export interface CreateToolDeps {
 export interface CreateToolContext {
   threadId: string;
   workdir: string;
-  /** The thread is a board: results also belong to it (ready to pin). */
-  board: boolean;
+  /** The board the thread was started from: results also belong to it (ready to pin), and its pins can be used. */
+  boardId?: string;
   /** The agent may read its drafts/ folder. */
   canReadDrafts: boolean;
   /** Who the results are made for (the thread's owner). */
@@ -132,7 +134,8 @@ async function listCreateOptions(deps: CreateToolDeps, ctx: CreateToolContext, a
       ...(p.format ? { format: p.format } : {}),
       packshots: p.packshots.length,
     }));
-  const threadMedia = deps.media.list({ thread: ctx.threadId }).items.slice(0, 12).map(brief);
+  // This thread's own (not another thread's on the same board).
+  const threadMedia = deps.media.list({ thread: ctx.threadId }).items.filter((i) => (i.threadId ?? i.boardId) === ctx.threadId).slice(0, 12).map(brief);
   const recentMedia = args.includeRecent === true ? deps.media.list({ filter: 'all' }).items.slice(0, 12).map(brief) : undefined;
   return JSON.stringify(
     {
@@ -175,8 +178,8 @@ export interface OpenedImage {
 }
 
 /**
- * An image the agent names: a Create id (m_...), a file in this thread's attachments/ (also a
- * board's pins), or, for an agent that writes drafts, a file in its drafts/ folder. Nothing else:
+ * An image the agent names: a Create id (m_...), a file in this thread's attachments/ (or, on a
+ * board thread, one of the board's pins), or, for an agent that writes drafts, a file in its drafts/ folder. Nothing else:
  * no other thread's files, and nothing outside drafts/.
  */
 export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw: string): CheckedImage {
@@ -209,11 +212,13 @@ export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw:
   const att = /^(?:\.\/)?(?:attachments\/)?([\w][\w.-]*)$/.exec(value);
   if (att) {
     const file = att[1]!;
+    // A pin of the thread's board (in the agent's attachments/ too) when the thread has no such file of its own.
+    const onBoard = ctx.boardId && deps.attachmentSize(ctx.threadId, file) === undefined && deps.boardPinSize?.(ctx.boardId, file) !== undefined ? ctx.boardId : undefined;
     return byCreate(() => {
-      const size = deps.attachmentSize(ctx.threadId, file);
+      const size = onBoard ? deps.boardPinSize?.(onBoard, file) : deps.attachmentSize(ctx.threadId, file);
       if (size === undefined) throw new Error(`"${value}" is not in this thread's attachments/.`);
       return size;
-    }, { thread: ctx.threadId, file });
+    }, onBoard ? { board: onBoard, file } : { thread: ctx.threadId, file });
   }
   const draft = /^(?:\.\/)?drafts\/(.+)$/.exec(value);
   if (draft) {
@@ -432,7 +437,7 @@ async function generateImage(deps: CreateToolDeps, ctx: CreateToolContext, args:
     ...(productIds.length ? { productIds } : {}),
     ...(modelIds.length ? { modelIds } : {}),
     thread: ctx.threadId,
-    ...(ctx.board ? { board: ctx.threadId } : {}),
+    ...(ctx.boardId ? { board: ctx.boardId } : {}),
   };
   // The signal goes along: stopped while products are looked up, nothing reaches the provider.
   return waitAndAnswer(deps, ctx, await deps.media.generate(req, ctx.by, { signal, ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}) }), signal);
@@ -453,7 +458,7 @@ async function deriveMedia(deps: CreateToolDeps, ctx: CreateToolContext, args: R
     ...(typeof args.sound === 'boolean' ? { sound: args.sound } : {}),
     ...(str(args.resolution) ? { resolution: str(args.resolution) as MediaVideoResolution } : {}),
     thread: ctx.threadId,
-    ...(ctx.board ? { board: ctx.threadId } : {}),
+    ...(ctx.boardId ? { board: ctx.boardId } : {}),
   };
   const what =
     task === 'variations'

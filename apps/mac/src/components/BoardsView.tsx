@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Thread } from '@crew/protocol';
+import type { Board } from '@crew/protocol';
 import { Button, Icon, NavItem, Panel, Text } from '@crew/ui';
 import { closedBoardList, loadClosedBoards, navigate, personName, sameEmail, setBoardsScope, useApp, type BoardsScope } from '../store';
 import { BoardCover, BoardsPanel, pinCount } from './Boards';
-import { PersonFace, age, reopen, useNow } from './common';
+import { PersonFace, age, reopenBoardNow, useNow } from './common';
 import { LibraryColumns, LibraryHeader, LibraryLayoutControl, moveLibraryFocus, useLibraryLayout } from './Library';
 
 /** Open boards, newest first; with a team server, yours or the ones others made, as picked in the sidebar. */
-function boardsOf(threads: Record<string, Thread>, me: string | null, scope: Exclude<BoardsScope, 'closed'>): Thread[] {
-  return Object.values(threads)
-    .filter((t) => t.board && (!me || scope === 'all' || (scope === 'mine') === sameEmail(t.createdBy, me)))
+function boardsOf(boards: Record<string, Board>, me: string | null, scope: Exclude<BoardsScope, 'closed'>): Board[] {
+  return Object.values(boards)
+    .filter((t) => !me || scope === 'all' || (scope === 'mine') === sameEmail(t.createdBy, me))
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -23,11 +23,11 @@ export function BoardsView() {
 }
 
 function OpenBoardsView({ scope }: { scope: Exclude<BoardsScope, 'closed'> }) {
-  const threads = useApp((s) => s.threads);
+  const boards = useApp((s) => s.boards);
   const me = useApp((s) => s.me);
   const now = useNow(60_000);
   const [layout, setLayout] = useLibraryLayout('boards');
-  const shown = useMemo(() => boardsOf(threads, me, me ? scope : 'all'), [threads, me, scope]);
+  const shown = useMemo(() => boardsOf(boards, me, me ? scope : 'all'), [boards, me, scope]);
   const empty =
     me && scope === 'mine'
       ? 'You haven’t made a board yet.'
@@ -47,7 +47,7 @@ function OpenBoardsView({ scope }: { scope: Exclude<BoardsScope, 'closed'> }) {
           <div className="library-list library-list--no-actions" onKeyDown={moveLibraryFocus}>
             <LibraryColumns who={me ? 'Owner' : undefined} when="Updated" />
             {shown.map((b) => (
-              <button key={b.id} type="button" className="library-row library-row__open cr-focusable" data-library-open onClick={() => navigate({ name: 'thread', threadId: b.id })}>
+              <button key={b.id} type="button" className="library-row library-row__open cr-focusable" data-library-open onClick={() => navigate({ name: 'board', boardId: b.id })}>
                 <span className="library-row__thumb">
                   <BoardCover board={b} size="lg" surface="surface" />
                 </span>
@@ -65,7 +65,7 @@ function OpenBoardsView({ scope }: { scope: Exclude<BoardsScope, 'closed'> }) {
         ) : (
           <div className="library-grid" onKeyDown={moveLibraryFocus}>
             {shown.map((b) => (
-              <button key={b.id} type="button" className="board-card cr-focusable" data-library-open onClick={() => navigate({ name: 'thread', threadId: b.id })}>
+              <button key={b.id} type="button" className="board-card cr-focusable" data-library-open onClick={() => navigate({ name: 'board', boardId: b.id })}>
                 <BoardCover board={b} size="xl" surface="surface" />
                 <span className="board-card__meta">
                   {me && b.createdBy ? <PersonFace email={b.createdBy} size={18} decorative /> : null}
@@ -85,7 +85,7 @@ function OpenBoardsView({ scope }: { scope: Exclude<BoardsScope, 'closed'> }) {
   );
 }
 
-const pins = (b: Thread) => (b.pins?.count ? pinCount(b.pins.count) : 'No pins yet');
+const pins = (b: Board) => (b.pins.count ? pinCount(b.pins.count) : 'No pins yet');
 
 /**
  * Boards › Closed: every closed board (asked of the server, so none is lost past the newest done
@@ -93,10 +93,8 @@ const pins = (b: Thread) => (b.pins?.count ? pinCount(b.pins.count) : 'No pins y
  */
 function ClosedBoardsView() {
   const me = useApp((s) => s.me);
-  const threads = useApp((s) => s.threads);
-  const done = useApp((s) => s.done);
   const closedBoards = useApp((s) => s.closedBoards);
-  const closing = useApp((s) => s.closing);
+  const closingBoards = useApp((s) => s.closingBoards);
   const now = useNow(60_000);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -106,7 +104,7 @@ function ClosedBoardsView() {
     );
   }, []);
   // One being closed (its Undo still showing) is not closed yet.
-  const shown = useMemo(() => closedBoardList({ threads, done, closedBoards }).filter((b) => !closing[b.id]), [threads, done, closedBoards, closing]);
+  const shown = useMemo(() => closedBoardList({ closedBoards, closingBoards }), [closedBoards, closingBoards]);
   return (
     <Panel as="main" className="pane-main library">
       <div className="pane-scroll">
@@ -127,7 +125,7 @@ function ClosedBoardsView() {
             <LibraryColumns who={me ? 'Owner' : undefined} when="Closed" />
             {shown.map((b) => (
               <div key={b.id} className="library-row">
-                <button type="button" className="library-row__open cr-focusable" data-library-open onClick={() => navigate({ name: 'thread', threadId: b.id })}>
+                <button type="button" className="library-row__open cr-focusable" data-library-open onClick={() => navigate({ name: 'board', boardId: b.id })}>
                   <span className="library-row__thumb">
                     <BoardCover board={b} size="lg" surface="surface" />
                   </span>
@@ -138,10 +136,10 @@ function ClosedBoardsView() {
                     <span className="library-row__sub numeric">{pins(b)}</span>
                   </span>
                   {me ? <Owner board={b} me={me} /> : null}
-                  <span className="library-row__when numeric">{age(b.updatedAt, now)}</span>
+                  <span className="library-row__when numeric">{age(b.closedAt ?? b.updatedAt, now)}</span>
                 </button>
                 <span className="library-row__actions">
-                  <Button size="slim" onClick={() => reopen(b.id)}>
+                  <Button size="slim" onClick={() => reopenBoardNow(b.id)}>
                     Reopen
                   </Button>
                 </span>
@@ -154,7 +152,7 @@ function ClosedBoardsView() {
   );
 }
 
-function Owner({ board, me }: { board: Thread; me: string }) {
+function Owner({ board, me }: { board: Board; me: string }) {
   const name = useApp((s) => (board.createdBy ? personName(board.createdBy, s.people) : ''));
   return (
     <span className="library-row__who">
@@ -173,13 +171,13 @@ export function BoardsSidebar({ onSelect }: { onSelect?: () => void }) {
   const view = useApp((s) => s.view);
   const me = useApp((s) => s.me);
   const scope = useApp((s) => s.boardsScope);
-  const threads = useApp((s) => s.threads);
+  const boards = useApp((s) => s.boards);
   const counts = useMemo(
-    () => ({ all: boardsOf(threads, me, 'all').length, mine: boardsOf(threads, me, 'mine').length, shared: boardsOf(threads, me, 'shared').length }),
-    [threads, me],
+    () => ({ all: boardsOf(boards, me, 'all').length, mine: boardsOf(boards, me, 'mine').length, shared: boardsOf(boards, me, 'shared').length }),
+    [boards, me],
   );
   // The newest, in the scope the page shows (as Docs' Recent); the newest of all beside Closed.
-  const recent = useMemo(() => boardsOf(threads, me, me && scope !== 'closed' ? scope : 'all'), [threads, me, scope]);
+  const recent = useMemo(() => boardsOf(boards, me, me && scope !== 'closed' ? scope : 'all'), [boards, me, scope]);
   const onBoards = view.name === 'boards';
   const onOpen = onBoards && scope !== 'closed';
   const pick = (next: BoardsScope) => {
@@ -207,10 +205,10 @@ export function BoardsSidebar({ onSelect }: { onSelect?: () => void }) {
           </div>
           <BoardsPanel
             boards={recent}
-            selectedId={view.name === 'thread' ? view.threadId : undefined}
+            selectedId={view.name === 'board' ? view.boardId : undefined}
             onOpen={(id) => {
               onSelect?.();
-              navigate({ name: 'thread', threadId: id });
+              navigate({ name: 'board', boardId: id });
             }}
           />
         </>

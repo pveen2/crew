@@ -60,7 +60,7 @@ export function isMyThread(thread: Thread | undefined, me: string | null): boole
 }
 
 export function isThreadUnread(t: Thread, seen: ThreadSeenState, me: string | null): boolean {
-  if (seen.since < 0 || t.board || t.archived || t.status !== 'idle' || !isMyThread(t, me)) return false;
+  if (seen.since < 0 || t.boardId || t.archived || t.status !== 'idle' || !isMyThread(t, me)) return false;
   return t.updatedAt > Math.max(seen.since, seen.at[t.id] ?? 0);
 }
 
@@ -189,7 +189,7 @@ export class NotificationTracker {
       const prev = this.threadWas.get(t.id);
       this.threadWas.set(t.id, { status: t.status, updatedAt: t.updatedAt });
 
-      if (t.board || t.archived || !isMyThread(t, s.me) || s.closing[t.id]) continue;
+      if (t.boardId || t.archived || !isMyThread(t, s.me) || s.closing[t.id]) continue;
       if (t.status !== 'idle') continue;
       if (this.waitsOnMe(s, t.id)) continue;
       if ((this.lastNotifiedAt.get(t.id) ?? 0) >= t.updatedAt) continue;

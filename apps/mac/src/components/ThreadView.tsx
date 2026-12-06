@@ -35,7 +35,9 @@ import {
   openAsPreview,
   openExternal,
   personName,
-  pinsOf,
+  boardPinsOf,
+  chooseBoardThread,
+  boardOf,
   followThread,
   isMine,
   releaseThread,
@@ -50,7 +52,6 @@ import {
   forgetPreview,
   getState,
   markThreadSeen,
-  waitingByThread,
   setChatBeside,
   setPreviewWidth,
   stopSession,
@@ -95,7 +96,7 @@ import {
 } from './common';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatBeside, DocPage, InlineVisual, usePreviewDocs } from './PreviewPanel';
-import { BoardPage, PickedPins, useLivePicks } from './Boards';
+import { PickedPins, useLivePicks } from './Boards';
 import { DesignCard } from './Designs';
 import { BoardModeSwitch, GenerateComposer, GenerationBatch } from './Create';
 import { editInBoardComposer, loadThreadMedia, mediaFile, setBoardMode, threadMediaBatches, useMedia, type MediaBatch } from '../media';
@@ -781,7 +782,7 @@ function PullRequestActions({ item }: { item: InboxItem }) {
 
 // ---------------------------------------------------------------------------
 
-function StatusLine({ tone = 'secondary', icon, children }: { tone?: 'secondary' | 'caution' | 'critical'; icon?: IconName; children: ReactNode }) {
+export function StatusLine({ tone = 'secondary', icon, children }: { tone?: 'secondary' | 'caution' | 'critical'; icon?: IconName; children: ReactNode }) {
   return (
     <InlineStack gap="150" className={`status-line status-line--${tone}`}>
       {icon ? <Icon name={icon} size={13} /> : null}
@@ -1252,12 +1253,13 @@ const ThreadComposer = memo(function ThreadComposer({
   }, [session.id, text, images.files, quotes]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // On a board, the pins picked in its grid go along with the message (to the lead).
-  const onBoard = useApp((s) => Boolean((s.threads[threadId] ?? s.details[threadId]?.thread)?.board)) && session.depth === 0;
-  const picks = useLivePicks(threadId, onBoard);
+  // On a board's thread, the pins picked in the board's grid go along with the message (to the lead).
+  const boardId = useApp((s) => (s.threads[threadId] ?? s.details[threadId]?.thread)?.boardId);
+  const onBoard = Boolean(boardId) && session.depth === 0;
+  const picks = useLivePicks(boardId ?? '', onBoard);
   // A board's chat can also make images (Create), with the picked pins as references.
   const canGenerate = useMedia((s) => Boolean(s.models?.image.length)) && onBoard;
-  const boardMode = useMedia((s) => s.boardMode[threadId] ?? 'chat');
+  const boardMode = useMedia((s) => (boardId ? s.boardMode[boardId] : undefined) ?? 'chat');
   const labels = useRoleLabels();
   const label = roleLabel(labels, session.role);
   const online = useApp((s) => s.connection === 'online');
@@ -1344,7 +1346,7 @@ const ThreadComposer = memo(function ThreadComposer({
     const onAttachMedia = (e: Event) => {
       const { threadId: id, item } = (e as CustomEvent<{ threadId: string; item: MediaItem }>).detail;
       if (id !== threadId) return;
-      setBoardMode(threadId, 'chat');
+      if (boardId) setBoardMode(boardId, 'chat');
       void mediaFile(item)
         .then((file) => addChatImages.current([tagFileSource(file, mediaSourceKey(item.id))]))
         .then(() => requestAnimationFrame(() => ref.current?.focus()))
@@ -1352,7 +1354,7 @@ const ThreadComposer = memo(function ThreadComposer({
     };
     window.addEventListener(ATTACH_MEDIA_TO_CHAT, onAttachMedia);
     return () => window.removeEventListener(ATTACH_MEDIA_TO_CHAT, onAttachMedia);
-  }, [threadId]);
+  }, [threadId, boardId]);
 
   const go = (sessionId: string) => navigate({ name: 'thread', threadId, sessionId: sessionId === rootId ? undefined : sessionId });
 
@@ -1427,7 +1429,7 @@ const ThreadComposer = memo(function ThreadComposer({
         ...(taggedRefs.productIds.length ? { products: taggedRefs.productIds } : {}),
         ...(taggedRefs.modelIds.length ? { models: taggedRefs.modelIds } : {}),
       });
-      if (sentPins.length) clearPinPicks(threadId, sentPins);
+      if (sentPins.length && boardId) clearPinPicks(boardId, sentPins);
       // Sent: the kept draft goes too, also when the composer was closed meanwhile (unless a new one was typed).
       // A closed composer gets no setText: what was sent goes from its kept draft here.
       const kept = composerDrafts.get(session.id);
@@ -1452,14 +1454,14 @@ const ThreadComposer = memo(function ThreadComposer({
     }
   };
 
-  const modeSwitch = canGenerate ? <BoardModeSwitch value={boardMode} onChange={(m) => setBoardMode(threadId, m)} /> : null;
-  if (canGenerate && boardMode === 'generate') {
+  const modeSwitch = canGenerate && boardId ? <BoardModeSwitch value={boardMode} onChange={(m) => setBoardMode(boardId, m)} /> : null;
+  if (canGenerate && boardId && boardMode === 'generate') {
     return (
       <BlockStack gap="200">
         {/* The switch where Chat has it: under the picked pins, right above the composer. */}
-        <PickedPins board={threadId} imagesOnly />
+        <PickedPins board={boardId} imagesOnly />
         {modeSwitch}
-        <GenerateComposer board={threadId} onGenerated={onSending} />
+        <GenerateComposer board={boardId} thread={threadId} onGenerated={onSending} />
       </BlockStack>
     );
   }
@@ -1471,7 +1473,7 @@ const ThreadComposer = memo(function ThreadComposer({
       <SessionStatus session={session} />
       {session.depth === 0 ? <HeldLine threadId={threadId} session={session} label={label} /> : null}
       {error || images.error ? <StatusLine tone="critical" icon="alert">{error || images.error}</StatusLine> : null}
-      {onBoard ? <PickedPins board={threadId} /> : null}
+      {onBoard && boardId ? <PickedPins board={boardId} /> : null}
       <QuoteCards quotes={quotes} onRemove={(i) => setQuotes((q) => q.filter((_, j) => j !== i))} />
       <AttachmentTray files={images.files} onRemove={images.remove} />
       {modeSwitch}
@@ -1795,20 +1797,17 @@ function ThreadMenu({
   archived,
   closing,
   canLeave,
-  board,
 }: {
   threadId: string;
   canShare: boolean;
   archived: boolean;
   closing: boolean;
   canLeave: boolean;
-  /** A board's chat: no Mark done here, it would close the board (that is Close board, on the board). */
-  board: boolean;
 }) {
   const sharing = useApp((s) => s.sharing);
   const shared = useApp((s) => Boolean(s.shares[threadId]));
   const items: ActionMenuItem[] = [];
-  if (!closing && !board) {
+  if (!closing) {
     items.push(
       archived
         ? { label: 'Reopen', shortcut: 'mod+shift+d', onSelect: () => reopen(threadId) }
@@ -1902,7 +1901,22 @@ function ThreadMetaBadge({
   );
 }
 
-export function ThreadView({ threadId, sessionId, design }: { threadId: string; sessionId?: string; /** Open on this design (its artboard), the chat beside it when asked. */ design?: DesignResponse }) {
+export function ThreadView({
+  threadId,
+  sessionId,
+  design,
+  besideBoard,
+}: {
+  threadId: string;
+  sessionId?: string;
+  /** Open on this design (its artboard), the chat beside it when asked. */
+  design?: DesignResponse;
+  /**
+   * Shown in a board's side chat (the board's page has the header and the pane): just the
+   * conversation and its composer. `shown`: the side chat is out; `focus`: its box may take focus.
+   */
+  besideBoard?: { shown: boolean; focus: boolean };
+}) {
   const thread = useApp((s) => s.threads[threadId] ?? s.done[threadId] ?? s.details[threadId]?.thread);
   /** Marked done, its Undo moment still running. */
   const closing = useApp((s) => Boolean(s.closing[threadId]));
@@ -1938,14 +1952,14 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   // composer or its agent, in a chat by its agents (asked to make images, they make them here).
   // A specialist's chat shows what that specialist made.
   const onLead = session?.depth === 0;
-  const isBoard = Boolean(thread?.board);
-  const onBoardLead = isBoard && onLead;
+  const boardId = thread?.boardId;
+  const onBoardLead = Boolean(boardId) && onLead;
   const mediaSession = session && !onLead ? session.id : undefined;
   const hasSession = Boolean(session);
   useEffect(() => {
-    if (hasSession) void loadThreadMedia(threadId, { board: isBoard });
-  }, [hasSession, isBoard, threadId]);
-  const boardPins = useMemo(() => (isBoard ? pinsOf(events) : []), [isBoard, events]);
+    if (hasSession) void loadThreadMedia(threadId);
+  }, [hasSession, threadId]);
+  const boardPins = useApp((s) => boardPinsOf(s, boardId));
   const boardBatches = useMemo(
     () => (onLead || mediaSession ? threadMediaBatches(mediaItems, threadId, mediaSession) : []),
     [onLead, mediaSession, mediaItems, threadId],
@@ -1961,10 +1975,11 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   }, [items, boardBatches]);
   const handleEditBoardMedia = useCallback(
     (item: MediaItem) => {
-      editInBoardComposer(threadId, item);
-      setBoardMode(threadId, 'generate');
+      if (!boardId) return;
+      editInBoardComposer(boardId, item);
+      setBoardMode(boardId, 'generate');
     },
-    [threadId],
+    [boardId],
   );
   const handleChatBoardMedia = useCallback(
     (item: MediaItem) => {
@@ -1976,11 +1991,9 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   const draft = useVisibleDraft(session, events);
   const parent = session?.parentSessionId ? data?.sessions[session.parentSessionId] : undefined;
   // A doc opens full size in place of the chat. The chat can slide out on its left (⌘J).
-  const reading = !design && previewOpen && docs.length > 0;
-  // A board (its lead's chat): the grid of pins. A board opens full width; its chat slides in beside
-  // it only when asked (Chat, ⌘J), and stays open while the board does (clicking it again keeps it).
-  // A board that waits on you opens with its chat: that is where its question is.
-  const boardMode = Boolean(thread?.board) && !design && Boolean(data) && (!sessionId || sessionId === thread?.rootSessionId) && !reading;
+  const reading = !design && !besideBoard && previewOpen && docs.length > 0;
+  // Beside a board: the board's page owns the pane, its header and whether the chat is out.
+  const boardMode = Boolean(besideBoard) && !design && Boolean(data);
   // A design: its artboard full size, its thread's chat beside it when asked (Chat, ⌘J), opened
   // the way it was left on this device.
   const designMode = Boolean(design) && Boolean(data);
@@ -2009,20 +2022,8 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [designMode, design]);
-  const [boardChat, setBoardChat] = useState(() => waitingByThread(getState()).waiting.some((w) => w.threadId === threadId));
-  // The board's chat opened by hand (⌘J, Chat): its message box takes focus. Until then the board
-  // has it, so an image pasted there goes on the board.
-  const [boardChatAsked, setBoardChatAsked] = useState(false);
-  useEffect(() => setBoardChatAsked(false), [threadId]);
-  const [boardChatMounted, setBoardChatMounted] = useState(boardChat);
-  if (boardChat && !boardChatMounted) setBoardChatMounted(true);
-  useEffect(() => {
-    if (boardChat || !boardChatMounted) return;
-    const t = setTimeout(() => setBoardChatMounted(false), 180);
-    return () => clearTimeout(t);
-  }, [boardChat, boardChatMounted]);
   const chatBeside = useApp((s) => s.chatBeside);
-  const chatShown = designMode ? designChat : boardMode ? boardChat : !reading || chatBeside;
+  const chatShown = designMode ? designChat : besideBoard ? besideBoard.shown : !reading || chatBeside;
 
   // Looking at a thread's chat reads it, including a turn that finishes while it is open; not while
   // another app is in front, or while reading a full-screen doc/design with the chat closed. Before
@@ -2082,18 +2083,6 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
   };
   // ⌘J in the chat: the thread's doc (the one last open, else the newest).
   const hasDocs = docs.length > 0;
-  useEffect(() => {
-    if (!boardMode) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
-      e.preventDefault();
-      if (e.repeat) return;
-      setBoardChatAsked(true);
-      setBoardChat((c) => !c);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [boardMode]);
   useEffect(() => {
     if (reading || !hasDocs || boardMode || designMode) return;
     const onKey = (e: KeyboardEvent) => {
@@ -2208,6 +2197,19 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
 
   sending.current = () => toBottom();
 
+  if (besideBoard && (!thread || !data || !session)) {
+    return (
+      <div className="pane-center">
+        {loadError ? (
+          <Text as="p" tone="secondary" role="alert">
+            This thread could not be opened: {loadError}
+          </Text>
+        ) : (
+          <Shimmer>Loading</Shimmer>
+        )}
+      </div>
+    );
+  }
   if (!thread || !data || !session) {
     const missing = loadError || (data && !session);
     return (
@@ -2283,7 +2285,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
             <Text tone="secondary">
               {session.depth > 0
                 ? `Nothing from ${label} yet.`
-                : thread.board
+                : thread.boardId
                   ? `Ask ${label} about this board, or switch to Generate below. Generated images land here first so you can review, edit, or pin the ones you want.`
                   : 'Nothing here yet.'}
             </Text>
@@ -2341,7 +2343,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
             sessions={data.sessions}
             rootId={rootId}
             onSending={onSending}
-            focusOnOpen={designMode ? designChat : !boardMode || boardChatAsked}
+            focusOnOpen={designMode ? designChat : besideBoard ? besideBoard.focus : true}
           />
         </div>
       </div>
@@ -2392,6 +2394,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
           <ThreadTitle threadId={threadId} title={thread.title} />
         </div>
       )}
+      {thread.boardId ? <BoardLink boardId={thread.boardId} threadId={threadId} /> : null}
       <span className="cr-spacer" />
       {/* The model the thread owner runs on in this thread, picked when it started. */}
       {session.depth === 0 ? (
@@ -2416,7 +2419,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
           <RoleFace key={r} role={r} size="md" />
         ))}
       </span>
-      <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} board={Boolean(thread.board)} />
+      <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} />
       {/* The side-panel toggle where the doc's own is: the thread's doc (the one last open, else the newest),
           shown as it was hidden. Beside a doc the pane controls are the doc's, unless the window is too
           narrow for both and the chat covers the doc: then it looks like the full chat, and has its toggle. */}
@@ -2427,27 +2430,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
       ) : null}
     </>
   );
-  if (boardMode) {
-    return (
-      <>
-        {boardChat || boardChatMounted ? (
-          <>
-            <ChatBeside title="Chat" leaving={!boardChat} onClose={() => setBoardChat(false)}>
-              {conversation}
-            </ChatBeside>
-            {boardChat ? (
-              <PaneResizer target="before" label="Resize the chat" min={320} minOther={380} onResize={setPreviewWidth} onReset={() => setPreviewWidth(null)} />
-            ) : null}
-          </>
-        ) : null}
-        <BoardPage board={thread} chatShown={boardChat} onToggleChat={() => {
-            setBoardChatAsked(true);
-            setBoardChat(true);
-          }}
-        />
-      </>
-    );
-  }
+  if (besideBoard) return conversation;
 
   if (reading) {
     return (
@@ -2487,6 +2470,22 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
 
       {conversation}
     </Panel>
+  );
+}
+
+/** A board's thread opened full size: the board it is on, one click back to it (with this thread beside it). */
+function BoardLink({ boardId, threadId }: { boardId: string; threadId: string }) {
+  const title = useApp((s) => boardOf(s, boardId)?.title);
+  if (!title) return null;
+  return (
+    <Tip content="Back to the board">
+      <Button size="slim" variant="tertiary" icon="pin" className="thread-board-link phone-hide" onClick={() => {
+          chooseBoardThread(boardId, threadId);
+          navigate({ name: 'board', boardId });
+        }}>
+        {title}
+      </Button>
+    </Tip>
   );
 }
 
