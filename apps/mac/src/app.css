@@ -357,10 +357,17 @@ body,
   color: var(--cr-color-text-caution);
   font-weight: var(--cr-font-weight-medium);
 }
+.sidebar-status-done {
+  color: var(--cr-color-text-success);
+  font-weight: var(--cr-font-weight-medium);
+}
 /* What waits on you: the thread, and under it what is asked. */
 .sidebar-waiting .cr-list-item__title {
   color: var(--cr-color-text-sidebar-strong);
   font-weight: var(--cr-font-weight-semibold);
+}
+.sidebar-waiting.cr-list-item--unread .cr-list-item__title {
+  font-weight: var(--cr-font-weight-bold);
 }
 /* Someone else's thread (under All): their face before the title. */
 .sidebar-thread-title {

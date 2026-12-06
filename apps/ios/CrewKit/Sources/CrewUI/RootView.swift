@@ -70,6 +70,7 @@ struct MainTabs: View {
       } label: {
         tabLabel("Threads", "bubble.left.and.text.bubble.right", .threads)
       }
+      .badge(model.unreadThreadCount)
 
       if model.isTeamServer {
         SwiftUI.Tab(value: Tab.messages) {

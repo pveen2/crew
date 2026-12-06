@@ -434,25 +434,32 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
       />
     );
   };
-  const threadRow = (t: Thread) => (
-    <ThreadRow
-      key={t.id}
-      surface="dark"
-      title={t.title}
-      thread={t}
-      status={threadStatus(t, labels)}
-      unread={unreadIds.has(t.id)}
-      since={runningSince.get(t.id)}
-      now={now}
-      me={me}
-      showSpend={showSpend}
-      selected={selected(t.id)}
-      onClick={() => {
-        closePeekNow();
-        openThread(t.id);
-      }}
-    />
-  );
+  const threadRow = (t: Thread) => {
+    const unread = unreadIds.has(t.id);
+    const baseStatus = threadStatus(t, labels);
+    const doneUnread = !baseStatus && unread && t.status === 'idle';
+    return (
+      <ThreadRow
+        key={t.id}
+        surface="dark"
+        title={t.title}
+        thread={t}
+        status={doneUnread ? 'Done' : baseStatus}
+        statusTone={doneUnread ? 'done' : undefined}
+        unread={unread}
+        since={runningSince.get(t.id)}
+        now={now}
+        me={me}
+        showSpend={showSpend}
+        selected={selected(t.id)}
+        onClick={() => {
+          closePeekNow();
+          openThread(t.id);
+        }}
+      />
+    );
+  };
+  const threadBadge = waiting.length + unreadIds.size;
 
   const settingsLabel = me ? `Settings (${personName(me, people)})` : 'Settings';
 
@@ -525,12 +532,10 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
             {...railTabProps('threads')}
           >
             <Icon name="threads" size={15} />
-            {waiting.length ? (
+            {threadBadge ? (
               <span className="sidebar-rail-count numeric" aria-hidden>
-                {waiting.length > 9 ? '9+' : waiting.length}
+                {threadBadge > 9 ? '9+' : threadBadge}
               </span>
-            ) : unreadIds.size ? (
-              <span className="cr-dot cr-dot--notification" aria-hidden />
             ) : null}
           </button>
         </Tip>
@@ -828,6 +833,7 @@ function ThreadRow({
   title,
   thread,
   status,
+  statusTone,
   strong,
   unread,
   since,
@@ -841,6 +847,7 @@ function ThreadRow({
   title: string;
   thread?: Thread;
   status: string;
+  statusTone?: 'done';
   /** This row needs the user's attention. */
   strong?: boolean;
   unread?: boolean;
@@ -895,7 +902,7 @@ function ThreadRow({
       subtitle={
         status || spent ? (
           <>
-            <span className={strong ? 'sidebar-status-action' : undefined}>{status}</span>
+            <span className={strong ? 'sidebar-status-action' : statusTone === 'done' ? 'sidebar-status-done' : undefined}>{status}</span>
             {spent ? (
               <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
                 {status ? ' · ' : ''}
