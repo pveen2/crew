@@ -451,6 +451,8 @@ function syncAttachments(threadId: string, workdir: string): void {
 }
 
 const NOT_STARTED = 'Not started: Crew stopped first';
+/** A saved owner message that went to the agent inside the resume prompt. */
+const REPLAYED = 'Replayed on resume';
 
 /**
  * Stop a CLI left running by a conductor that crashed, with the MCP servers it
@@ -2115,7 +2117,13 @@ export class Runtime {
     const unseen = this.store
       .turnsOfThread(session.threadId)
       .filter((t) => t.sessionId === sessionId && t.status === 'interrupted' && t.error === NOT_STARTED);
-    for (const t of unseen) this.store.finishTurn(t.id, 'cancelled', null, 'Replayed on resume');
+    for (const t of unseen) {
+      this.store.finishTurn(t.id, 'cancelled', null, REPLAYED);
+      // The resume prompt carries them, so the app stops showing them as waiting (with Edit and Remove).
+      for (const messageId of this.store.messagesOfQueuedTurn(sessionId, t.id)) {
+        this.emit(session, null, { type: 'message_delivery', messageId, state: 'read' });
+      }
+    }
     void this.enqueueTurn(
       sessionId,
       'Crew was restarted while you were working, so your last turn was interrupted. Continue the task where you left off. ' +
@@ -3435,6 +3443,10 @@ export class Runtime {
         ts: Date.now(),
       });
       threads.add(t.threadId);
+    }
+    // Messages replayed on an earlier resume, before that marked them read: they still show as waiting.
+    for (const t of this.store.turnsWithStatus('cancelled').filter((t) => t.error === REPLAYED)) {
+      for (const messageId of this.store.messagesOfQueuedTurn(t.sessionId, t.id)) this.store.settleReplayedMessage(messageId);
     }
     for (const s of this.store.sessionsWithStatus('running', 'queued')) {
       this.store.updateSession(s.id, { status: 'interrupted' });
