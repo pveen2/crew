@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectionStatus } from '@crew/protocol';
-import { BlockStack, Button, Card, Icon, InlineStack, Panel, SegmentedControl, Spinner, Switch, Text, toast } from '@crew/ui';
+import { BlockStack, Button, Card, Icon, InlineStack, Panel, PanelHeader, SegmentedControl, Spinner, Switch, Text, toast } from '@crew/ui';
 import { MAC_INSTALL_COMMAND, MAC_RELEASES, latestMacDownloads, offerMacApp, type MacDownloads } from '../macApp';
 import { askNotificationPermission, notificationPermission } from '../notify';
 import { personName, setDefaultModel, setNotify, setShowSpend, setTheme, setTouchIcon, signInConnection, signOutOfWeb, useApp, UPDATE_FOUND_EVENT, type Theme, type UpdateCheck } from '../store';
@@ -81,11 +81,14 @@ export function SettingsView() {
 
   return (
     <Panel as="main" className="pane-main pane-page">
+      <PanelHeader className="desktop-page-header">
+        <Text as="h1" variant="headingMd">Settings</Text>
+      </PanelHeader>
       <div className="page-drag cr-drag" />
       <div className="pane-scroll">
         <BlockStack gap="700" className="page">
           <BlockStack>
-            <Text variant="headingLg">Settings</Text>
+            <Text as="h1" variant="headingLg" className="page-title--mobile">Settings</Text>
             <Text variant="bodyMd" tone="secondary">
               Your account, updates and what the agents are signed in to.
             </Text>

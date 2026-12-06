@@ -106,6 +106,9 @@ export function NewThreadView({ initialRole }: { initialRole?: string }) {
 
   return (
     <Panel as="main" className="pane-main pane-page">
+      <PanelHeader className="desktop-page-header">
+        <Text variant="headingMd">New thread</Text>
+      </PanelHeader>
       <div className="page-drag cr-drag" />
       <div className="pane-scroll new-thread-scroll">
         <BlockStack gap="400" className="new-thread">

@@ -4,7 +4,7 @@ import { Icon, NavItem, Panel, Text } from '@crew/ui';
 import { navigate, personName, sameEmail, setBoardsScope, useApp, type BoardsScope } from '../store';
 import { BoardCover, BoardsPanel, pinCount } from './Boards';
 import { PersonFace, age, useNow } from './common';
-import { LibraryBar, LibraryColumns, LibraryHeader, moveLibraryFocus, useLibraryLayout } from './Library';
+import { LibraryColumns, LibraryHeader, LibraryLayoutControl, moveLibraryFocus, useLibraryLayout } from './Library';
 
 /** Open boards, newest first; with a team server, yours or the ones others made, as picked in the sidebar. */
 function boardsOf(threads: Record<string, Thread>, me: string | null, scope: BoardsScope): Thread[] {
@@ -33,8 +33,7 @@ export function BoardsView() {
   return (
     <Panel as="main" className="pane-main library">
       <div className="pane-scroll">
-        <LibraryHeader title="Boards" count={shown.length} />
-        <LibraryBar layout={layout} onLayout={setLayout} />
+        <LibraryHeader title="Boards" count={shown.length} actions={<LibraryLayoutControl layout={layout} onLayout={setLayout} />} />
         {shown.length === 0 ? (
           <div className="library-empty library-empty--center">
             <Icon name="pin" size={16} />

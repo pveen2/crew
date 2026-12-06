@@ -151,10 +151,8 @@ export function App() {
   if (signedOut) return <SignedOutPage team={teamName} leaving={signedOut === 'leaving'} />;
 
   return (
-    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}`}>
-      {/* Window title bar, as in Codex/ChatGPT: the traffic lights and the sidebar
-          toggle share one row above everything, so the toggle never moves and the
-          lights never crowd the sidebar or a pane. */}
+    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}${collapsed ? ' sidebar-folded' : ''}`}>
+      {/* The window controls share the desktop pane headers' row. */}
       <header className="titlebar cr-drag">
         <span className="titlebar-lights" aria-hidden />
         <IconButton

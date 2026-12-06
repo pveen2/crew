@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { DocSummary } from '@crew/protocol';
-import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, Tip, toast } from '@crew/ui';
+import { Button, Icon, IconButton, InlineStack, Panel, PanelHeader, Text, toast } from '@crew/ui';
 import tokensCss from '@crew/ui/tokens.css?raw';
 import documentCss from '@crew/ui/document.css?raw';
 import { attachmentDataUrl, closePreview, ensureDoc, loadDocs, markDocSeen, openBlankTab, openExternal, openUrl, selectPreview, togglePreview, updateWebPreview, useApp, type PreviewDoc } from '../store';
@@ -563,8 +563,8 @@ export function DocView({ doc, threadId, shareToken }: { doc: PreviewDoc; thread
 }
 
 /**
- * A document from the thread, read as a page in place of the chat: back to the thread, its name,
- * then a tab for every doc and browser page open in it, and Share. ⌘J slides the chat out on its left.
+ * A document from the thread, read as a page in place of the chat: a tab for every doc and browser
+ * page open in it, Share, then full width or not (⌘J slides the chat out on its left) and hide (Esc).
  */
 export function DocPage({
   threadId,
@@ -595,7 +595,7 @@ export function DocPage({
   useEffect(() => {
     if (readId) markDocSeen(readId);
   }, [readId]);
-  // The chat hid with focus in it (its panel goes inert): focus comes back to the Chat button.
+  // The chat hid with focus in it (its panel goes inert): focus comes back to the button that brings it back.
   const wasShown = useRef(chatShown);
   useEffect(() => {
     const hid = wasShown.current && !chatShown;
@@ -608,20 +608,38 @@ export function DocPage({
   return (
     <Panel as="main" className="pane-main pane-doc" aria-label="Document">
       <PanelHeader size="lg">
-        {/* In words, at the side the chat comes from. While it is out, its own ✕ hides it. */}
         {chatShown ? null : (
-          <Tip content="Show the chat beside the doc" shortcut="mod+j">
-            <Button size="slim" icon="chats" onClick={onToggleChat} data-chat-toggle="">
-              Chat
-            </Button>
-          </Tip>
+          <Text as="span" variant="bodyMd" tone="secondary" className="doc-page-thread-title phone-hide" title={threadTitle} truncate>
+            {threadTitle}
+          </Text>
         )}
-        <IconButton icon="chevronLeft" label="Back to the thread" shortcut="escape" onClick={() => togglePreview(false)} />
-        <button type="button" className="doc-crumbs__thread cr-focusable" onClick={() => togglePreview(false)}>
-          {threadTitle}
-        </button>
         <DocTabs threadId={threadId} docs={docs} shownId={doc?.id} />
         {doc ? <DocShare doc={doc} /> : null}
+        {/* The pane's two controls, quiet in its top-right corner: the doc takes the whole window or
+            gives the chat its side back, and the side-panel toggle (the mirror of the sidebar's) hides the doc. */}
+        <IconButton
+          icon={chatShown ? 'expand' : 'shrink'}
+          iconSize={14}
+          size="md"
+          label={chatShown ? 'Full-width doc' : 'Show the chat beside the doc'}
+          shortcut="mod+j"
+          onClick={onToggleChat}
+          data-chat-toggle=""
+        />
+        <IconButton
+          icon="panelRightOpen"
+          size="md"
+          label="Hide doc"
+          shortcut="escape"
+          onClick={() => {
+            togglePreview(false);
+            // Focus follows the toggle to the chat's header, unless its message box took it.
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) document.querySelector<HTMLElement>('.pane-main--chat [data-doc-toggle]')?.focus();
+            });
+          }}
+          data-doc-toggle=""
+        />
       </PanelHeader>
       {/* Every browser tab stays mounted, hidden when another doc is shown, so its page and history survive. */}
       {docs
@@ -726,8 +744,17 @@ function DocTabs({ threadId, docs, shownId }: { threadId: string; docs: PreviewD
   );
 }
 
-/** The thread's chat, slid out on the left of a document page. */
-export function ChatBeside({ title, leaving, onClose, children }: { title: string; leaving?: boolean; onClose: () => void; children: ReactNode }) {
+/**
+ * The thread's chat, slid out on the left of a document page or a board. Beside a doc it has the
+ * thread's own header (`header`); beside a board, a title and ✕.
+ */
+export function ChatBeside({
+  title,
+  header,
+  leaving,
+  onClose,
+  children,
+}: { leaving?: boolean; children: ReactNode } & ({ header: ReactNode; title?: never; onClose?: never } | { header?: never; title: string; onClose: () => void })) {
   const width = useApp((s) => s.previewWidth);
   return (
     <Panel
@@ -739,12 +766,15 @@ export function ChatBeside({ title, leaving, onClose, children }: { title: strin
       style={width ? { flex: `0 1 ${width}px` } : undefined}
     >
       <PanelHeader size="lg">
-        {/* The thread's name: the doc's header has no room for it while the chat is out. */}
-        <Text as="span" variant="bodyLg" weight="semibold" className="pane-chat-beside__title">
-          {title}
-        </Text>
-        <span className="cr-spacer" />
-        <IconButton icon="close" label="Hide the chat" shortcut="mod+j" iconSize={14} onClick={onClose} />
+        {header ?? (
+          <>
+            <Text as="span" variant="bodyLg" weight="semibold" className="pane-chat-beside__title">
+              {title}
+            </Text>
+            <span className="cr-spacer" />
+            <IconButton icon="close" label="Hide the chat" shortcut="mod+j" iconSize={14} onClick={onClose} />
+          </>
+        )}
       </PanelHeader>
       {children}
     </Panel>

@@ -2011,6 +2011,19 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
     if (selectedGone) forgetPreview(threadId);
     else if (docs.length === 0) togglePreview(false);
   }, [loaded, previewOpen, docs.length, selectedGone, threadId]);
+  // The doc comes back as it was hidden: beside the chat, or full width (also the first time).
+  const besideWhenHidden = useRef(false);
+  useEffect(() => {
+    if (reading) besideWhenHidden.current = chatBeside;
+  }, [reading, chatBeside]);
+  const showDoc = () => {
+    togglePreview(true);
+    if (besideWhenHidden.current) setChatBeside(true);
+    // Focus follows the toggle to the doc's header, unless the chat's message box took it.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.pane-doc [data-doc-toggle]')?.focus();
+    });
+  };
   // ⌘J in the chat: the thread's doc (the one last open, else the newest).
   const hasDocs = docs.length > 0;
   useEffect(() => {
@@ -2026,16 +2039,16 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
     return () => document.removeEventListener('keydown', onKey);
   }, [boardMode]);
   useEffect(() => {
-    if (reading || !hasDocs || boardMode) return;
+    if (reading || !hasDocs || boardMode || designMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'j') return;
       e.preventDefault();
       // A held key opens the doc once, and does not go on to toggle the chat beside it.
-      if (!e.repeat) togglePreview(true);
+      if (!e.repeat) showDoc();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [reading, hasDocs, boardMode]);
+  }, [reading, hasDocs, boardMode, designMode]);
   // ⌘J: the chat beside the page. Esc: back to the thread, also when the chat is beside it.
   useEffect(() => {
     if (!reading) return;
@@ -2286,6 +2299,73 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
     );
   }
 
+  // One header for the full chat and the chat beside a doc: the doc toggle differs.
+  const headerItems = (beside: boolean) => (
+    <>
+      {session.depth > 0 ? (
+        <InlineStack gap="200" className="thread-title">
+          <IconButton
+            icon="chevronLeft"
+            label={`Back to ${labels[parent?.role ?? ''] ?? 'the thread'}`}
+            onClick={() => navigate({ name: 'thread', threadId, sessionId: !parent || parent.depth === 0 ? undefined : parent.id })}
+          />
+          <RoleFace role={session.role} size="md" />
+          <BlockStack className="thread-title__text">
+            <Text variant="headingMd" as="h1" leading="tight" truncate>
+              {label}
+            </Text>
+            <Text variant="caption" tone="secondary" leading="tight" truncate>
+              Stepped in · {engineName(session.engine)} · {modelLabel(session.engine, session.model, session.reasoning)} · {thread.title}
+            </Text>
+          </BlockStack>
+        </InlineStack>
+      ) : (
+        <div className="thread-title thread-title__text">
+          {/* Just the title, as Linear: who is in it shows as faces, the rest is on hover. */}
+          <ThreadTitle threadId={threadId} title={thread.title} />
+        </div>
+      )}
+      <span className="cr-spacer" />
+      {/* The model the thread owner runs on in this thread, picked when it started. */}
+      {session.depth === 0 ? (
+        <Tip content={`${engineName(session.engine)} · ${modelLabel(session.engine, session.model, session.reasoning)}`}>
+          <span className="header-meta header-meta--model phone-hide">
+            {modelLabel(session.engine, session.model, session.reasoning)}
+          </span>
+        </Tip>
+      ) : null}
+      <Tip
+        content={[
+          starter ? `Started by ${starter}` : '',
+          `Started ${ago(thread.createdAt, now)}`,
+          thread.benched?.length ? `Without ${formatList(thread.benched.map((r) => roleLabel(labels, r)))}` : '',
+          showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        <span className="header-meta phone-hide numeric">
+          {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
+        </span>
+      </Tip>
+      {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
+      <span className="header-faces face-pile phone-hide" role="group" aria-label="In this thread">
+        {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}
+        {thread.roles.map((r) => (
+          <RoleFace key={r} role={r} size="md" />
+        ))}
+      </span>
+      <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} />
+      {/* The side-panel toggle where the doc's own is: the thread's doc (the one last open, else the newest),
+          shown as it was hidden. Beside a doc the pane controls are the doc's, unless the window is too
+          narrow for both and the chat covers the doc: then it looks like the full chat, and has its toggle. */}
+      {beside ? (
+        <IconButton icon="panelRight" size="md" label="Show doc" shortcut="mod+j" onClick={() => setChatBeside(false)} className="chat-beside__doc-toggle" />
+      ) : docs.length ? (
+        <IconButton icon="panelRight" size="md" label="Show doc" shortcut="mod+j" onClick={showDoc} data-doc-toggle="" />
+      ) : null}
+    </>
+  );
   if (boardMode) {
     return (
       <>
@@ -2313,7 +2393,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
       <>
         {chatBeside || chatMounted ? (
           <>
-            <ChatBeside title={thread.title} leaving={!chatBeside} onClose={() => setChatBeside(false)}>
+            <ChatBeside header={headerItems(true)} leaving={!chatBeside}>
               {conversation}
             </ChatBeside>
             {/* Not while it slides out: a drag would outlive the handle. */}
@@ -2342,64 +2422,7 @@ export function ThreadView({ threadId, sessionId, design }: { threadId: string; 
 
   return (
     <Panel as="main" className="pane-main pane-main--chat">
-      <PanelHeader size="lg">
-        {session.depth > 0 ? (
-          <InlineStack gap="200" className="thread-title">
-            <IconButton
-              icon="chevronLeft"
-              label={`Back to ${labels[parent?.role ?? ''] ?? 'the thread'}`}
-              onClick={() => navigate({ name: 'thread', threadId, sessionId: !parent || parent.depth === 0 ? undefined : parent.id })}
-            />
-            <RoleFace role={session.role} size="md" />
-            <BlockStack className="thread-title__text">
-              <Text variant="headingMd" as="h1" leading="tight" truncate>
-                {label}
-              </Text>
-              <Text variant="caption" tone="secondary" leading="tight" truncate>
-                Stepped in · {engineName(session.engine)} · {modelLabel(session.engine, session.model, session.reasoning)} · {thread.title}
-              </Text>
-            </BlockStack>
-          </InlineStack>
-        ) : (
-          <div className="thread-title thread-title__text">
-            {/* Just the title, as Linear: who is in it shows as faces, the rest is on hover. */}
-            <ThreadTitle threadId={threadId} title={thread.title} />
-          </div>
-        )}
-        <span className="cr-spacer" />
-        {/* The model the thread owner runs on in this thread, picked when it started. */}
-        {session.depth === 0 ? (
-          <Tip content={`${engineName(session.engine)} · ${modelLabel(session.engine, session.model, session.reasoning)}`}>
-            <span className="header-meta header-meta--model phone-hide">
-              {modelLabel(session.engine, session.model, session.reasoning)}
-            </span>
-          </Tip>
-        ) : null}
-        <Tip
-          content={[
-            starter ? `Started by ${starter}` : '',
-            `Started ${ago(thread.createdAt, now)}`,
-            thread.benched?.length ? `Without ${formatList(thread.benched.map((r) => roleLabel(labels, r)))}` : '',
-            showSpend && usageLabel(thread.usage) ? usageTitle(thread.usage) : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        >
-          <span className="header-meta phone-hide numeric">
-            {showSpend && usageLabel(thread.usage) ? usageLabel(thread.usage) : ago(thread.createdAt, now)}
-          </span>
-        </Tip>
-        {/* Everyone in the thread in one overlapping pile: the people first, then the agents. */}
-        <span className="header-faces face-pile phone-hide" role="group" aria-label="In this thread">
-          {me ? <ThreadPeople threadId={threadId} people={thread.people ?? []} /> : null}
-          {thread.roles.map((r) => (
-            <RoleFace key={r} role={r} size="md" />
-          ))}
-        </span>
-        <ThreadMenu threadId={threadId} canShare={session.depth === 0} archived={Boolean(thread.archived)} closing={closing} canLeave={Boolean(me) && isMine(thread, me)} />
-        {/* The thread's doc, one click (or ⌘J) away: the one last open, else the newest. Outlined, like Share. */}
-        {docs.length ? <IconButton icon="document" tone="outline" size="md" label="Open the document" shortcut="mod+j" onClick={() => togglePreview(true)} /> : null}
-      </PanelHeader>
+      <PanelHeader size="lg">{headerItems(false)}</PanelHeader>
 
       {conversation}
     </Panel>

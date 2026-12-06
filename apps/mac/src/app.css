@@ -21,7 +21,6 @@ body,
   inset: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 var(--cr-gap-window) var(--cr-gap-window);
   background: var(--cr-color-bg-app);
   overflow: hidden;
 }
@@ -42,13 +41,12 @@ body,
   flex: 0 0 auto;
 }
 .in-electron .titlebar-lights {
-  width: calc(var(--cr-traffic-lights) - var(--cr-gap-window));
+  width: calc(var(--cr-traffic-lights) + var(--cr-space-050));
 }
 .app-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  gap: var(--cr-gap-window);
 }
 
 .numeric {
@@ -282,8 +280,7 @@ body,
 .sidebar-peek__more:hover {
   color: var(--cr-color-text);
 }
-/* In the light card, what waits on you reads in full ink like in the sidebar. */
-.cr-peek .sidebar-status-strong,
+.cr-peek .sidebar-status-action,
 .cr-peek .sidebar-waiting .cr-list-item__title {
   color: var(--cr-color-text);
 }
@@ -333,36 +330,7 @@ body,
   position: sticky;
   top: calc(-1 * var(--cr-space-050));
   z-index: 1;
-  background: var(--cr-color-bg-app);
-}
-/* The name folds the group: the chevron shows on hover, and stays while folded. */
-.sidebar-section__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--cr-space-150);
-  height: var(--cr-space-500);
-  margin-left: calc(-1 * var(--cr-space-150));
-  padding: 0 var(--cr-space-150);
-  border: 0;
-  border-radius: var(--cr-radius-200);
-  background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  cursor: pointer;
-}
-.sidebar-section__toggle:hover {
-  color: var(--cr-color-text-sidebar);
-}
-.sidebar-section__chevron {
-  display: inline-flex;
-  opacity: 0;
-  transition: opacity var(--cr-duration-fast) var(--cr-easing);
-}
-.sidebar-section__toggle:hover .sidebar-section__chevron,
-.sidebar-section__toggle:focus-visible .sidebar-section__chevron,
-.sidebar-section--folded .sidebar-section__chevron {
-  opacity: 1;
+  background: var(--cr-color-bg-sidebar);
 }
 /* One group: its heading stays at the top only while its own rows pass under it. */
 .sidebar-group {
@@ -370,9 +338,6 @@ body,
   display: flex;
   flex-direction: column;
   gap: var(--cr-space-025);
-}
-.sidebar-section .cr-dot {
-  position: static;
 }
 .sidebar-threads {
   flex: 1 1 auto;
@@ -388,12 +353,9 @@ body,
 .sidebar-empty {
   padding: var(--cr-space-200) var(--cr-space-300);
 }
-/* What a waiting thread asks of you: in full ink. */
-.sidebar-status-strong {
-  color: var(--cr-color-text-sidebar-strong);
-}
-.sidebar-section--first {
-  margin-top: 0;
+.sidebar-status-action {
+  color: var(--cr-color-text-caution);
+  font-weight: var(--cr-font-weight-medium);
 }
 /* What waits on you: the thread, and under it what is asked. */
 .sidebar-waiting .cr-list-item__title {
@@ -494,7 +456,7 @@ body,
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--cr-gap-window);
+  gap: var(--cr-space-100);
 }
 /* While the sidebar folds or opens: the page at its final width (see usePinWhileFolding in App.tsx).
    Folding, it rides the sidebar's edge and comes in from the right; opening, it stays where it will
@@ -514,7 +476,6 @@ body,
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  gap: var(--cr-gap-window);
   position: relative;
   container: panes / inline-size;
 }
@@ -541,16 +502,23 @@ body,
     z-index: 2;
     min-width: 0;
   }
+  /* The chat covers the doc at this width. Keep its tabs mounted and out of keyboard navigation. */
+  .pane-chat-beside:not(.is-leaving) ~ .pane-doc {
+    visibility: hidden;
+  }
   .pane-resizer {
     display: none;
   }
 }
-/* Drag handle between two panes, as in T3 Code: col-resize cursor, a 1px line
-   that shows on hover and takes the accent colour while dragging. It sits in
-   the gap between the panes without adding width. */
+/* The chat beside a doc has the doc's toggle only while it covers the doc. */
+@container panes (width > 707px) {
+  .chat-beside__doc-toggle {
+    display: none;
+  }
+}
+/* A hairline divides the panes. The resize hit area extends into both panes. */
 .pane-resizer {
-  flex: 0 0 var(--cr-gap-window);
-  margin-inline: calc(-1 * var(--cr-gap-window));
+  flex: 0 0 0;
   position: relative;
   z-index: 1;
   cursor: col-resize;
@@ -565,8 +533,13 @@ body,
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
-  background: transparent;
+  background: var(--cr-color-border-subtle);
   transition: background-color 150ms;
+}
+.pane-resizer::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-1 * var(--cr-space-100));
 }
 .pane-resizer:hover::after {
   background: var(--cr-color-border);
@@ -2269,6 +2242,86 @@ body,
   flex: 1;
 }
 
+/* ------------------------------------------------------------------ desktop shell */
+
+/* The window controls and pane headers share the first row. The sidebar starts
+   below it, so its tint and borders never cross the traffic lights. */
+@media (width > 760px) {
+  .app {
+    --window-controls-width: var(--cr-width-sidebar-rail);
+    --workspace-title-inset: var(--cr-space-500);
+    background: var(--cr-color-bg-surface);
+  }
+  .app.in-electron {
+    --window-controls-width: calc(var(--cr-traffic-lights) + var(--cr-space-150) + var(--cr-height-control-md) + var(--cr-space-300));
+  }
+  .app.in-electron.sidebar-folded {
+    --workspace-title-inset: calc(var(--window-controls-width) - var(--cr-width-sidebar-rail) + var(--cr-space-300));
+  }
+  .titlebar {
+    position: absolute;
+    inset: 0 auto auto 0;
+    z-index: 4;
+    width: var(--window-controls-width);
+    height: var(--cr-height-titlebar);
+    box-sizing: border-box;
+    background: var(--cr-color-bg-surface);
+  }
+  .app-body::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    top: calc(var(--cr-height-titlebar) - 1px);
+    z-index: 5;
+    border-bottom: 1px solid var(--cr-color-border-subtle);
+    pointer-events: none;
+  }
+  .app-body > .sidebar {
+    margin-top: var(--cr-height-titlebar);
+    background: var(--cr-color-bg-sidebar);
+  }
+  .sidebar-rail {
+    border-inline-end: 1px solid var(--cr-color-border-sidebar-divider);
+  }
+  .sidebar-panel {
+    border-inline-start: 0;
+    border-inline-end: 1px solid var(--cr-color-border-sidebar-divider);
+  }
+  .workspace:has(> .cr-banner) {
+    padding-top: var(--cr-height-titlebar);
+  }
+  .panes > .cr-panel {
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .panes > .cr-panel > .cr-panel__header {
+    box-sizing: border-box;
+    height: var(--cr-height-titlebar);
+    padding-inline: var(--cr-space-500) var(--cr-space-300);
+  }
+  .panes > .cr-panel:first-child > .cr-panel__header {
+    padding-inline-start: var(--workspace-title-inset);
+  }
+  .panes > .library .library-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    height: var(--cr-height-titlebar);
+    box-sizing: border-box;
+    padding: 0 var(--cr-space-300) 0 var(--workspace-title-inset);
+    background: var(--cr-color-bg-surface);
+    border-bottom: 1px solid var(--cr-color-border-subtle);
+  }
+  .panes > .library .library-head__title {
+    font-size: var(--cr-font-size-350);
+    line-height: var(--cr-line-height-tight);
+  }
+  .page-drag,
+  .page-title--mobile {
+    display: none;
+  }
+}
+
 /* ------------------------------------------------------------------ phone (the web app) */
 
 /* Only on a phone: the top bar's team name and New thread. */
@@ -2281,6 +2334,9 @@ body,
 }
 
 @media (max-width: 760px) {
+  .desktop-page-header {
+    display: none;
+  }
   html,
   body {
     overscroll-behavior: none;
@@ -3147,30 +3203,11 @@ body,
   flex: 0 0 auto;
 }
 
-/* A doc as a page: the thread's name (back to it), then a tab per open doc or browser page. */
+/* A doc as a page: a tab per open doc or browser page. */
 .pane-doc {
   min-width: 0;
   container-type: inline-size;
   isolation: isolate;
-}
-.doc-crumbs__thread {
-  /* Gives way before the tabs do. */
-  flex: 0 1000 auto;
-  min-width: 48px;
-  max-width: 20%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--cr-color-text-secondary);
-  font: inherit;
-  font-size: var(--cr-font-size-350);
-  cursor: pointer;
-}
-.doc-crumbs__thread:hover {
-  color: var(--cr-color-text);
 }
 
 .doc-tabs {
@@ -3179,10 +3216,15 @@ body,
   display: flex;
   align-items: center;
   gap: var(--cr-space-100);
-  padding-left: var(--cr-space-200);
-  margin-left: var(--cr-space-100);
-  border-left: 1px solid var(--cr-color-border-subtle);
   user-select: none;
+}
+.doc-page-thread-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 32%;
+  margin-right: var(--cr-space-050);
+  padding-right: var(--cr-space-200);
+  border-right: 1px solid var(--cr-color-border-subtle);
 }
 .doc-tabs__strip {
   flex: 0 1 auto;
@@ -3280,22 +3322,16 @@ body,
   color: var(--cr-color-text);
 }
 
-/* A doc page with the chat beside it is narrow: the tabs get the room, the thread's name goes
-   (the back arrow still leads there). */
-@container (max-width: 760px) {
-  .doc-crumbs__thread {
-    display: none;
-  }
-  .doc-tabs {
-    padding-left: 0;
-    margin-left: 0;
-    border-left: 0;
-  }
-}
-
 /* The chat beside a doc: narrower than the page, so less padding. */
 .pane-chat-beside {
   flex: 0 1 400px;
+  container-type: inline-size;
+}
+/* It has the thread's header; narrow, the quiet meta goes first (the details are in the full chat). */
+@container (max-width: 560px) {
+  .pane-chat-beside .header-meta {
+    display: none;
+  }
 }
 .pane-chat-beside .pane-scroll {
   overflow-x: hidden;
@@ -4023,8 +4059,7 @@ body,
 /* A width saved on a wider window never squeezes the doc below its own minimum. */
 @container panes (width > 707px) {
   .pane-chat-beside {
-    /* The gap between the panes is not the doc's either. */
-    max-width: calc(100% - 380px - var(--cr-gap-window));
+    max-width: calc(100% - 380px);
   }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Thread } from '@crew/protocol';
-import { Button, Dot, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
+import { Button, IconButton, Icon, ListItem, Spinner, Text, Tip, cx, toast } from '@crew/ui';
 import {
   dmName,
   dmUnread,
@@ -27,68 +27,6 @@ import { BoardsSidebar } from './BoardsView';
 import { DesignsSidebar, NewDesignButton } from './Designs';
 import { CreateSidebar } from './Create';
 import { DocsSidebar } from './DocsView';
-
-/** Folded sidebar sections, kept on this device. */
-const FOLDED_KEY = 'crew.sidebar.folded';
-type SectionId = 'waiting' | 'threads' | 'people';
-type Folded = Partial<Record<SectionId, true>>;
-function loadFolded(): Folded {
-  try {
-    return JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '{}') as Folded;
-  } catch {
-    return {};
-  }
-}
-function useFolded(): [Folded, (id: SectionId) => void] {
-  const [folded, setFolded] = useState(loadFolded);
-  const toggle = (id: SectionId) =>
-    setFolded((f) => {
-      const next = { ...f };
-      if (next[id]) delete next[id];
-      else next[id] = true;
-      try {
-        localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
-      } catch {
-        /* storage unavailable: the choice lasts for this session */
-      }
-      return next;
-    });
-  return [folded, toggle];
-}
-
-/**
- * A group's heading, as in Linear: it stays at the top while its rows scroll under it, and a
- * click folds the group (the chevron shows on hover, and stays while folded).
- */
-function SectionHeader({
-  label,
-  count,
-  folded,
-  first,
-  onToggle,
-  unread,
-}: {
-  label: string;
-  count?: number;
-  /** Something new in the folded group: a dot after its name. */
-  unread?: boolean;
-  folded: boolean;
-  first?: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div className={cx('sidebar-section', first && 'sidebar-section--first', folded && 'sidebar-section--folded')}>
-      <button type="button" className="sidebar-section__toggle cr-focusable" aria-expanded={!folded} onClick={onToggle}>
-        <span>{label}</span>
-        {count ? <span className="numeric">{count}</span> : null}
-        {unread ? <Dot tone="unreadOnDark" label="Unread" /> : null}
-        <span className="sidebar-section__chevron" aria-hidden>
-          <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} />
-        </span>
-      </button>
-    </div>
-  );
-}
 
 /** A phone-sized window (see isPhone): the sidebar is a drawer there, always the full one. */
 const useNarrow = useIsPhone;
@@ -181,7 +119,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const unreadDms = useApp((s) => Object.values(s.dms).filter((d) => dmUnread(d, s.dmSeen, s.me) && !(s.view.name === 'dm' && s.view.dmId === d.id)).length);
   const labels = useRoleLabels();
   const update = useUpdateWaiting(window.crewHost?.updateCheck);
-  const [folded, toggleFolded] = useFolded();
   const [chosenTab, setChosenTab] = useState<Tab>(loadTab);
   // Without a team server there are no people: the panel lists threads (or boards/docs).
   const tab: Tab = me || chosenTab !== 'people' ? chosenTab : 'threads';
@@ -473,7 +410,9 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
   const waitingRow = ({ threadId, items }: (typeof waiting)[number]) => {
     const first = items[0]!;
     const thread = threads[threadId] ?? done[threadId] ?? details[threadId]?.thread;
-    const line = waitingLine(first, labels, first.by ? personName(first.by, people) : '');
+    const line = first.kind === 'needs_you' || first.kind === 'approval'
+      ? first.title
+      : waitingLine(first, labels, first.by ? personName(first.by, people) : '');
     return (
       <ThreadRow
         key={threadId}
@@ -515,8 +454,6 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
     />
   );
 
-  /** The open threads fold only under their heading, which shows only when something needs you. */
-  const threadsFolded = waiting.length > 0 && Boolean(folded.threads);
   const settingsLabel = me ? `Settings (${personName(me, people)})` : 'Settings';
 
   const railTabProps = (t: Tab) => ({
@@ -758,40 +695,25 @@ export function Sidebar({ onSearch }: { onSearch: () => void }) {
           ) : displayedTab === 'docs' ? (
             <DocsSidebar onSelect={closePeekNow} />
           ) : (
-            <>
-              {waiting.length > 0 && (
-                <section className="sidebar-group" aria-label="Needs you">
-                  <SectionHeader label="Needs you" count={waiting.length} first folded={Boolean(folded.waiting)} onToggle={() => toggleFolded('waiting')} />
-                  {!folded.waiting && waiting.map((w) => waitingRow(w))}
-                </section>
+            <section className="sidebar-group" aria-label="Threads" data-section="threads">
+              {waiting.map(waitingRow)}
+              {rest.map(threadRow)}
+              {waiting.length === 0 && rest.length === 0 && (
+                <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
+                  {me && Object.keys(threads).length
+                    ? isPhone()
+                      ? 'No open threads of yours. Use Search to find team threads.'
+                      : 'No open threads of yours. Press ⌘K to find team threads.'
+                    : doneCount
+                      ? isPhone()
+                        ? 'All caught up. Use Search to find done threads.'
+                        : 'All caught up. Press ⌘K to find done threads.'
+                      : view.name === 'new'
+                        ? 'No threads yet.'
+                        : 'No threads yet. Start one with New thread.'}
+                </Text>
               )}
-
-              <section className="sidebar-group" aria-label="Threads" data-section="threads">
-                {/* The panel is called Threads and Mark done takes a thread out of it: no "Open" heading. One is
-                    only there to set them apart from Needs you, and only then can the group fold. */}
-                {waiting.length > 0 && (
-                  <SectionHeader label="Other threads" folded={Boolean(folded.threads)} unread={threadsFolded && unreadIds.size > 0} onToggle={() => toggleFolded('threads')} />
-                )}
-                {!threadsFolded && rest.length === 0 && (
-                  <Text variant="caption" tone="sidebarSecondary" className="sidebar-empty">
-                    {waiting.length
-                      ? 'Nothing else is open.'
-                      : me && Object.keys(threads).length
-                        ? isPhone()
-                          ? 'No open threads of yours. Use Search to find team threads.'
-                          : 'No open threads of yours. Press ⌘K to find team threads.'
-                        : doneCount
-                          ? isPhone()
-                            ? 'All caught up. Use Search to find done threads.'
-                            : 'All caught up. Press ⌘K to find done threads.'
-                          : view.name === 'new'
-                            ? 'No threads yet.'
-                            : 'No threads yet. Start one with New thread.'}
-                  </Text>
-                )}
-                {!threadsFolded && rest.map((t) => threadRow(t))}
-              </section>
-            </>
+            </section>
           )}
         </div>
 
@@ -919,7 +841,7 @@ function ThreadRow({
   title: string;
   thread?: Thread;
   status: string;
-  /** What waits on you: the status line in full ink. */
+  /** This row needs the user's attention. */
   strong?: boolean;
   unread?: boolean;
   since?: number;
@@ -973,7 +895,7 @@ function ThreadRow({
       subtitle={
         status || spent ? (
           <>
-            <span className={strong ? 'sidebar-status-strong' : undefined}>{status}</span>
+            <span className={strong ? 'sidebar-status-action' : undefined}>{status}</span>
             {spent ? (
               <span className="sidebar-cost numeric" title={usageTitle(thread!.usage)}>
                 {status ? ' · ' : ''}

@@ -101,8 +101,9 @@ function CreateMediaView({ filter = 'all', item }: { filter?: MediaFilter; item?
     <Panel as="main" className="pane-main create" aria-label="Create">
       <PanelHeader size="lg">
         <Text variant="headingMd" as="h1" leading="tight">
-          {FILTER_TITLES[filter]}
+          {filter === 'all' ? 'Create' : FILTER_TITLES[filter]}
         </Text>
+        <span className="cr-spacer" />
         {count ? <span className="board-head__count numeric">{filter === 'all' && counts.videos ? `${count - counts.videos} images · ${counts.videos} videos` : count}</span> : null}
       </PanelHeader>
       <div className="pane-scroll create-scroll">
