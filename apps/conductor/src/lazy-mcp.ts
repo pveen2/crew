@@ -120,13 +120,40 @@ function purpose(description = ''): string {
   return first.length > 200 ? first.slice(0, 199) + '…' : first;
 }
 
-function describe(t: Tool, withSchema: boolean) {
+const MAX_FIND_CHARS = 12_000;
+
+function describe(t: Tool, withSchema: boolean, schemaHint?: string) {
   return {
     tool: t.name,
     purpose: purpose(t.description),
     ...(withSchema ? { arguments: t.inputSchema } : {}),
+    ...(schemaHint ? { schema: schemaHint } : {}),
     ...(REFERENCE.has(t.name) ? { note: spec.note } : {}),
   };
+}
+
+/**
+ * Format keyword-search matches without blowing past engine truncation limits.
+ * Small matches keep every schema inline; large ones (like Meta Ads) include full schemas
+ * for the top matches that fit within MAX_FIND_CHARS and a one-line summary for the rest.
+ */
+function formatSearchMatches(found: Tool[], findToolName: string): string {
+  const full = found.map((t) => describe(t, true));
+  const fullJson = JSON.stringify(full);
+  if (fullJson.length <= MAX_FIND_CHARS) return fullJson;
+
+  const result: ReturnType<typeof describe>[] = found.map((t) =>
+    describe(t, false, `Call ${findToolName} with query "${t.name}" for its full argument schema.`),
+  );
+  for (let i = 0; i < found.length; i++) {
+    const prev = result[i];
+    result[i] = full[i];
+    if (JSON.stringify(result).length > MAX_FIND_CHARS) {
+      result[i] = prev;
+      break;
+    }
+  }
+  return JSON.stringify(result);
 }
 
 /**
@@ -158,20 +185,21 @@ server.registerTool(
   FIND,
   {
     description:
-      `Look up ${spec.name} tools: their purpose and argument schema. Describe what you need ("ad set spend last week") or give a tool name. ` +
+      `Look up ${spec.name} tools: their purpose and argument schema. Describe what you need ("ad set spend last week") or give an exact tool name to guarantee its full argument schema. ` +
       `An empty query lists every tool by name. Run one with ${CALL}.`,
-    inputSchema: { query: z.string().describe('Words for what you need, or a tool name. Empty: list all tools.') },
+    inputSchema: { query: z.string().optional().default('').describe('Words for what you need, or an exact tool name. Empty: list all tools.') },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   async ({ query }, extra) => {
     try {
       const all = await tools(Date.now() + TIMEOUT_MS, extra.signal);
-      const q = query.trim();
+      const q = (query ?? '').trim();
       if (!q) return text(JSON.stringify(all.map((t) => describe(t, false))));
       const exact = all.find((t) => t.name === q);
-      const found = exact ? [exact] : search(all, q);
+      if (exact) return text(JSON.stringify([describe(exact, true)]));
+      const found = search(all, q);
       if (!found.length) return text(`No ${spec.name} tool matches "${q}". Try other words, or an empty query for the full list.`);
-      return text(JSON.stringify(found.map((t) => describe(t, true))));
+      return text(formatSearchMatches(found, FIND));
     } catch (err) {
       return fail(String((err as Error)?.message ?? err));
     }
