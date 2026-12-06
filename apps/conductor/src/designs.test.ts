@@ -240,6 +240,19 @@ describe('The design kit', () => {
     assert.equal(w.length, 1);
   });
 
+  it('uses the stylesheet list for imports and rewrites image-set assets', () => {
+    const warnings: string[] = [];
+    const css = rewriteKitUrls(
+      '@import "./one.css"; @IMPORT url(./two.css); .a{background:image-set("one.png" 1x, URL(two.png) 2x);content:"url(example.png)"}',
+      warnings,
+    );
+    assert.doesNotMatch(css, /one\.css|two\.css/);
+    assert.deepEqual(designRefs(css, 'css'), ['kit/one.png', 'kit/two.png']);
+    assert.match(css, /content:"url\(example\.png\)"/);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /ignore @import/);
+  });
+
   it('derives the toolbar from custom properties, and kit.json wins where it says something', () => {
     const c = deriveChoices(':root{--font-display:"Acme Sans",sans-serif;--color-soft-orange:#F80;--color-bad:red;--type-48:48px;--type-12:12px;--type-hero:1px}');
     assert.deepEqual(c.fonts, [{ label: 'Acme Sans', value: 'var(--font-display)' }]);
@@ -432,6 +445,7 @@ describe('Kit stylesheets from elsewhere in the repository', () => {
       writeFileSync(join(r.base, 'outside.css'), ':root{--color-secret:#123456}');
       writeFileSync(join(r.base, 'outside.woff2'), 'secret-font');
       symlinkSync(join(r.base, 'outside.css'), join(r.brand, 'styles', 'link.css'));
+      symlinkSync(r.base, join(r.brand, 'linked-parent'), 'dir');
       writeFileSync(join(r.repo, '.git', 'config.css'), ':root{--color-git:#222222}');
       writeFileSync(join(r.repo, 'packages', '.hidden.css'), ':root{--color-hidden:#333333}');
       mkdirSync(join(r.repo, '.private'));
@@ -444,6 +458,7 @@ describe('Kit stylesheets from elsewhere in the repository', () => {
       r.kitJson([
         '../../../outside.css',
         '../../packages/brand/styles/link.css',
+        '../../packages/brand/linked-parent/outside.css',
         '../../.git/config.css',
         '../../packages/.hidden.css',
         '../../.env.css',
@@ -456,15 +471,87 @@ describe('Kit stylesheets from elsewhere in the repository', () => {
       assert.doesNotMatch(kit.kit.css, /secret|git|hidden|env/);
       assert.match(kit.kit.css, /Acme Sans/);
       assert.match(kit.kit.css, /body\{/);
-      // One warning for each: seven stylesheets (the absolute path among them) and four urls.
-      assert.equal(kit.warnings.length, 11, kit.warnings.join('\n'));
-      assert.ok(kit.warnings.some((w) => /outside\.css" is outside the repository/.test(w)));
-      assert.ok(kit.warnings.some((w) => /link\.css" is outside the repository/.test(w)));
+      // One warning for each: eight stylesheets (the absolute path among them) and four urls.
+      assert.equal(kit.warnings.length, 12, kit.warnings.join('\n'));
+      assert.ok(kit.warnings.some((w) => /outside\.css" is outside the kit folder or repository/.test(w)));
+      assert.ok(kit.warnings.some((w) => /link\.css" is missing or resolves outside/.test(w)));
+      assert.ok(kit.warnings.some((w) => /linked-parent\/outside\.css" is missing or resolves outside/.test(w)));
       assert.ok(kit.warnings.some((w) => /config\.css" is hidden/.test(w)));
       assert.ok(kit.warnings.some((w) => /sans\.woff2" is not a kind of file/.test(w)));
       assert.ok(kit.warnings.some((w) => /url\(colors\.css\) is not a kind of file/.test(w)));
-      assert.ok(kit.warnings.some((w) => /url\(missing\.png\) does not exist/.test(w)));
+      assert.ok(kit.warnings.some((w) => /url\(missing\.png\) is missing or resolves outside/.test(w)));
       assert.equal(designRefs(kit.kit.css, 'css').length, 1);
+    } finally {
+      r.cleanup();
+    }
+  });
+
+  it('keeps kit.css assets inside design/ even in a repository with shared stylesheets', () => {
+    const r = brandRepo();
+    try {
+      writeFileSync(join(r.team, 'design', 'kit.css'), 'body{background:url(../../packages/brand/fonts/sans.woff2)}');
+      assert.deepEqual(designRefs(loadDesignKit(r.team).kit.css, 'css'), []);
+      r.kitJson(['kit.css', '../../packages/brand/styles/colors.css']);
+      const kit = loadDesignKit(r.team);
+      assert.deepEqual(designRefs(kit.kit.css, 'css').map((ref) => kit.file(ref.slice(4))?.data.toString()), ['other-font']);
+      assert.match(kit.kit.css, /body\{background:url\(""\)\}/);
+    } finally {
+      r.cleanup();
+    }
+  });
+
+  it('ignores a repository in the home directory when the team has no closer repository', () => {
+    const r = brandRepo();
+    const home = process.env.HOME;
+    try {
+      process.env.HOME = r.repo;
+      r.kitJson(['../../packages/brand/styles/colors.css']);
+      assert.doesNotMatch(loadDesignKit(r.team).kit.css, /--color-acme-ink:#/);
+      assert.match(loadDesignKit(r.team, { root: r.repo }).kit.css, /--color-acme-ink:#/);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+      r.cleanup();
+    }
+  });
+
+  it('bounds total stylesheet bytes before and after rewriting, while keeping kit.css', () => {
+    const r = brandRepo();
+    try {
+      const styles = join(r.brand, 'styles');
+      const large = '.a{background:url(../fonts/sans.woff2)}'.repeat(12_000);
+      writeFileSync(join(styles, 'large.css'), large);
+      writeFileSync(join(styles, 'second.css'), `/*${'x'.repeat(50_000)}*/`);
+      r.kitJson(['../../packages/brand/styles/large.css', '../../packages/brand/styles/second.css', '../../packages/brand/styles/colors.css']);
+      const kit = loadDesignKit(r.team);
+      assert.ok(Buffer.byteLength(kit.kit.css) <= 500_000);
+      assert.doesNotMatch(kit.kit.css, /\.a\{|x{100}/);
+      assert.match(kit.kit.css, /--color-acme-ink:#101010/);
+      assert.match(kit.kit.css, /body\{/);
+      assert.equal(designRefs(kit.kit.css, 'css').length, 1);
+      assert.ok(kit.warnings.some((w) => w.includes('after rewriting')));
+      assert.ok(kit.warnings.some((w) => w.includes('remaining kit stylesheet budget')));
+    } finally {
+      r.cleanup();
+    }
+  });
+
+  it('limits distinct asset paths while retaining repeated references and refreshing the cache', () => {
+    const r = brandRepo();
+    try {
+      const image = join(r.brand, 'fonts', 'sans.woff2');
+      const repeated = '.a{background:url(../fonts/sans.woff2)}'.repeat(1000);
+      const distinct = Array.from({ length: 70 }, (_, i) => `.n${i}{background:url(../fonts/icon-${i}.svg)}`).join('');
+      writeFileSync(join(r.brand, 'styles', 'icons.css'), repeated + distinct);
+      for (let i = 0; i < 70; i++) writeFileSync(join(r.brand, 'fonts', `icon-${i}.svg`), '<svg/>');
+      r.kitJson(['../../packages/brand/styles/icons.css']);
+      const kit = loadDesignKit(r.team);
+      assert.equal(loadDesignKit(r.team), kit);
+      assert.equal(kit.kit.css.match(/\/sans\.woff2/g)?.length, 1000);
+      assert.equal(designRefs(kit.kit.css, 'css').length, 64);
+      assert.equal(kit.warnings.filter((w) => w.includes('asset paths')).length, 1);
+      writeFileSync(image, 'updated font');
+      assert.notEqual(loadDesignKit(r.team).kit.version, kit.kit.version);
     } finally {
       r.cleanup();
     }

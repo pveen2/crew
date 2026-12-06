@@ -157,7 +157,7 @@ Every frame is drawn with the team's design kit, the `design/` folder next to
 `crew.config.ts`:
 
 - `design/kit.css`: `@font-face` rules, custom properties and base styles.
-  `url(...)`s are relative to `design/`; frames name those files `kit/<file>`
+  Its relative `url(...)` paths stay inside `design/`. Frames name those files `kit/<file>`
   (`kit/fonts/brand.woff2`).
 - The text toolbar comes from the custom properties: `--font-<name>` (fonts),
   `--type-<pixels>` (sizes) and `--color-<name>: #rrggbb` (colours). Or list
@@ -173,19 +173,22 @@ Every frame is drawn with the team's design kit, the `design/` folder next to
   (pixels; a frame uses the last breakpoint its width reaches). **Grid** (or
   G) on the artboard shows it over every frame; it is never in an export or a
   render, and agents are told its columns per width.
-- The fonts and logos it names, in `design/` too.
-- Or stylesheets the team already keeps elsewhere in its repository, so it
-  keeps no copies: `"css": ["../../packages/brand/colors.css", ...]` in
+- For stylesheets the team already keeps in its repository, use
+  `"css": ["../../packages/brand/colors.css", ...]` in
   `design/kit.json`, paths relative to `design/`. They are read in order, then
   `design/kit.css` if there is one (or where the list names `kit.css`). A
   `url(...)` is relative to the stylesheet it is in; frames name a file
   outside `design/` `kit/src-<short hash of its folder>/<file>`.
-  Every file must really be inside the repository the team folder is in (or
-  the team folder, when it is in none; a team from GitHub runs from a copy of
-  the whole commit, which counts as the repository): links are followed and
-  must stay inside, nothing hidden (`.git`, `.env`, dotfiles) is read,
-  stylesheets must be `.css` and the files they name fonts or images. What
-  breaks a rule is left out with a warning in the conductor's log.
+  Shared stylesheets and their assets must stay inside the repository, even
+  after following symlinks. Crew uses the team folder when there is no
+  repository and skips Git markers at or above the home directory. For a
+  GitHub-synced team, Crew uses the whole commit snapshot. Hidden files
+  including `.git` and `.env` are excluded. Stylesheets must be `.css` and
+  local assets must be fonts or images.
+- List shared stylesheets in `kit.json`. Crew ignores CSS `@import`
+  directives. The combined stylesheets have a 500 KB limit, and Crew skips
+  files that exceed the kit's limits or fail its path checks with a warning
+  in the conductor log.
 
 Without a `design/` folder Crew uses a plain kit: system fonts, a few neutral
 colours, a size scale and a 12-column grid. `crew/design/` is a small example.

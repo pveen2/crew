@@ -13,14 +13,16 @@
 //                     order, then design/kit.css if there is one (unless the list names it itself).
 //   design/<files>    the fonts, logos and images kit.css names.
 //
-// Every url(...) is relative to the stylesheet it is in. Frames name a file inside design/ by its
+// Every url(...) is relative to the stylesheet it is in. kit.css only names files inside design/.
+// List shared stylesheets in kit.json instead of using @import. Frames name a file inside design/ by its
 // path there (kit/fonts/brand.woff2); a file elsewhere in the repository by its folder's short hash
 // and its own name (kit/src-1a2b3c4d5e/brand.woff2): stable, two folders' files of the same name
 // apart, and nothing more of the repository's layout than the file's name.
 //
 // Every file of the kit, after following links, must be a plain file inside the kit's root: the
 // repository the team folder is in (the nearest folder above it with a .git, a folder or a
-// worktree's file), or the team folder itself when it is in none. A team snapshot (team-sync.ts,
+// worktree's file, stopping before the home folder or its ancestors), or the team folder itself
+// when it is in none. A team snapshot (team-sync.ts,
 // exported without .git) passes its snapshot folder as the root. Nothing hidden (.git, .env,
 // dotfiles) is read; stylesheets must be .css, the files they name fonts or images. What breaks
 // these rules is left out with a warning; the rest of the kit still loads.
@@ -35,9 +37,10 @@
 // Without a design/ folder Crew's plain default kit is used: system fonts, a few neutral colours.
 
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { DESIGN_FILE, designGridAt, designRefs, type DesignKit, type DesignKitChoice, type DesignKitGrid } from '@crew/protocol';
+import { cssUrls, DESIGN_FILE, designGridAt, designRefs, type DesignKit, type DesignKitChoice, type DesignKitGrid } from '@crew/protocol';
 
 /** What a kit file may be, by extension: fonts, images and the stylesheet. */
 export const KIT_FILE_TYPES: Record<string, string> = {
@@ -56,12 +59,16 @@ export const KIT_FILE_TYPES: Record<string, string> = {
 
 /** A kit file bigger than this is not served (a font or a logo is far smaller). */
 const MAX_KIT_FILE = 10 * 1024 * 1024;
-/** kit.css and kit.json, each (and each stylesheet kit.json names). */
+/** Byte limit for kit.json, and for all stylesheets together, before and after rewriting. */
 const MAX_KIT_TEXT = 500_000;
 /** Stylesheets kit.json may name. */
 const MAX_KIT_SOURCES = 20;
-/** The folder part of a file outside design/: kit/src-<10 hex>/<file>. */
-const OUTSIDE_NAME = /^src-[0-9a-f]{10}\/[^/]+$/;
+/** Distinct asset paths a kit stylesheet may name. */
+const MAX_KIT_ASSETS = 64;
+/** Total stylesheet asset bytes hashed to version a kit. */
+const MAX_KIT_ASSET_BYTES = 32 * 1024 * 1024;
+/** Recent kits, including older team snapshots. */
+const MAX_CACHED_KITS = 8;
 
 export const DEFAULT_KIT_CSS = `:root{
 --font-sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif;
@@ -96,7 +103,7 @@ export interface DesignKitOptions {
   root?: string;
 }
 
-const cache = new Map<string, { key: string; watch: string[]; loaded: LoadedDesignKit }>();
+const cache = new Map<string, { key: string; watch: Map<string, string>; loaded: LoadedDesignKit }>();
 
 /**
  * The kit of the team at `teamRoot` (cached until one of its files changes). The design/ folder,
@@ -109,7 +116,7 @@ export function loadDesignKit(teamRoot: string, opts: DesignKitOptions = {}): Lo
   try {
     const team = realpathSync(teamRoot);
     const real = realpathSync(join(team, 'design'));
-    if (real.startsWith(team + sep) && (containedFile(real, 'kit.css') || containedFile(real, 'kit.json'))) {
+    if (isInside(team, real) && (containedFile(real, 'kit.css') || containedFile(real, 'kit.json'))) {
       dir = real;
       root = kitRoot(team, opts.root);
     }
@@ -121,28 +128,34 @@ export function loadDesignKit(teamRoot: string, opts: DesignKitOptions = {}): Lo
   const hit = cache.get(id);
   if (hit && hit.key === statKey(hit.watch)) return hit.loaded;
   const { loaded, watch } = readKit(dir, root);
+  cache.delete(id);
   cache.set(id, { key: statKey(watch), watch, loaded });
+  if (cache.size > MAX_CACHED_KITS) cache.delete(cache.keys().next().value!);
   return loaded;
 }
 
 /**
  * Where a team's kit files must be (real paths): `given` when it holds the team folder, else the
- * nearest folder at or above the team folder with a .git (a folder, or a worktree's file), else
- * the team folder itself.
+ * nearest folder with a .git before reaching the home folder or its ancestors, else the team
+ * folder itself.
  */
-export function kitRoot(team: string, given?: string): string {
+function kitRoot(team: string, given?: string): string {
   if (given) {
     try {
       const g = realpathSync(given);
-      if (team === g || team.startsWith(g + sep)) return g;
+      if (team === g || isInside(g, team)) return g;
     } catch {}
   }
+  let home = resolve(homedir());
+  try {
+    home = realpathSync(home);
+  } catch {}
   for (let d = team; ; d = dirname(d)) {
+    if (d === home || isInside(d, home) || dirname(d) === d) return team;
     try {
-      lstatSync(join(d, '.git'));
-      return d;
+      const marker = lstatSync(join(d, '.git'));
+      if (marker.isDirectory() || marker.isFile()) return d;
     } catch {}
-    if (dirname(d) === d) return team;
   }
 }
 
@@ -165,17 +178,20 @@ export function defaultKit(): LoadedDesignKit {
 }
 
 /** Sizes and times of every file the kit was read from: changes when any of them does. */
-function statKey(paths: string[]): string {
+function statKey(paths: Map<string, string>): string {
   const parts: string[] = [];
-  for (const path of paths) {
-    try {
-      const st = statSync(path);
-      parts.push(`${path}:${st.size}:${st.mtimeMs}`);
-    } catch {
-      parts.push(`${path}:-`);
-    }
+  for (const [path, scope] of paths) {
+    const found = rootFile(scope, path);
+    if ('real' in found) {
+      const { real, stat } = found;
+      parts.push(`${real}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
+    } else parts.push(found.refused);
   }
-  return parts.join('|');
+  return parts.join('\0');
+}
+
+function isInside(root: string, path: string): boolean {
+  return path !== root && path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
 /** The `kit/<file>` names in rewritten kit css, without the `kit/`. */
@@ -191,42 +207,41 @@ function hash(data: string | Buffer): string {
 
 /** A plain file inside dir (links followed must stay inside), by its real path, or undefined. */
 function containedFile(dir: string, name: string): string | undefined {
-  try {
-    const real = realpathSync(join(dir, name));
-    if (!real.startsWith(dir + sep) || !statSync(real).isFile()) return undefined;
-    return real;
-  } catch {
-    return undefined;
-  }
+  const found = rootFile(dir, join(dir, name));
+  return 'real' in found ? found.real : undefined;
 }
 
 /** A file inside dir by a DESIGN_FILE name: a real file there (links followed must stay inside), or undefined. */
 function kitPath(dir: string, name: string): string | undefined {
   if (!DESIGN_FILE.test(name) || name.split('/').some((p) => p === '.' || p === '..')) return undefined;
   if (!KIT_FILE_TYPES[extname(name).toLowerCase()]) return undefined;
-  return containedFile(dir, name);
+  const found = rootFile(dir, join(dir, name), (ext) => Boolean(KIT_FILE_TYPES[ext]));
+  return 'real' in found ? found.real : undefined;
 }
 
 /**
  * The real path of a file the kit may read from anywhere in its root, or why not: after links, a
  * plain file inside root, nothing hidden on the way (.git, .env, dotfiles), of one of `exts`.
  */
-function rootFile(root: string, path: string, exts: (ext: string) => boolean): { real: string } | { refused: string } {
+function rootFile(root: string, path: string, exts?: (ext: string) => boolean): { real: string; stat: Stats } | { refused: string } {
+  if (!isInside(root, path)) return { refused: 'is outside the kit folder or repository' };
+  if (relative(root, path).split(sep).some((p) => p.startsWith('.'))) return { refused: 'is hidden or in a hidden folder' };
+  const unavailable = { refused: 'is missing or resolves outside the kit folder or repository' };
   let real: string;
   try {
     real = realpathSync(path);
   } catch {
-    return { refused: 'does not exist' };
+    return unavailable;
   }
-  if (!real.startsWith(root + sep)) return { refused: 'is outside the repository (or the team folder, when it is in none)' };
+  if (!isInside(root, real)) return unavailable;
   if (relative(root, real).split(sep).some((p) => p.startsWith('.'))) return { refused: 'is hidden or in a hidden folder' };
-  if (!exts(extname(real).toLowerCase())) return { refused: 'is not a kind of file a kit may use' };
+  if (exts && !exts(extname(real).toLowerCase())) return { refused: 'is not a kind of file a kit may use' };
   try {
-    if (!statSync(real).isFile()) return { refused: 'is not a file' };
+    const stat = statSync(real);
+    return stat.isFile() ? { real, stat } : { refused: 'is not a file' };
   } catch {
-    return { refused: 'does not exist' };
+    return unavailable;
   }
-  return { real };
 }
 
 const isCss = (ext: string) => ext === '.css';
@@ -279,87 +294,124 @@ function outsideName(root: string, real: string): string {
   return `src-${hash(relative(root, dirname(real)).split(sep).join('/')).slice(0, 10)}/${basename(real)}`;
 }
 
-function readKit(dir: string, root: string): { loaded: LoadedDesignKit; watch: string[] } {
+function readKit(dir: string, root: string): { loaded: LoadedDesignKit; watch: Map<string, string> } {
   const warnings: string[] = [];
-  const watch = [join(dir, 'kit.css'), join(dir, 'kit.json')];
+  const watch = new Map([[join(dir, 'kit.css'), dir], [join(dir, 'kit.json'), dir]]);
   const jsonText = readText(dir, 'kit.json', warnings);
   const given = parseKitJson(jsonText, warnings);
-  /** Files outside design/ the css names: name → real path. */
-  const outside = new Map<string, string>();
+  const resolvedAssets = new Map<string, string | undefined>();
+  const assets = new Map<string, string>();
+  let assetBytes = 0;
+  let warnedAssetCount = false;
 
-  // url(...)s relative to the stylesheet at `base` (a folder): a file in design/ by its path there,
-  // one elsewhere in the root by outsideName().
-  const resolver = (base: string, label: string) => (url: string, clean: string) => {
-    const target = resolve(base, clean);
-    watch.push(target);
-    if (target.startsWith(dir + sep)) {
-      const name = relative(dir, target).split(sep).join('/');
-      if (DESIGN_FILE.test(name) && !name.split('/').some((p) => p === '.' || p === '..')) return name;
-    } else {
-      const found = rootFile(root, target, isAsset);
-      if ('real' in found) {
-        const name = outsideName(root, found.real);
-        const had = outside.get(name);
-        if (DESIGN_FILE.test(name) && (!had || had === found.real)) {
-          outside.set(name, found.real);
-          return name;
-        }
-        warnings.push(`${label}: url(${url}) has the name of another kit file; it was left out.`);
-        return undefined;
-      }
-      warnings.push(`${label}: url(${url}) ${found.refused}; it was left out.`);
+  const resolveAsset = (target: string, scope: string, label: string, url: string): string | undefined => {
+    const key = `${scope}\0${target}`;
+    if (resolvedAssets.has(key)) return resolvedAssets.get(key);
+    if (resolvedAssets.size >= MAX_KIT_ASSETS) {
+      if (!warnedAssetCount) warnings.push(`The kit names more than ${MAX_KIT_ASSETS} asset paths; the rest were left out.`);
+      warnedAssetCount = true;
       return undefined;
     }
-    warnings.push(`${label}: url(${url}) must name a font or image file; it was left out.`);
-    return undefined;
+    resolvedAssets.set(key, undefined);
+    if (isInside(scope, target)) watch.set(target, scope);
+    const found = rootFile(scope, target, isAsset);
+    if ('refused' in found) {
+      warnings.push(`${label}: url(${url}) ${found.refused}; it was left out.`);
+      return;
+    }
+    const local = isInside(dir, found.real);
+    const name = local
+      ? relative(dir, isInside(dir, target) ? target : found.real).split(sep).join('/')
+      : outsideName(root, found.real);
+    if (!DESIGN_FILE.test(name) || !isAsset(extname(name).toLowerCase())) {
+      warnings.push(`${label}: url(${url}) has an invalid kit file name; it was left out.`);
+      return;
+    }
+    const existing = assets.get(name);
+    if (!local) watch.set(join(dir, name), dir);
+    if ((existing && existing !== found.real) || (!local && kitPath(dir, name))) {
+      warnings.push(`${label}: url(${url}) conflicts with another kit file name; it was left out.`);
+      return;
+    }
+    if (found.stat.size > MAX_KIT_FILE || (!existing && assetBytes + found.stat.size > MAX_KIT_ASSET_BYTES)) {
+      warnings.push(`${label}: url(${url}) exceeds the kit asset size limit; it was left out.`);
+      return;
+    }
+    if (!existing) assetBytes += found.stat.size;
+    assets.set(name, found.real);
+    resolvedAssets.set(key, name);
+    return name;
   };
 
+  let inputBytes = 0;
+  let outputBytes = -2; // The first stylesheet needs no separator.
+  const readStylesheet = (path: string, scope: string, label: string): string | undefined => {
+    const data = readCapped(path, MAX_KIT_TEXT - inputBytes);
+    if (!data) {
+      warnings.push(`${label} is larger than the remaining kit stylesheet budget (${MAX_KIT_TEXT - inputBytes} bytes) or could not be read; it was left out.`);
+      return;
+    }
+    inputBytes += data.length;
+    const base = scope === dir ? dir : dirname(path);
+    const css = rewriteKitUrls(data.toString('utf8'), warnings, (url, clean) => {
+      const target = resolve(base, clean);
+      return resolveAsset(target, isInside(dir, target) ? dir : scope, label, url);
+    });
+    const bytes = Buffer.byteLength(css) + 2;
+    if (outputBytes + bytes > MAX_KIT_TEXT) {
+      warnings.push(`${label} exceeds the ${MAX_KIT_TEXT}-byte kit stylesheet limit after rewriting; it was left out.`);
+      return;
+    }
+    outputBytes += bytes;
+    return css;
+  };
+
+  // Reserve space for kit.css first, then insert it where the list specifies (last by default).
+  const kitCss = containedFile(dir, 'kit.css');
+  const baseCss = kitCss ? readStylesheet(kitCss, dir, 'design/kit.css') : undefined;
   const parts: string[] = [];
   const read = new Set<string>();
-  const kitCss = containedFile(dir, 'kit.css');
   for (const entry of given.css ?? []) {
     const label = `design/kit.json: css "${entry}"`;
     const path = resolve(dir, entry);
-    watch.push(path);
-    const found = rootFile(root, path, isCss);
+    const scope = isInside(dir, path) ? dir : root;
+    if (isInside(scope, path)) watch.set(path, scope);
+    const found = rootFile(scope, path, isCss);
     if (!('real' in found)) {
       warnings.push(`${label} ${found.refused}; it was left out.`);
       continue;
     }
     if (read.has(found.real)) continue;
     read.add(found.real);
-    const data = readCapped(found.real, MAX_KIT_TEXT);
-    if (!data) {
-      warnings.push(`${label} is larger than ${MAX_KIT_TEXT} bytes (or could not be read); it was left out.`);
-      continue;
-    }
-    const where = found.real === kitCss ? 'design/kit.css' : `design/${entry}`;
-    parts.push(rewriteKitUrls(data.toString('utf8'), warnings, resolver(dirname(found.real), where)));
+    const css = found.real === kitCss ? baseCss : readStylesheet(found.real, root, label);
+    if (css !== undefined) parts.push(css);
   }
-  if (kitCss && !read.has(kitCss)) parts.push(rewriteKitUrls(readText(dir, 'kit.css', warnings), warnings, resolver(dir, 'design/kit.css')));
+  if (kitCss && !read.has(kitCss) && baseCss !== undefined) parts.push(baseCss);
   // Neither kit.css nor a stylesheet: the default kit, as without a design/ folder.
-  if (!kitCss && !read.size) {
+  if (!kitCss && !parts.length) {
     for (const w of warnings) console.warn(`[design kit] ${w}`);
     return { loaded: defaultKit(), watch };
   }
   const css = parts.join('\n\n');
+  const refs = new Set(kitRefs(css));
 
   const file = (name: string) => {
-    const known = OUTSIDE_NAME.test(name) ? outside.get(name) : undefined;
-    let p: string | undefined;
-    if (known) {
+    const known = refs.has(name) ? assets.get(name) : undefined;
+    let path: string | undefined;
+    if (known && !isInside(dir, known)) {
       // Checked again: a link put in its place since is not followed.
       const found = rootFile(root, known, isAsset);
-      p = 'real' in found && found.real === known ? known : undefined;
-    } else p = kitPath(dir, name);
-    const data = p ? readCapped(p, MAX_KIT_FILE) : undefined;
-    return data ? { mime: KIT_FILE_TYPES[extname(p!).toLowerCase()]!, data } : undefined;
+      if ('real' in found && found.real === known) path = known;
+    } else path = kitPath(dir, name);
+    if (!path) return undefined;
+    const data = readCapped(path, MAX_KIT_FILE);
+    return data ? { mime: KIT_FILE_TYPES[extname(path).toLowerCase()]!, data } : undefined;
   };
 
   const derived = deriveChoices(css);
   // The version covers everything that changes how a frame looks: the css, the toolbar and the files.
   const h = createHash('sha256').update(css).update('\0').update(jsonText);
-  for (const ref of kitRefs(css)) {
+  for (const ref of refs) {
     const data = file(ref)?.data;
     if (!data) {
       warnings.push(`The kit's css names ${ref}, which is not a font or image file it may use (in design/, or under ${MAX_KIT_FILE / (1024 * 1024)} MB).`);
@@ -393,26 +445,35 @@ function readKit(dir: string, root: string): { loaded: LoadedDesignKit; watch: s
  * kept and one that leaves it is dropped.
  */
 export function rewriteKitUrls(css: string, warnings: string[] = [], name?: (url: string, clean: string) => string | undefined): string {
-  // Comments are passed over: a url(...) written in one is not a file.
-  return css.replace(/\/\*[\s\S]*?\*\/|url\(\s*(["']?)([^"')]+?)\1\s*\)/g, (match, _q: string, raw: string | undefined) => {
-    if (raw === undefined) return match;
-    const url = raw.trim();
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url)) return match;
-    const clean = url.replace(/^\.\//, '').split(/[?#]/)[0]!;
-    if (url.startsWith('/') || isAbsolute(clean)) {
-      warnings.push(`A kit stylesheet's url(${url}) must be a relative path; it was left out.`);
-      return 'url("")';
+  let out = '';
+  let at = 0;
+  let warnedImport = false;
+  let warnedAbsolute = false;
+  for (const { url, start, end, quoted, kind } of cssUrls(css)) {
+    let replacement = '';
+    if (kind === 'import') {
+      if (!warnedImport) warnings.push('Kit stylesheets ignore @import; list the stylesheets in design/kit.json.');
+      warnedImport = true;
+      replacement = 'data:text/css,';
+    } else {
+      if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url)) continue;
+      const clean = url.replace(/^\.\//, '').split(/[?#]/)[0]!;
+      if (isAbsolute(clean)) {
+        if (!warnedAbsolute) warnings.push(`A kit stylesheet's url(${url}) must be a relative path; it was left out.`);
+        warnedAbsolute = true;
+      } else if (name) {
+        const n = name(url, clean);
+        if (n) replacement = `kit/${n}`;
+      } else if (DESIGN_FILE.test(clean)) {
+        replacement = `kit/${clean}`;
+      } else {
+        warnings.push(`design/kit.css: url(${url}) must name a file inside design/; it was left out.`);
+      }
     }
-    if (name) {
-      const n = name(url, clean);
-      return n ? `url("kit/${n}")` : 'url("")';
-    }
-    if (clean.split('/').some((p) => p === '..' || p === '.') || !DESIGN_FILE.test(clean)) {
-      warnings.push(`design/kit.css: url(${url}) must name a file inside design/; it was left out.`);
-      return 'url("")';
-    }
-    return `url("kit/${clean}")`;
-  });
+    out += css.slice(at, quoted ? start - 1 : start) + `"${replacement}"`;
+    at = quoted ? end + 1 : end;
+  }
+  return out + css.slice(at);
 }
 
 function choiceList(value: unknown, field: string, warnings: string[]): DesignKitChoice[] | undefined {
@@ -422,7 +483,7 @@ function choiceList(value: unknown, field: string, warnings: string[]): DesignKi
     return undefined;
   }
   const out: DesignKitChoice[] = [];
-  for (const item of value) {
+  for (const item of value.slice(0, MAX_KIT_SOURCES)) {
     const o = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
     const label = typeof o.label === 'string' ? o.label.trim().slice(0, 60) : '';
     const v = typeof o.value === 'string' ? o.value.trim().slice(0, 300) : '';
@@ -516,12 +577,9 @@ function cssList(value: unknown, warnings: string[]): string[] | undefined {
       warnings.push(`design/kit.json: ${JSON.stringify(item)} in "css" is not a path relative to design/; it was left out.`);
       continue;
     }
-    if (out.length === MAX_KIT_SOURCES) {
-      warnings.push(`design/kit.json: "css" names more than ${MAX_KIT_SOURCES} stylesheets; the rest were left out.`);
-      break;
-    }
     out.push(item.trim());
   }
+  if (value.length > MAX_KIT_SOURCES) warnings.push(`design/kit.json: "css" names more than ${MAX_KIT_SOURCES} stylesheets; the rest were left out.`);
   return out;
 }
 
