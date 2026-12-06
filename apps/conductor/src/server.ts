@@ -10,7 +10,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { DESIGN_LIMITS } from '@crew/protocol';
 import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import { MediaError } from '@crew/kit/media';
-import { MAX_PIN_BYTES, MAX_VIDEO_PIN_BYTES, PIN_TYPES, normalizeMediaMime, type Runtime } from './runtime.ts';
+import { MAX_PIN_BYTES, MAX_VIDEO_PIN_BYTES, PIN_TYPES, Refused, normalizeMediaMime, type Runtime } from './runtime.ts';
 import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
@@ -500,6 +500,17 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
         const body = await readJson<Partial<CreateBoardRequest>>(req);
         return send(res, 200, await runtime.createBoard(String(body.title ?? ''), email));
       }
+      // Closed boards (all of them, not only the newest Done threads): GET /api/boards?closed=1.
+      // Close board and Reopen board: POST /api/boards/<id>/close, POST /api/boards/<id>/reopen.
+      // A board never closes with Mark done (POST /api/threads/<id>/archive refuses it).
+      if (a === 'boards' && req.method === 'GET' && !id && url.searchParams.get('closed') === '1') {
+        return send(res, 200, { boards: runtime.closedBoards() });
+      }
+      if (a === 'boards' && req.method === 'POST' && id && (action === 'close' || action === 'reopen')) {
+        if (action === 'close') runtime.closeBoard(id, email);
+        else runtime.reopenBoard(id);
+        return send(res, 200, { ok: true });
+      }
       if (a === 'pins' && req.method === 'POST' && !id) {
         const ct = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
         if (ct && ct !== 'application/json') {
@@ -861,6 +872,7 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
       return send(res, 404, { error: 'Not found' });
     } catch (err) {
       if (err instanceof MediaError) return send(res, 400, { error: err.message });
+      if (err instanceof Refused) return send(res, err.status, { error: err.message });
       console.error('[server]', err);
       return send(res, 500, { error: (err as Error).message });
     }

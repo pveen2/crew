@@ -19,6 +19,7 @@ import {
   createBoard,
   fetchWebMediaBlob,
   lastBoardId,
+  mayCloseBoard,
   navigate,
   normalizeMediaMime,
   openUrl,
@@ -1392,13 +1393,12 @@ export function BoardPage({ board, chatShown, onToggleChat }: { board: Thread; c
 /** The board's ⋯: rename it, close it (with Undo), or open a closed one again. */
 function BoardMenu({ board, onRename }: { board: Thread; onRename: () => void }) {
   const closing = useApp((s) => Boolean(s.closing[board.id]));
+  // On a team server only whoever made the board closes it.
+  const mayClose = useApp((s) => mayCloseBoard(board, s.me));
   const items: ActionMenuItem[] = [{ label: 'Rename', onSelect: onRename }];
   if (!closing) {
-    items.push(
-      board.archived
-        ? { label: 'Reopen board', onSelect: () => reopen(board.id) }
-        : { label: 'Close board', separated: true, onSelect: () => closeWithUndo(board.id, 'board') },
-    );
+    if (board.archived) items.push({ label: 'Reopen board', onSelect: () => reopen(board.id) });
+    else if (mayClose) items.push({ label: 'Close board', separated: true, onSelect: () => closeWithUndo(board.id) });
   }
   return <ActionMenu label="Board actions" items={items} trigger={<IconButton icon="more" tone="outline" size="md" label="Board actions" />} />;
 }

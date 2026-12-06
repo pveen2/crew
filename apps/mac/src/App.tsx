@@ -162,10 +162,12 @@ export function App() {
         navigate({ name: 'settings' });
       }
       // ⌘⇧D: mark the open thread done (the same as its Mark done button, with Undo), or reopen a done one.
-      // Not while a dialog (share, search…) is over the thread, nor while its Undo moment runs.
+      // Not while a dialog (share, search…) is over the thread, nor while its Undo moment runs. Never a
+      // board: it closes only with Close board, on purpose.
       if (mod && e.shiftKey && e.key.toLowerCase() === 'd') {
         const { view, threads, done, details, closing } = getState();
-        if (view.name === 'thread' && !closing[view.threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+        const open = view.name === 'thread' ? (threads[view.threadId] ?? done[view.threadId] ?? details[view.threadId]?.thread) : undefined;
+        if (view.name === 'thread' && !open?.board && !closing[view.threadId] && !document.querySelector('[role="dialog"], [role="alertdialog"]')) {
           const isDone = !threads[view.threadId] && (done[view.threadId] ?? details[view.threadId]?.thread)?.archived;
           if (threads[view.threadId] || isDone) {
             e.preventDefault();

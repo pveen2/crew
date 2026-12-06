@@ -417,8 +417,10 @@ export interface AppState {
   docsSeen: DocsSeen;
   /** Docs page: only docs from your threads, or the whole team's (team server). Kept on this Mac. */
   docsScope: DocsScope;
-  /** Boards page: every board, yours, or others' shared with you (team server). Kept on this device. */
+  /** Boards page: every board, yours, or others' shared with you (team server), or the closed ones. Kept on this device. */
   boardsScope: BoardsScope;
+  /** Every closed board as the server listed it (Boards › Closed); null until asked for. */
+  closedBoards: Record<string, Thread> | null;
   /** Things waiting on the owner that they have looked at. Kept on this Mac only; the conductor has no read state. */
   inboxRead: Record<string, true>;
   /** Threads that could not be loaded (missing or failed), with the reason. */
@@ -547,12 +549,13 @@ export function setDocsScope(docsScope: DocsScope): void {
   }
 }
 
-export type BoardsScope = 'all' | 'mine' | 'shared';
+/** Whose open boards the Boards page lists, or the closed ones. */
+export type BoardsScope = 'all' | 'mine' | 'shared' | 'closed';
 const BOARDS_SCOPE_KEY = 'crew.boards.scope';
 function loadBoardsScope(): BoardsScope {
   try {
     const kept = localStorage.getItem(BOARDS_SCOPE_KEY);
-    return kept === 'mine' || kept === 'shared' ? kept : 'all';
+    return kept === 'mine' || kept === 'shared' || kept === 'closed' ? kept : 'all';
   } catch {
     return 'all';
   }
@@ -887,6 +890,7 @@ let state: AppState = {
   docsSeen: loadDocsSeen(),
   docsScope: loadDocsScope(),
   boardsScope: loadBoardsScope(),
+  closedBoards: null,
   inboxRead: loadRead(),
   loadErrors: {},
   closing: {},
@@ -2022,6 +2026,31 @@ const keepThread = (t: Thread) =>
     return { threads, done };
   });
 
+/** Every closed board (Boards › Closed), from the server: not only those among the newest done threads. */
+export async function loadClosedBoards(): Promise<void> {
+  const r = await api<{ boards: Thread[] }>('GET', '/api/boards?closed=1');
+  set({ closedBoards: Object.fromEntries(r.boards.map((b) => [b.id, b])) });
+}
+
+/**
+ * Closed boards as they stand: the server's list, with boards closed or reopened since (the socket
+ * moves them between open and done), newest first.
+ */
+export function closedBoardList(s: Pick<AppState, 'threads' | 'done' | 'closedBoards'>): Thread[] {
+  const byId = new Map<string, Thread>();
+  for (const b of [...Object.values(s.closedBoards ?? {}), ...Object.values(s.done)]) {
+    if (!b.board || s.threads[b.id]) continue;
+    const had = byId.get(b.id);
+    if (!had || b.updatedAt >= had.updatedAt) byId.set(b.id, b);
+  }
+  return [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** On a team server only whoever made a board closes it (the server says the same). */
+export function mayCloseBoard(board: Thread, me: string | null): boolean {
+  return !me || !board.createdBy || sameEmail(board.createdBy, me);
+}
+
 export async function createBoard(title: string): Promise<Thread> {
   const t = await api<Thread>('POST', '/api/boards', { title });
   keepThread(t);
@@ -2511,6 +2540,8 @@ interface PendingClose {
   timer: number;
   /** Runs once the close is sent (any way), so the Undo offer can go. */
   onSent?: () => void;
+  /** Where the close goes: Mark done for a thread, Close board for a board. */
+  path: string;
 }
 const pendingCloses = new Map<string, PendingClose>();
 
@@ -2524,6 +2555,8 @@ export function closeThread(
   opts: { onError?: (err: Error) => void; onSent?: () => void } = {},
 ): { undo: () => void; commit: () => Promise<void> } {
   const thread = state.threads[threadId];
+  // A board closes with Close board: the server refuses Mark done for one.
+  const path = closePath(threadId);
   // A close of this thread still waiting (closed, reopened, closed again): this one replaces it.
   const earlier = pendingCloses.get(threadId);
   if (earlier) {
@@ -2534,7 +2567,7 @@ export function closeThread(
   }
   // Where Mark done from inside it lands: the thread under it in the sidebar as you see it (Needs you
   // first, held order and all), else the one above; your top thread when it was not in your list.
-  const next = nextThreadAfter(threadId);
+  const next = thread?.board ? undefined : nextThreadAfter(threadId);
   set((s) => {
     const threads = { ...s.threads };
     const done = { ...s.done };
@@ -2550,12 +2583,13 @@ export function closeThread(
   if (leftView) {
     // One that waits on you opens on its chat, where the question is (as its Needs you row does).
     const waits = next && Object.values(state.inbox).some((i) => i.threadId === next && forMe(i, state.me));
-    navigate(next ? { name: 'thread', threadId: next } : { name: 'new' });
+    // A board closed from its page: back to Boards.
+    navigate(thread?.board ? { name: 'boards' } : next ? { name: 'thread', threadId: next } : { name: 'new' });
     if (waits) togglePreview(false);
   }
   const landed = leftView ? state.view : null;
 
-  const mine: PendingClose = { timer: 0, onSent: opts.onSent };
+  const mine: PendingClose = { timer: 0, onSent: opts.onSent, path };
   /** This close is still the one waiting: takes it out of the queue. False when it is not. */
   const take = () => {
     if (pendingCloses.get(threadId) !== mine) return false;
@@ -2567,7 +2601,7 @@ export function closeThread(
   const commit = async () => {
     if (!take()) return;
     mine.onSent?.();
-    const sending = api('POST', `/api/threads/${threadId}/archive`);
+    const sending = api('POST', path);
     sendingCloses.set(threadId, sending);
     try {
       await sending;
@@ -2589,6 +2623,12 @@ export function closeThread(
   mine.timer = window.setTimeout(() => void commit().catch((err: Error) => opts.onError?.(err)), CLOSE_FALLBACK_MS);
   pendingCloses.set(threadId, mine);
   return { undo, commit };
+}
+
+/** A thread is marked done; a board is closed (POST /api/boards/<id>/close). */
+function closePath(threadId: string): string {
+  const t = state.threads[threadId] ?? state.done[threadId] ?? state.details[threadId]?.thread;
+  return t?.board ? `/api/boards/${encodeURIComponent(threadId)}/close` : `/api/threads/${threadId}/archive`;
 }
 
 function sameView(a: View | null, b: View | null): boolean {
@@ -2615,7 +2655,7 @@ const sendingCloses = new Map<string, Promise<unknown>>();
 
 /** Take a done thread back: it rejoins the list at once, and goes back to Done if the server says no. */
 export async function reopenThread(threadId: string): Promise<void> {
-  const thread = state.done[threadId] ?? state.details[threadId]?.thread;
+  const thread = state.done[threadId] ?? state.closedBoards?.[threadId] ?? state.details[threadId]?.thread;
   if (!thread || state.closing[threadId]) return;
   const open = { ...thread, archived: false };
   // Reopening is a look at it: what it says now is read (a done thread shows nothing unread).
@@ -2625,7 +2665,7 @@ export async function reopenThread(threadId: string): Promise<void> {
   set((s) => ({ threads: { ...s.threads, [threadId]: open }, done: omit(s.done, threadId), ...withDetails(s, open) }));
   try {
     await sendingCloses.get(threadId)?.catch(() => undefined);
-    await api('POST', `/api/threads/${threadId}/reopen`);
+    await api('POST', thread.board ? `/api/boards/${encodeURIComponent(threadId)}/reopen` : `/api/threads/${threadId}/reopen`);
   } catch (err) {
     readOnReopen.delete(threadId);
     // Back to Done, unless the server has since said it is open (or anything newer).
@@ -2646,7 +2686,7 @@ window.addEventListener('pagehide', () => {
   for (const [threadId, close] of closes) {
     window.clearTimeout(close.timer);
     close.onSent?.();
-    void fetch(`${conn.url}/api/threads/${threadId}/archive`, {
+    void fetch(`${conn.url}${close.path}`, {
       method: 'POST',
       keepalive: true,
       headers: { ...(conn.token && { authorization: `Bearer ${conn.token}` }), 'content-type': 'application/json' },

@@ -637,9 +637,16 @@ export function MoreMenu({
   return <ActionMenu label={label} items={items} finalFocus={finalFocus} trigger={<IconButton icon={icon} label={label} className="more-menu__button" disabled={disabled} />} />;
 }
 
-/** Take a done thread back into the list. */
+/** Take a done thread (or a closed board) back into the list. */
 export function reopen(threadId: string): void {
-  void reopenThread(threadId).catch((err: Error) => toast.error({ title: 'Could not reopen the thread', description: err.message }));
+  const noun = nounOf(threadId);
+  void reopenThread(threadId).catch((err: Error) => toast.error({ title: `Could not reopen the ${noun}`, description: err.message }));
+}
+
+/** What closing this does: a board is closed, a thread marked done. Read from the thread, not told by callers. */
+function nounOf(threadId: string): 'thread' | 'board' {
+  const s = getState();
+  return (s.threads[threadId] ?? s.done[threadId] ?? s.closedBoards?.[threadId] ?? s.details[threadId]?.thread)?.board ? 'board' : 'thread';
 }
 
 /** Leave a thread, with "Left the thread · Undo" (Undo joins it again). */
@@ -660,8 +667,12 @@ export function leave(threadId: string): void {
   );
 }
 
-/** Mark a thread done, with "Marked done · Undo" at the bottom while the close waits to be sent. */
-export function closeWithUndo(threadId: string, noun: 'thread' | 'board' = 'thread'): void {
+/**
+ * Mark a thread done, or close a board, with "Marked done · Undo" ("Board closed · Undo") at the
+ * bottom while the close waits to be sent.
+ */
+export function closeWithUndo(threadId: string): void {
+  const noun = nounOf(threadId);
   const failed = (err: Error) => toast.error({ title: `Could not close the ${noun}`, description: err.message });
   let toastId = '';
   // Once the close is sent (the moment ran out, or the page went), Undo goes with it.
@@ -669,7 +680,7 @@ export function closeWithUndo(threadId: string, noun: 'thread' | 'board' = 'thre
   toastId = toast({
     title: noun === 'board' ? 'Board closed' : 'Marked done',
     // The sidebar shows open threads only: say where a done one is found again.
-    description: isPhone() ? 'Search finds it again' : '⌘K finds it again',
+    description: noun === 'board' ? 'Boards › Closed has it' : isPhone() ? 'Search finds it again' : '⌘K finds it again',
     duration: CLOSE_UNDO_MS,
     action: { label: 'Undo', onAction: undo },
     // Timed out (it pauses while hovered), or dismissed early with ×, Escape or a swipe: send the close.

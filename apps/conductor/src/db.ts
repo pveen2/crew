@@ -889,6 +889,10 @@ export class Store {
   recentDoneThreads(limit = 200): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
     return this.all('SELECT * FROM threads WHERE dm = 0 AND archived = 1 ORDER BY updated_at DESC LIMIT ?', limit).map(toThread);
   }
+  /** Every closed board, the most recently changed first (not cut off like the Done list). */
+  closedBoards(): Omit<Thread, 'roles' | 'statusText' | 'usage'>[] {
+    return this.all('SELECT * FROM threads WHERE dm = 0 AND board = 1 AND archived = 1 ORDER BY updated_at DESC').map(toThread);
+  }
 
   /**
    * Batched metadata lookup for a list of threads (used by GET /api/state): replaces
