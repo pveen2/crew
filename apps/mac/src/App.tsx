@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
-import { askOpenUrl, closeOpenTab, getState, isPhone, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
+import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
@@ -12,6 +12,9 @@ import { PaneErrorBoundary } from './components/PaneErrorBoundary';
 import { TeamView } from './components/TeamView';
 import { DocsView } from './components/DocsView';
 import { BoardsView } from './components/BoardsView';
+import { DesignsView } from './components/Designs';
+import { DesignCanvas, DesignMissing } from './components/DesignCanvas';
+import { loadDesign, useDesigns } from './designs';
 import { CreateView } from './components/Create';
 import { SettingsView } from './components/SettingsView';
 import { AllThreadsView, DoneView, NewThreadView, StartingThreadView } from './components/Screens';
@@ -218,6 +221,8 @@ export function App() {
           {view.name === 'done' && <DoneView />}
           {view.name === 'docs' && <DocsView />}
           {view.name === 'boards' && <BoardsView />}
+          {view.name === 'designs' && <DesignsView />}
+          {view.name === 'design' && <DesignRoute key={view.designId} designId={view.designId} />}
           {view.name === 'create' && <CreateView filter={view.filter} item={view.item} />}
           {view.name === 'all' && <AllThreadsView />}
           {view.name === 'team' && <TeamView />}
@@ -231,6 +236,27 @@ export function App() {
       </div>
     </div>
   );
+}
+
+/**
+ * A design's page: the design loads, then its thread, whose chat can slide out beside the artboard.
+ * A thread that cannot be loaded (gone, or not yours) leaves the artboard on its own.
+ */
+function DesignRoute({ designId }: { designId: string }) {
+  const design = useDesigns((s) => s.open[designId]);
+  const error = useDesigns((s) => s.errors[designId]);
+  const online = useApp((s) => s.connection === 'online');
+  useEffect(() => {
+    if (online) void loadDesign(designId);
+  }, [designId, online]);
+  const threadId = design?.threadId;
+  const threadError = useApp((s) => (threadId ? s.loadErrors[threadId] : undefined));
+  useEffect(() => {
+    if (threadId && online && !getState().details[threadId]) void loadThread(threadId);
+  }, [threadId, online]);
+  if (!design) return <DesignMissing error={error} />;
+  if (threadError) return <DesignCanvas design={design} chatShown onToggleChat={() => undefined} threadTitle={design.threadTitle} />;
+  return <ThreadView key={design.threadId} threadId={design.threadId} design={design} />;
 }
 
 /**

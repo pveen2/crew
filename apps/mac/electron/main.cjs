@@ -25,6 +25,7 @@ const { brotliDecompressSync, gunzipSync, inflateSync } = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const { createTeams } = require('./team.cjs');
 const { installRelease } = require('./self-update.cjs');
+const { renderDesignFrame } = require('./design-export.cjs');
 const { ensureAccess, accessToken, forgetAccess, loginEmail, resetAccess, signOut } = require('./access.cjs');
 const { createServer } = require('node:http');
 
@@ -603,6 +604,16 @@ ipcMain.handle('crew:close-window', (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
+// A design frame drawn for an export, offscreen at its own pixel size (design-export.cjs: the page
+// can show nothing but itself and the data: files inside it).
+ipcMain.handle('crew:render-design-frame', (event, html, width, height) => {
+  if (!fromAppFrame(event)) throw new Error('Not allowed');
+  const ok = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
+  if (typeof html !== 'string' || html.length > 80 * 1024 * 1024 || !ok(width, 4096) || !ok(height, 10000)) throw new Error('That frame cannot be exported.');
+  // One at a time (renderDesignFrame queues them): each is a full-size page.
+  return renderDesignFrame({ BrowserWindow, session }, html, width, height);
+});
+
 /** The browser tab's session: pages get no permissions (camera, notifications, location, …). */
 function hardenBrowserSession() {
   const ses = session.fromPartition(BROWSER_PARTITION);
@@ -734,6 +745,11 @@ function createWindow(openHash) {
   win.webContents.on('will-redirect', guard);
   win.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) return guard(e, e.url);
+    // A frame of a design (or anything else in an iframe) never shows a file of this Mac.
+    if (/^file:/i.test(e.url) && !isAppUrl(e.url)) {
+      e.preventDefault();
+      return;
+    }
     // A preview iframe is a srcdoc document. A link clicked inside it would load the page into
     // the frame, and most sites refuse to be framed, which leaves the preview blank.
     if (/^https?:/.test(e.url)) {

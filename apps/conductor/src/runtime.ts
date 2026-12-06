@@ -20,6 +20,7 @@ import type {
   DocResponse,
   DocStatus,
   DocSummary,
+  DesignSummary,
   SpendResponse,
   Engine,
   InboxItem,
@@ -42,7 +43,7 @@ import type {
   TurnStatus,
   Usage,
 } from '@crew/protocol';
-import { namePeople } from '@crew/protocol';
+import { designOutsideImages, namePeople } from '@crew/protocol';
 import { parseModel } from '@crew/sdk/define';
 import { connections } from './connections.ts';
 import { codexDenyPathsProblem } from './engines/codex.ts';
@@ -53,6 +54,11 @@ import { addUsage, engines, type EngineEvent, type McpServerSpec, type Steer } f
 import { LIST_PRICED_ENGINES, loadPrices, priceUsage } from './pricing.ts';
 import { Media } from './media.ts';
 import { CREATE_TOOLS, createToolClashes, runCreateTool, type ToolResult } from './create-tools.ts';
+import { Designs, DesignNotFoundError, parseDesignTitle } from './designs.ts';
+import { DESIGN_TOOLS, designGuide, designToolClashes, runDesignTool } from './design-tools.ts';
+import { renderQueued } from './design-render.ts';
+import { OutsideImageNames, WebImages } from './design-images.ts';
+import { loadDesignKit, type LoadedDesignKit } from '@crew/sdk/design-kit';
 import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
@@ -628,6 +634,12 @@ export class Runtime {
   readonly media: Media;
   /** References: live Shopify products and saved model sheets. */
   readonly references: References;
+  /** Designs: boards of HTML frames agents put up and the owner edits. */
+  readonly designs: Designs;
+  /** Images from the web designs draw, fetched a few at a time conductor-wide and kept a short while. */
+  readonly webImages = new WebImages();
+  /** Which images from the web each design draws, per state of the design. */
+  private readonly outsideNames = new OutsideImageNames();
 
   constructor(store: Store) {
     this.store = store;
@@ -650,6 +662,19 @@ export class Runtime {
       },
       resolveReferences: (modelIds, productIds, reserved, maxRefs) => this.references.resolveForGeneration(modelIds, productIds, reserved, maxRefs),
     });
+    this.designs = new Designs(store.db, {
+      broadcast: (msg) => this.broadcast(msg),
+      thread: (threadId) => {
+        const t = this.store.thread(threadId);
+        return t ? { title: t.title, createdBy: t.createdBy ?? null, people: this.store.peopleOfThread(threadId), left: this.store.leftOfThread(threadId) } : undefined;
+      },
+      kit: () => this.designKit().kit,
+    });
+  }
+
+  /** The team's design kit as it is now (its design/ folder; a new snapshot of the team brings a new kit). */
+  designKit(): LoadedDesignKit {
+    return loadDesignKit(TEAM_ROOT);
   }
 
   // -------------------------------------------------------------------------
@@ -2143,6 +2168,8 @@ export class Runtime {
           CREW_HAS_THEME: crew.config.code?.theme ? '1' : '0',
           CREW_HAS_MEDIA: create.hasMedia ? '1' : '0',
           CREW_HAS_VIDEO: create.hasVideo ? '1' : '0',
+          CREW_HAS_DESIGNS: this.designsFor(crew, agent, session) ? '1' : '0',
+          CREW_DESIGN_GUIDE: designGuide(this.designKit().kit),
           CREW_TOOL_FILES: JSON.stringify(agent.tools.map((t) => t.file)),
           CREW_SUBAGENTS: JSON.stringify(subagents),
         },
@@ -2313,6 +2340,7 @@ export class Runtime {
         benched: this.benchedIn(session.threadId),
         hasMedia: create.hasMedia,
         hasVideo: create.hasVideo,
+        hasDesigns: this.designsFor(crew, agent, session, true),
       });
       syncAttachments(session.threadId, session.workdir);
 
@@ -2570,6 +2598,14 @@ export class Runtime {
         return this.readArtifact(session, String(args.id ?? ''));
       case 'list_docs':
         return this.listDocs(session);
+      case 'list_designs':
+      case 'create_design':
+      case 'get_design':
+      case 'put_design_frames':
+      case 'delete_design_frames':
+      case 'render_design':
+        if (!this.designsFor(crew, agent, session)) throw new Error(`Unknown tool ${tool}`);
+        return this.designTool(session, agent, tool, args, signal);
       case 'theme_preview':
       case 'code_review':
       case 'open_pull_request':
@@ -3030,6 +3066,118 @@ export class Runtime {
       args,
       signal,
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Designs for agents (design-tools.ts)
+
+  /**
+   * Whether the agent gets Crew's design tools: none of its own tools/*.ts, nor (for a lead that
+   * delegates) a specialist's tool, has one of their names. The team's name wins.
+   */
+  private designsFor(crew: LoadedCrew, agent: LoadedAgent, session: SessionRow, warn = false): boolean {
+    const canDelegate = agent.isLead && session.depth === 0;
+    const benched = canDelegate ? this.benchedIn(session.threadId) : [];
+    const clashes = designToolClashes([
+      ...agent.tools.map((t) => t.name),
+      ...(canDelegate ? Object.values(crew.agents).filter((a) => !a.isLead && !benched.includes(a.name)).map((a) => subagentToolName(a.name)) : []),
+    ]);
+    if (clashes.length && warn) console.warn(`[designs] ${agent.name} has its own ${clashes.join(', ')}: Crew's design tools are off for this agent.`);
+    return !clashes.length;
+  }
+
+  /** `signal`: the agent went away; a render it started stops and its Chrome goes. */
+  private designTool(session: SessionRow, agent: LoadedAgent, tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+    const thread = this.store.thread(session.threadId);
+    const owner = thread?.createdBy ?? null;
+    return runDesignTool(
+      {
+        designs: this.designs,
+        kit: () => this.designKit(),
+        canSee: (threadId) => this.canSee(threadId, owner) && !this.isDm(threadId),
+        attachmentFile: (threadId, file) => this.attachmentFile(threadId, file),
+        saveAttachment: (threadId, name, data) => {
+          if (!/^[\w-]+$/.test(threadId) || !/^[\w][\w.-]*$/.test(name)) throw new Error('Bad attachment name');
+          const dir = join(paths.attachments, threadId);
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          const dest = join(dir, name);
+          if (!existsSync(dest)) writeFileSync(dest, data, { mode: 0o600 });
+          if (session.workdir) syncAttachments(threadId, session.workdir);
+          return `attachments/${name}`;
+        },
+        // An agent without web access gets no images from the web in its renders either: a link in a
+        // frame would otherwise have the conductor fetch it for the agent (and say what was asked).
+        render: (jobs, opts) => renderQueued(jobs, { ...opts, signal, web: agent.webAccess, fetchImage: (url, signal, budget) => this.webImages.get(url, { signal, budget, wait: true }) }),
+        webAccess: agent.webAccess,
+        announce: (design, frames) => {
+          this.emit(session, this.running.get(session.id)?.turnId ?? null, { type: 'design', designId: design.id, title: design.title, frames });
+        },
+      },
+      { threadId: session.threadId, workdir: session.workdir, canReadDrafts: agent.permissions === 'draft' },
+      tool,
+      args,
+    );
+  }
+
+  /** The owner makes a design from the app: in a thread they can see, or in a new thread of its own. */
+  async createDesign(title: unknown, threadId: string | undefined, by: string | null): Promise<DesignSummary> {
+    if (threadId) {
+      if (!this.store.thread(threadId) || !this.canSee(threadId, by) || this.isDm(threadId)) throw new DesignNotFoundError('No such thread');
+      return this.designs.create(title, threadId);
+    }
+    // Checked before the thread is made, so a bad title leaves no empty thread behind.
+    const name = parseDesignTitle(title);
+    const crew = await loadCrew();
+    const now = Date.now();
+    const newThread = newId('t');
+    const createdBy = by?.toLowerCase() ?? null;
+    const threadTitle = Array.from(name).slice(0, 64).join('').trimEnd();
+    this.store.insertThread({ id: newThread, title: threadTitle, status: 'idle', rootSessionId: 'pending', createdAt: now, updatedAt: now, archived: false, benched: [], createdBy });
+    const root = this.createSession(crew, newThread, crew.lead, null);
+    this.store.db.prepare('UPDATE threads SET root_session_id = ? WHERE id = ?').run(root.id, newThread);
+    this.broadcast({ kind: 'thread', thread: this.withMeta(this.store.thread(newThread)!) });
+    return this.designs.create(name, newThread);
+  }
+
+  /**
+   * One frame of a design as a full-size PNG (headless Chrome), for the owner: with its images from
+   * the web (the owner is not the one an agent's webAccess restricts; the app shows those images on
+   * the artboard too). `signal`: whoever asked went away.
+   */
+  async designFramePng(designId: string, key: string, signal?: AbortSignal): Promise<Buffer | undefined> {
+    const frame = this.designs.frame(designId, key);
+    if (!frame) return undefined;
+    const loaded = this.designKit();
+    const { shots } = await renderQueued([{ frame }], {
+      kit: loaded.kit,
+      signal,
+      web: true,
+      fetchImage: (url, signal, budget) => this.webImages.get(url, { signal, budget, wait: true }),
+      file: (ref) => {
+        const [top, ...rest] = ref.split('/');
+        return top === 'assets' ? this.designs.assetFile(designId, rest.join('/')) : loaded.file(rest.join('/'));
+      },
+    });
+    return shots[0];
+  }
+
+  /**
+   * An image from the web that a design's frames (or the kit) draw, fetched here with the renderer's
+   * checks (public address, pinned, really an image, capped): what the app's export puts inside the
+   * page, so an export shows what the artboard shows without its window reaching the network.
+   * Undefined for a url the design does not name.
+   */
+  async designOutsideImage(designId: string, url: string, signal?: AbortSignal): Promise<{ mime: string; data: Buffer } | undefined> {
+    const summary = this.designs.summary(designId);
+    if (!summary) return undefined;
+    const kit = this.designKit().kit;
+    // The design's frames are read and searched once per change of the design, not once per image asked for.
+    const named = this.outsideNames.has(designId, `${summary.updatedAt}|${kit.version}`, url, () => {
+      const design = this.designs.get(designId);
+      return design ? [...design.frames.flatMap((f) => designOutsideImages(f.html)), ...designOutsideImages(kit.css, 'css')] : [];
+    });
+    if (!named) return undefined;
+    return this.webImages.get(url, { signal });
   }
 
   // -------------------------------------------------------------------------

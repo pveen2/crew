@@ -26,10 +26,10 @@ export function createToolClashes(toolNames: readonly string[]): string[] {
 }
 
 /** Images bigger than this are not sent inline (model APIs cap an image at about 5 MB of base64). */
-const MAX_INLINE_IMAGE_BYTES = 3.5 * 1024 * 1024;
+export const MAX_INLINE_IMAGE_BYTES = 3.5 * 1024 * 1024;
 /** At most this many images, and bytes, inline in one answer. */
-const MAX_INLINE_IMAGES = 4;
-const MAX_INLINE_TOTAL_BYTES = 10 * 1024 * 1024;
+export const MAX_INLINE_IMAGES = 4;
+export const MAX_INLINE_TOTAL_BYTES = 10 * 1024 * 1024;
 /** One image an agent works from (as Create allows). */
 const MAX_REF_BYTES = 10 * 1024 * 1024;
 /** All the images of one request together (as Create allows: Google takes up to 20 MB). */
@@ -272,7 +272,7 @@ export function checkImageRef(deps: CreateToolDeps, ctx: CreateToolContext, raw:
  * to that same file: a folder on the way swapped for a link is caught. Node has no openat, so this
  * narrows the window between check and open rather than closing it.
  */
-function openDraft(ctx: CreateToolContext, rel: string, value: string): { fd: number; size: number; name: string } {
+export function openDraft(ctx: Pick<CreateToolContext, 'workdir'>, rel: string, value: string): { fd: number; size: number; name: string } {
   let draftsDir: string;
   let target: string;
   let checked: ReturnType<typeof lstatSync>;
@@ -315,7 +315,7 @@ function openDraft(ctx: CreateToolContext, rel: string, value: string): { fd: nu
 }
 
 /** Up to `length` bytes from the start of an open file. */
-function readFrom(fd: number, length: number): Buffer {
+export function readFrom(fd: number, length: number): Buffer {
   const buf = Buffer.alloc(length);
   let got = 0;
   while (got < length) {

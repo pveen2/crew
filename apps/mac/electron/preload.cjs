@@ -71,4 +71,6 @@ contextBridge.exposeInMainWorld('crewHost', {
     return () => ipcRenderer.removeListener('crew:close-tab', listener);
   },
   closeWindow: () => ipcRenderer.invoke('crew:close-window'),
+  /** A design frame's page drawn offscreen at its real size: PNG bytes (main.cjs). */
+  renderDesignFrame: (html, width, height) => ipcRenderer.invoke('crew:render-design-frame', html, width, height),
 });

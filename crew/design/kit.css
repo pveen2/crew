@@ -1,0 +1,40 @@
+/*
+ * The team's design kit: every design frame is drawn with this. Crew reads the text
+ * toolbar from it: --font-<name> (fonts), --type-<pixels> (sizes) and --color-<name>
+ * with a hex value (colours). url(...)s are relative to this folder; frames name
+ * these files kit/<file>, e.g. <img src="kit/logo.svg">. Put font files here too
+ * (fonts/brand.woff2) with an @font-face rule. kit.json can list the toolbar's
+ * choices exactly instead (a font with its style and weight too), and holds the
+ * column grid the owner can show over frames (the Grid toggle).
+ */
+:root {
+  --font-sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-serif: Georgia, "Times New Roman", serif;
+
+  --color-ink: #16161d;
+  --color-paper: #f6f3ec;
+  --color-white: #ffffff;
+  --color-clay: #c8553d;
+  --color-moss: #4f6d4a;
+  --color-sky: #bcd3e6;
+
+  --type-14: 14px;
+  --type-18: 18px;
+  --type-24: 24px;
+  --type-32: 32px;
+  --type-48: 48px;
+  --type-64: 64px;
+  --type-96: 96px;
+  --type-144: 144px;
+}
+
+body {
+  font-family: var(--font-sans);
+  color: var(--color-ink);
+  line-height: 1.15;
+}
+
+h1, h2, p { margin: 0; }
+em { font-family: var(--font-serif); font-style: italic; font-weight: 400; }
+
+.logo { width: 160px; height: auto; background: url("logo.svg") no-repeat center / contain; aspect-ratio: 4 / 1; }

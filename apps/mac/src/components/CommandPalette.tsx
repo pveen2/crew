@@ -8,9 +8,11 @@ import { askNotificationPermission, notificationPermission } from '../notify';
 import { dmName, getSelectedListRow, isMine, loadDocs, loadedThreads, navigate, openDoc, openShareDialog, personName, searchMessages, setNotify, setShowSpend, setTheme, useApp, type Theme } from '../store';
 import { RoleFace, age, closeWithUndo, leave, reopen, roleLabel, useRoleLabels } from './common';
 import { pinCount } from './Boards';
+import { designList, frameCount, loadDesigns, useDesigns } from '../designs';
+import { designsBeforeThreads } from '../design-canvas';
 
 /** With nothing typed: the most recent few of each kind, so the list stays short. */
-const RECENT = { threads: 6, boards: 4, docs: 4, done: 0 };
+const RECENT = { threads: 6, boards: 4, designs: 4, docs: 4, done: 0 };
 
 interface Entry {
   value: string;
@@ -35,7 +37,11 @@ const SHORTCUTS: { keys: string; label: string; where?: string; teamOnly?: boole
   { keys: '⌘⇧N', label: 'New message', where: 'On a team server', teamOnly: true },
   { keys: '⌘⇧D', label: 'Mark thread done, or reopen it', where: 'In a thread, or on a row in All threads or Done' },
   { keys: '↑ ↓', label: 'Move between threads', where: 'In All threads or Done (J and K too)' },
-  { keys: '⌘J', label: 'Show or hide the chat beside a doc or board', where: 'With a doc or board open' },
+  { keys: '⌘J', label: 'Show or hide the chat beside a doc, board or design', where: 'With a doc, board or design open' },
+  { keys: '⌘Z / ⇧⌘Z', label: 'Undo or redo a move or edit', where: 'In a design' },
+  { keys: '⇧1 / ⇧2', label: 'Zoom to fit, zoom to the selection', where: 'In a design' },
+  { keys: '⌘D', label: 'Duplicate the selected frames', where: 'In a design' },
+  { keys: 'Space + drag', label: 'Pan the artboard', where: 'In a design' },
   { keys: '⌘⇧C', label: 'Add a note on selected text or page', where: 'In a doc or browser tab' },
   { keys: '[ ]', label: 'Previous or next note', where: 'With notes in a doc or browser tab' },
   { keys: '⌘T', label: 'New browser tab', where: 'With a doc open (Mac app)' },
@@ -152,6 +158,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const closing = useApp((s) => s.closing);
   const done = useApp((s) => s.done);
   const docs = useApp((s) => s.docs);
+  const designs = useDesigns((s) => s.list);
   const roles = useApp((s) => s.roles);
   const dms = useApp((s) => s.dms);
   const me = useApp((s) => s.me);
@@ -168,6 +175,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     setPage('search');
     // Docs made since the app connected.
     void loadDocs().catch(() => undefined);
+    void loadDesigns();
   }, [open]);
 
   // Back from the shortcuts page: typing goes to search again.
@@ -232,6 +240,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           ]
         : []),
     ]);
+    const designEntries: Entry[] = cut(designList(designs), RECENT.designs).map((d) => ({
+      value: `design:${d.id}`,
+      label: d.title,
+      keywords: ['design', 'frames', 'ads', d.threadTitle],
+      icon: icon('frame'),
+      meta: frameCount(d.frameCount),
+      run: () => navigate({ name: 'design', designId: d.id }),
+    }));
     const docEntries: Entry[] = cut(
       // Archived ones too (removed from the Docs page): they still open in their thread. With nothing
       // typed, a thread's versions under one title are one row, the newest, as on the Docs page.
@@ -353,6 +369,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(Object.keys(done).length ? [{ value: 'go:done', label: 'Done threads', keywords: ['closed', 'archive'], icon: icon('checkCircle'), run: () => navigate({ name: 'done' }) }] : []),
       { value: 'go:boards', label: 'Boards', keywords: ['moodboards', 'pins', 'images'], icon: icon('pin'), run: () => navigate({ name: 'boards' }) },
       { value: 'go:create', label: 'Create', keywords: ['generate', 'images', 'video', 'make an image'], icon: icon('sparkle'), run: () => navigate({ name: 'create' }) },
+      { value: 'go:designs', label: 'Designs', keywords: ['frames', 'ads', 'artboard', 'mockups'], icon: icon('frame'), run: () => navigate({ name: 'designs' }) },
       { value: 'go:docs', label: 'Docs', keywords: ['documents', 'pages', 'gallery', 'artifacts', 'reports'], icon: icon('gallery'), run: () => navigate({ name: 'docs' }) },
       { value: 'go:team', label: 'Team', keywords: ['agents', 'approved docs'], icon: icon('agents'), run: () => navigate({ name: 'team' }) },
       { value: 'go:settings', label: 'Settings', keywords: ['spend', 'update', 'connections'], icon: icon('settings'), keys: '⌘,', run: () => navigate({ name: 'settings' }) },
@@ -438,6 +455,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const settings = { label: 'Settings', entries: named };
     // A setting named in its own words ("spend", "dark") comes first, so Enter flips it, not Go to → Settings.
     const settingNamed = named.some((e) => words.every((w) => w.length >= 3 && fold(e.label).split(/\s+/).some((x) => x.startsWith(w))));
+    // A design named better than any thread (or a design and its own thread under one title): Enter opens the design.
+    const designsFirst =
+      typed &&
+      designsBeforeThreads(
+        designList(designs),
+        openAll.filter((t) => !t.board),
+        (title) => wordsFilter({ value: title, label: title }, query),
+      );
     return (built.current = [
       ...(settingNamed ? [settings] : []),
       // On a list, typing a screen's name ("done") goes there first, before the row's "Mark done". In a
@@ -445,8 +470,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       ...(goNamed && view.name !== 'thread' ? [go] : []),
       ...(hereEntries.length ? [{ label: view.name === 'thread' ? (here?.board ? 'This board' : 'This thread') : 'Selected thread', entries: hereEntries }] : []),
       ...(goNamed && view.name === 'thread' ? [go] : []),
+      ...(designsFirst ? [{ label: 'Designs', entries: designEntries }] : []),
       { label: 'Threads', entries: threadEntries },
       { label: 'Boards', entries: boardEntries },
+      ...(designsFirst ? [] : [{ label: 'Designs', entries: designEntries }]),
       { label: 'Docs', entries: docEntries },
       { label: 'Done', entries: doneEntries },
       { label: 'Agents', entries: agentEntries },
@@ -463,7 +490,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       .map((g) => (typed ? { ...g, entries: rankWithin(g.entries, query) } : g))
       .filter((g) => g.entries.length));
     // `open`: the row selected in a list is read when search opens.
-  }, [open, query, threads, done, docs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
+  }, [open, query, threads, done, docs, designs, roles, dms, me, people, hits, labels, view, sharing, shares, details, closing, showSpend, theme, notify]);
 
   const run = (value: string) => {
     const entry = groups.flatMap((g) => g.entries).find((e) => e.value === value);

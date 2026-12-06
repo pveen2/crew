@@ -96,6 +96,7 @@ agent/                         the lead: owns every thread
     agent.ts                   defineAgent({ description, model: 'codex/gpt-6.2-sol@medium' })
     connections/shopify.ts     export default shopifyConnection({ store })
 lib/                           shared: rules.md, brand/, skills/
+design/                        the design kit: kit.css, kit.json, fonts and logos
 ```
 
 A minimal specialist:
@@ -139,6 +140,46 @@ The rules:
 wait for approval), a guarded headless **browser**, **X search**, **Studio**
 uploads, **Meta ads**, **DataForSEO** and **Google Search Console**. Details,
 sign-in and limits: [docs/connections.md](docs/connections.md).
+
+### Designs
+
+Agents design in Crew: ads in story and feed formats, posters, page mockups.
+A design is a board of fixed-size HTML frames that belongs to a thread. The
+agent puts frames on it with `put_design_frames`, looks at them with
+`render_design` (headless Chrome, `CREW_CHROME_PATH` if it is not found), and
+reads your edits back with `get_design`. You see every frame live in the
+thread and under **Designs**, move them around, change their text and export
+PNGs. Images from the web a frame shows are fetched by the Crew server, with
+its address checks, for the artboard, exports and renders alike: opening a
+design never has your Mac ask for an address an agent chose.
+
+Every frame is drawn with the team's design kit, the `design/` folder next to
+`crew.config.ts`:
+
+- `design/kit.css`: `@font-face` rules, custom properties and base styles.
+  `url(...)`s are relative to `design/`; frames name those files `kit/<file>`.
+- The text toolbar comes from the custom properties: `--font-<name>` (fonts),
+  `--type-<pixels>` (sizes) and `--color-<name>: #rrggbb` (colours). Or list
+  the choices exactly in `design/kit.json`:
+  `{ "fonts": [{ "label", "value" }], "sizes": [...], "colors": [{ "label", "value", "hex" }] }`.
+- A font can carry its face: `{ "label", "value", "style": "italic", "weight": 300 }`.
+  The toolbar sets family, style and weight together and recognises a font by
+  all three, so a serif that only comes as an italic at 300 stays that face.
+  Left out, they are taken from the family's `@font-face` rule when it has
+  exactly one.
+- The column grid, in `design/kit.json` too:
+  `"grid": { "color": "#rrggbb", "breakpoints": [{ "minWidth", "columns", "gutter", "margin" }] }`
+  (pixels; a frame uses the last breakpoint its width reaches). **Grid** (or
+  G) on the artboard shows it over every frame; it is never in an export or a
+  render, and agents are told its columns per width.
+- The fonts and logos it names, in `design/` too.
+
+Without a `design/` folder Crew uses a plain kit: system fonts, a few neutral
+colours, a size scale and a 12-column grid. `crew/design/` is a small example.
+
+`get_design` with `saveTo` writes each frame as a page in the agent's
+`drafts/`; `keys` limits it (or the html it returns) to some frames, and only
+those count as read when the agent puts frames back over your edits.
 
 ## Safe by default
 
@@ -198,8 +239,9 @@ docs/              engines, security, connections, server setup
 - `CREW_HOME`: moves all Crew data (default `~/.crew`).
 - `CREW_STEERING=off`: messages wait for the turn to end instead of steering it.
 - `SHOPIFY_STORE`: overrides the team's store.
+- `CREW_CHROME_PATH`: the Chrome or Chromium that renders design frames.
 
-Everything lives in `~/.crew`: `crew.db` (threads, turns, events), `sessions/`,
+Everything lives in `~/.crew`: `crew.db` (threads, turns, events), `designs/`, `sessions/`,
 `engines/` (sign-ins), `teams/`, `logs/`. After a crash or restart, interrupted
 threads show under **Needs you** with Resume.
 

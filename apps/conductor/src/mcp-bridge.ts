@@ -7,6 +7,8 @@
 //   show_preview(title, artifactId | content)   show a document to the owner
 //   save_artifact(title, content)   optional: store long work, get an id back
 //   read_artifact(id)               read an artifact from this thread
+//   list_designs, create_design, get_design, put_design_frames, delete_design_frames, render_design
+//                                   designs of HTML frames the owner sees live (design-tools.ts)
 //   theme_preview()                 permissions 'code': push repo/ to the store's development theme
 //   code_review(focus?)             permissions 'code': a reviewer from another vendor checks the branch
 //   open_pull_request(title, body)  permissions 'code': commit, push the branch, open or update its PR
@@ -39,6 +41,9 @@ const CAN_CODE = process.env.CREW_CAN_CODE === '1';
 const HAS_THEME = process.env.CREW_HAS_THEME === '1';
 const HAS_MEDIA = process.env.CREW_HAS_MEDIA === '1';
 const HAS_VIDEO = process.env.CREW_HAS_VIDEO === '1';
+/** Crew's design tools, and how to write a frame with this team's kit. */
+const HAS_DESIGNS = process.env.CREW_HAS_DESIGNS === '1';
+const DESIGN_GUIDE = process.env.CREW_DESIGN_GUIDE ?? '';
 // Team tools may import Crew's packages without their repo installing them.
 resolveTeamImportsFrom(import.meta.url);
 
@@ -328,6 +333,103 @@ if (HAS_MEDIA) {
       annotations: local,
     },
     forward('inspect_media'),
+  );
+}
+
+if (HAS_DESIGNS) {
+  const designRef = z.string().min(1).max(200).describe('The design: its id from list_designs.');
+  const frameKey = z.string().regex(/^[a-z0-9][a-z0-9-]*$/).max(80).describe('Stable id of the frame inside the design, e.g. "spring-story".');
+  registerUnlessTeamHas(
+    'list_designs',
+    {
+      description: "List designs: this thread's first, then the team's others, with their ids and frame counts.",
+      inputSchema: {},
+      annotations: local,
+    },
+    forward('list_designs'),
+  );
+  registerUnlessTeamHas(
+    'create_design',
+    {
+      description: `Make an empty design in this thread and get its id. The owner sees it in this thread and in Designs. ${DESIGN_GUIDE}`,
+      inputSchema: { title: z.string().min(1).max(120).describe('e.g. "Spring launch ads".') },
+      annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: false },
+    },
+    forward('create_design'),
+  );
+  registerUnlessTeamHas(
+    'get_design',
+    {
+      description:
+        "Get a design's frames with their html and who last changed them (updatedBy \"owner\": the owner's edits). Read it before you change frames, so you build on the owner's edits instead of overwriting them. " +
+        'With saveTo (a folder in drafts/), each frame is written there as a page that opens on its own (with kit/ and assets/ beside it) instead of returning html: edit those files, then put them back with put_design_frames { file }. ' +
+        'saveTo overwrites what is already in that folder under the same names (<key>.html for each frame, kit/, assets/): save to a new folder to keep earlier pages. ' +
+        'With keys, only those frames are given (or saved), and only they count as read: put_design_frames still asks you to read any other frame the owner edited before you change it.',
+      inputSchema: {
+        design: designRef,
+        saveTo: z.string().max(300).optional().describe('A folder in drafts/, e.g. "drafts/spring-ads". Overwrites pages of the same name there. Only for agents with a drafts/ folder.'),
+        keys: z.array(frameKey).min(1).max(200).optional().describe('Only these frames. Default: every frame.'),
+      },
+      // Not read-only: with saveTo it writes, and overwrites, files in drafts/.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    forward('get_design'),
+  );
+  registerUnlessTeamHas(
+    'put_design_frames',
+    {
+      description:
+        'Add frames to a design, or replace frames with the same key (a replaced frame keeps its place on the board, a new one goes at the end of its row). The owner sees the change live. ' +
+        'Each frame is html (body content only) or a file: a page in drafts/ (a whole document is fine: its <style> blocks and body are kept, scripts and the kit stylesheet link dropped). ' +
+        'Images the html names by a path in drafts/ or attachments/ are stored with the design automatically; https images stay links. ' +
+        'Without design, pass a title to make a new design in this thread. Refuses to overwrite a frame the owner edited since you last read it: get_design first. ' +
+        DESIGN_GUIDE,
+      inputSchema: {
+        design: designRef.optional(),
+        title: z.string().min(1).max(120).optional().describe('Make a new design with this title (when no design is given).'),
+        frames: z
+          .array(
+            z.object({
+              key: frameKey.optional().describe('Required unless the file is a page get_design saved.'),
+              row: z.string().min(1).max(80).optional().describe('Row label; frames with the same row line up, e.g. "Story 1080×1920".'),
+              title: z.string().min(1).max(120).optional().describe('Defaults to the page <title>.'),
+              width: z.number().int().min(64).max(4096).optional(),
+              height: z.number().int().min(64).max(10000).optional().describe('A page mockup is one long frame.'),
+              html: z.string().max(200000).optional().describe('Body content: a <style> block, then the markup.'),
+              file: z.string().max(300).optional().describe('A page in drafts/, e.g. "drafts/spring-ads/story.html", instead of html.'),
+            }),
+          )
+          .min(1)
+          .max(30),
+      },
+      annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true },
+    },
+    forward('put_design_frames'),
+  );
+  registerUnlessTeamHas(
+    'delete_design_frames',
+    {
+      description: 'Take frames off a design by key.',
+      inputSchema: { design: designRef, keys: z.array(frameKey).min(1).max(120) },
+      annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    forward('delete_design_frames'),
+  );
+  registerUnlessTeamHas(
+    'render_design',
+    {
+      description:
+        "Render frames to images at their exact size with the kit's fonts, and look at them (up to 4 shown inline; big frames shown smaller). Full-size PNGs are saved in attachments/. " +
+        'Check every frame you made this way before you say it is done; render again only the frames you fixed.',
+      inputSchema: {
+        design: designRef,
+        keys: z.array(frameKey).min(1).max(8).optional().describe('Default: every frame (at most 8).'),
+      },
+      // Not read-only: it saves PNGs in attachments/. Open world: with web access it fetches the
+      // frames' images from the web. Saving the same render again writes the same file.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    forward('render_design'),
   );
 }
 

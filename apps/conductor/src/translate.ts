@@ -30,6 +30,8 @@ export interface TranslateOptions {
   hasMedia?: boolean;
   /** Built-in Create video generation is configured on this server. */
   hasVideo?: boolean;
+  /** Crew's design tools (off when the team has its own tools of those names). */
+  hasDesigns?: boolean;
 }
 
 export interface CrewToolInfo {
@@ -45,7 +47,7 @@ export function crewTools(
   agent: LoadedAgent,
   canDelegate: boolean,
   benched: string[] = [],
-  opts: { hasMedia?: boolean; hasVideo?: boolean } = {},
+  opts: { hasMedia?: boolean; hasVideo?: boolean; hasDesigns?: boolean } = {},
 ): CrewToolInfo[] {
   const tools: CrewToolInfo[] = [];
   if (canDelegate) {
@@ -71,6 +73,14 @@ export function crewTools(
         : "Make variations or a 4K upscale from an existing Crew Create image.",
     });
     tools.push({ name: 'inspect_media', description: 'Inspect an existing Crew Create image inline by id.' });
+  }
+  if (opts.hasDesigns !== false) {
+    tools.push({ name: 'list_designs', description: "List the designs in this thread and the team's others." });
+    tools.push({ name: 'create_design', description: 'Make a design in this thread: a board of fixed-size HTML frames (ads, posters, page mockups) the owner sees live.' });
+    tools.push({ name: 'get_design', description: "Read a design's frames with the owner's edits, or save them as pages in drafts/." });
+    tools.push({ name: 'put_design_frames', description: 'Add frames to a design or replace them by key, from html or from pages in drafts/.' });
+    tools.push({ name: 'delete_design_frames', description: 'Take frames off a design.' });
+    tools.push({ name: 'render_design', description: 'Render frames to PNG and look at them.' });
   }
   if (agent.permissions === 'code') {
     if (crew.config.code?.theme) tools.push({ name: 'theme_preview', description: "Push your checkout's theme to the store's development theme and get the preview and theme editor links, on the page you name." });
@@ -200,6 +210,16 @@ export function instructionsMarkdown(opts: TranslateOptions): string {
       '- What you make shows up in this chat as it finishes, where the owner can open, pin and save it, and it is copied to your `attachments/` folder. ' +
         'So do not paste links or file paths in your reply: say in a sentence or two what you made and what to check. ' +
         'Each call spends money and asks the owner first (unless they allowed it for this thread), so make what was asked (one image unless they want more) and do not retry a call the owner denied.',
+    );
+  }
+  if (opts.hasDesigns) {
+    parts.push(
+      '- Designs (ads, posters, social formats, page mockups) are made here, in Crew: `create_design`, then `put_design_frames` with one frame per format, `render_design` to look at them, ' +
+        '`get_design` to read the owner\'s edits before you change a frame. The owner sees every frame live in this thread and in Designs, moves and edits them there, and exports them. ' +
+        (opts.agent.permissions === 'draft'
+          ? 'Work in files: draft each frame as a page in drafts/ and put it with `file`; `get_design` with `saveTo` writes the current frames there. '
+          : '') +
+        'Do not send the owner to another design tool.',
     );
   }
   const conns = Object.entries(agent.connections);

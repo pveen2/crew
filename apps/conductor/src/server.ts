@@ -3,8 +3,9 @@
 // token instead.
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { DESIGN_LIMITS } from '@crew/protocol';
 import type { ClientMessage, CreateBoardRequest, CreateModelReferenceRequest, CreateThreadRequest, DeriveMediaRequest, GenerateImagesRequest, MediaListResponse, MediaRef, PinRequest, PinSource, SendDmRequest, SendMessageRequest, ServerMessage } from '@crew/protocol';
 import { MediaError } from '@crew/kit/media';
 import { MAX_PIN_BYTES, MAX_VIDEO_PIN_BYTES, PIN_TYPES, normalizeMediaMime, type Runtime } from './runtime.ts';
@@ -12,6 +13,9 @@ import { connections, signIn } from './connections.ts';
 import { accessEmail, accessEnabled, accessExpiry } from './access.ts';
 import { cancelLogin, loginInput, loginState } from './server-login.ts';
 import { PUBLIC_WEB_FILES, serveWeb } from './web.ts';
+import { DesignConflictError, DesignInputError, DesignNotFoundError } from './designs.ts';
+import { RenderBusyError, WebImageError } from './design-render.ts';
+import { WebImageBusyError } from './design-images.ts';
 
 /** A conductor on a (Linux) server rather than someone's Mac. */
 const onServer = process.platform !== 'darwin';
@@ -33,6 +37,13 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
     if (data.length > 60_000_000) throw new Error('Request too large');
   }
   return (data ? JSON.parse(data) : {}) as T;
+}
+
+/** A JSON object from the body, for the design routes: anything else (null, a list, a number) is the caller's mistake (400). */
+async function readDesignJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readJson<unknown>(req);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DesignInputError('Send a JSON object.');
+  return body as Record<string, unknown>;
 }
 
 async function readBinary(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -83,9 +94,9 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: { mime: stri
   res.end(file.data);
 }
 
-function send(res: ServerResponse, status: number, body: unknown): void {
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   if (res.writableEnded) return;
-  res.writeHead(status, { 'content-type': 'application/json' });
+  res.writeHead(status, { ...headers, 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
 }
 
@@ -104,6 +115,8 @@ function threadOf(msg: ServerMessage): string | null {
       return msg.item.threadId;
     case 'doc':
       return msg.doc.threadId;
+    case 'design':
+      return msg.design.threadId;
     case 'presence':
     case 'draft':
       return msg.threadId;
@@ -144,7 +157,7 @@ function corsHeaders(res: ServerResponse): void {
   // The app renderer may be served from the Vite dev server in development.
   res.setHeader('access-control-allow-origin', '*');
   res.setHeader('access-control-allow-headers', 'authorization, content-type');
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
 }
 
 export function startServer(runtime: Runtime, opts: { port: number; token: string }) {
@@ -629,6 +642,139 @@ export function startServer(runtime: Runtime, opts: { port: number; token: strin
           if (!runtime.doc(id)) return send(res, 404, { error: 'No such doc' });
           const thread = (body as { thread?: unknown }).thread === true;
           return send(res, 200, runtime.setDocArchived(id, archived, thread));
+        }
+      }
+
+      // Designs (the Designs tab). A design is seen by whoever sees its thread.
+      //   GET    /api/designs[?archived=1]                    DesignListResponse
+      //   POST   /api/designs { title, threadId? }            DesignSummary (without a thread: a new thread of its own)
+      //   GET    /api/designs/<id>[?frames=a,b]               DesignResponse (frames with html, or only those, and the kit)
+      //   PATCH  /api/designs/<id> { title?, archived? }      DesignSummary
+      //   DELETE /api/designs/<id>                            { ok: true }
+      //   PATCH  /api/designs/<id>/frames { frames: [...] }   DesignResponse; 409 { error, frame } on a stale baseUpdatedAt
+      //   DELETE /api/designs/<id>/frames/<key>               DesignResponse
+      //   POST   /api/designs/<id>/frames/<key>/duplicate     DuplicateDesignFrameResponse
+      //   GET    /api/designs/<id>/frames/<key>.png           the frame rendered at full size
+      //   POST   /api/designs/<id>/assets?name=<file>         DesignAssetResponse (the image as the body)
+      //   GET    /api/designs/<id>/assets/<file>              an image stored with the design
+      //   GET    /api/designs/<id>/kit/<file…>                a file of the team's kit (also /api/design-kit/<file…>)
+      //   GET    /api/designs/<id>/image?url=<https url>      an image from the web the design draws (for an export)
+      if (a === 'designs' || a === 'design-kit') {
+        try {
+          const designs = runtime.designs;
+          const tail = parts.slice(2).map((p) => decodeURIComponent(p));
+          const kitFile = (name: string) => {
+            const loaded = runtime.designKit();
+            const file = loaded.file(name);
+            if (!file) return send(res, 404, { error: 'Not found' });
+            const etag = `"${loaded.kit.version}-${createHash('sha256').update(file.data).digest('hex').slice(0, 16)}"`;
+            const headers: Record<string, string> = { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' };
+            // A logo in svg must stay a picture: nothing in it runs, even opened on its own.
+            if (file.mime.startsWith('image/svg')) headers['content-security-policy'] = "default-src 'none'; style-src 'unsafe-inline'";
+            if (req.headers['if-none-match'] === etag) {
+              res.writeHead(304, headers).end();
+              return;
+            }
+            res.writeHead(200, { ...headers, 'content-type': file.mime, 'content-length': String(file.data.length) });
+            res.end(file.data);
+          };
+          if (a === 'design-kit') {
+            if (req.method === 'GET' && tail.length) return kitFile(tail.join('/'));
+            return send(res, 404, { error: 'Not found' });
+          }
+          if (!id) {
+            if (req.method === 'GET') {
+              const archived = url.searchParams.get('archived') === '1';
+              return send(res, 200, { designs: designs.list({ archived }).filter((d) => runtime.canSee(d.threadId, email)) });
+            }
+            if (req.method === 'POST') {
+              const body = await readDesignJson(req);
+              const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
+              return send(res, 200, await runtime.createDesign(body.title, threadId, email));
+            }
+            return send(res, 404, { error: 'Not found' });
+          }
+          const threadId = designs.threadOf(id);
+          if (!threadId || !runtime.canSee(threadId, email)) return send(res, 404, { error: 'No such design' });
+          const [, rest0, rest1, rest2] = tail;
+          if (!rest0) {
+            if (req.method === 'GET') {
+              const keys = url.searchParams.get('frames');
+              return send(res, 200, designs.get(id, keys === null ? {} : { keys: keys.split(',').filter(Boolean) }));
+            }
+            if (req.method === 'PATCH') return send(res, 200, designs.update(id, await readDesignJson(req)));
+            if (req.method === 'DELETE') {
+              designs.remove(id);
+              return send(res, 200, { ok: true });
+            }
+          }
+          if (rest0 === 'frames') {
+            if (req.method === 'PATCH' && !rest1) return send(res, 200, designs.ownerEdit(id, await readDesignJson(req)));
+            if (req.method === 'DELETE' && rest1 && !rest2) return send(res, 200, designs.deleteFrames(id, [rest1]));
+            if (req.method === 'POST' && rest1 && rest2 === 'duplicate' && tail.length === 4) {
+              const { design, key } = designs.duplicateFrame(id, rest1);
+              return send(res, 200, { ...design, key });
+            }
+            if (req.method === 'GET' && rest1?.endsWith('.png') && !rest2) {
+              // The app moved on before the render finished: its Chrome stops rather than finish for no one.
+              const gone = new AbortController();
+              res.on('close', () => {
+                if (!res.writableEnded) gone.abort();
+              });
+              const png = await runtime.designFramePng(id, rest1.slice(0, -4), gone.signal);
+              if (!png) return send(res, 404, { error: 'No such frame' });
+              res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(png.length), 'cache-control': 'private, no-store' });
+              res.end(png);
+              return;
+            }
+          }
+          if (rest0 === 'assets') {
+            if (req.method === 'POST' && !rest1) {
+              const declared = Number(req.headers['content-length'] ?? 0);
+              if (Number.isFinite(declared) && declared > DESIGN_LIMITS.asset) return send(res, 400, { error: `That image is larger than ${DESIGN_LIMITS.asset / (1024 * 1024)} MB.` });
+              const data = await readBinary(req, DESIGN_LIMITS.asset);
+              return send(res, 200, designs.saveAsset(id, url.searchParams.get('name') ?? undefined, data));
+            }
+            if (req.method === 'GET' && rest1 && tail.length === 3) {
+              const file = designs.assetFile(id, rest1);
+              if (!file) return send(res, 404, { error: 'Not found' });
+              // The name carries a hash of the bytes: it never points at anything else.
+              sendMedia(req, res, file, { 'cache-control': 'private, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' });
+              return;
+            }
+          }
+          if (rest0 === 'kit' && req.method === 'GET' && tail.length > 2) return kitFile(tail.slice(2).join('/'));
+          // An image from the web that the design draws, fetched by the conductor with the renderer's
+          // checks: the app's export puts it inside the page instead of its window reaching the web.
+          if (rest0 === 'image' && req.method === 'GET' && tail.length === 2) {
+            const imageUrl = url.searchParams.get('url') ?? '';
+            const gone = new AbortController();
+            res.on('close', () => {
+              if (!res.writableEnded) gone.abort();
+            });
+            let image: { mime: string; data: Buffer } | undefined;
+            try {
+              image = await runtime.designOutsideImage(id, imageUrl, gone.signal);
+            } catch (err) {
+              // The app remembers only 422 (this image cannot be had: no use asking again soon); 503 and
+              // 502 it asks for again in a moment.
+              if (err instanceof WebImageBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '2' });
+              const permanent = err instanceof WebImageError && err.permanent;
+              return send(res, permanent ? 422 : 502, { error: `Could not get ${imageUrl}: ${(err as Error).message}` });
+            }
+            // Not (or no longer) drawn by the design: the next state of it may draw it again, so not permanent.
+            if (!image) return send(res, 404, { error: 'The design draws no such image.' });
+            res.writeHead(200, { 'content-type': image.mime, 'content-length': String(image.data.length), 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' });
+            res.end(image.data);
+            return;
+          }
+          return send(res, 404, { error: 'Not found' });
+        } catch (err) {
+          if (err instanceof DesignConflictError) return send(res, 409, { error: err.message, frame: err.frame });
+          if (err instanceof RenderBusyError) return send(res, 503, { error: err.message }, { 'retry-after': '2' });
+          if (err instanceof DesignNotFoundError) return send(res, 404, { error: err.message });
+          if (err instanceof DesignInputError || err instanceof SyntaxError || err instanceof URIError) return send(res, 400, { error: err.message });
+          throw err;
         }
       }
 

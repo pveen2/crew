@@ -203,6 +203,43 @@ CREATE TABLE IF NOT EXISTS dm_messages (
 );
 CREATE INDEX IF NOT EXISTS dm_messages_dm ON dm_messages(dm_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS dm_messages_client ON dm_messages(dm_id, by_email, client_id);
+
+-- Designs (designs.ts): boards of fixed-size HTML frames. Each belongs to a thread, and whoever sees
+-- the thread sees it. Threads are never deleted, so a design outlives a closed thread.
+CREATE TABLE IF NOT EXISTS designs (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  pushed_at INTEGER NOT NULL,
+  archived_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS designs_thread ON designs(thread_id);
+CREATE TABLE IF NOT EXISTS design_frames (
+  design_id TEXT NOT NULL REFERENCES designs(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  row_label TEXT NOT NULL,
+  title TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  x INTEGER NOT NULL,
+  y INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  html TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (design_id, key)
+);
+-- The html version of each frame a thread's agents last read or wrote: they may not overwrite
+-- an owner's edit they have not seen.
+CREATE TABLE IF NOT EXISTS design_seen (
+  design_id TEXT NOT NULL REFERENCES designs(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (design_id, thread_id, key)
+);
 `;
 
 type Row = Record<string, SQLInputValue>;
