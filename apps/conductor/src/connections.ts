@@ -21,6 +21,7 @@ const shopifyScopes = authScopes;
 interface Run {
   ok: boolean;
   out: string;
+  stdout: string;
   /** The command is not installed. */
   missing: boolean;
   timedOut: boolean;
@@ -46,6 +47,7 @@ function run(command: string, args: string[], env: Record<string, string> = {}, 
         const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
         resolve({
           ok: !e,
+          stdout,
           out: `${stdout ?? ''}${stderr ?? ''}`.trim(),
           missing: e?.code === 'ENOENT',
           timedOut: Boolean(e?.killed),
@@ -61,6 +63,23 @@ function common(r: Run, label: string): Check | null {
   if (r.missing) return { status: 'missing', detail: `${label} is not installed` };
   if (r.timedOut) return { status: 'unknown', detail: 'The check timed out' };
   return null;
+}
+
+/** Older CLIs return the data object directly. Current versions wrap it in data. */
+export function shopifyAccessStatus(stdout: string, store: string): Check {
+  try {
+    const response = JSON.parse(stdout);
+    const scopes: unknown = (response?.data ?? response)?.currentAppInstallation?.accessScopes;
+    if (Array.isArray(scopes) && scopes.every((s) => typeof s?.handle === 'string')) {
+      const missing = missingAuthScopes(scopes.map((s) => s.handle));
+      return missing.length
+        ? { status: 'limited', detail: `${store} · Limited access (missing ${missing.join(', ')})` }
+        : { status: 'connected', detail: store };
+    }
+  } catch {
+    // The CLI completed without a usable permissions response.
+  }
+  return { status: 'unknown', detail: `Could not verify access to ${store}` };
 }
 
 interface Def {
@@ -151,15 +170,7 @@ const defs: Def[] = [
       const r = await run('shopify', ['store', 'execute', '--store', shopifyStore, '--json', '--query', query], {}, 20_000);
       const c = common(r, 'The Shopify CLI');
       if (c) return c;
-      if (r.ok) {
-        // A sign-in from before the scopes were widened still works for older queries; ask for a new one.
-        const granted = new Set(Array.from(r.out.matchAll(/"handle"\s*:\s*"([^"]+)"/g), (m) => m[1]!));
-        const missing = missingAuthScopes(granted);
-        if (missing.length) {
-          return { status: 'signed_out', detail: `${shopifyStore}: sign in again for full store access (missing ${missing.join(', ')})` };
-        }
-        return { status: 'connected', detail: shopifyStore };
-      }
+      if (r.ok) return shopifyAccessStatus(r.stdout, shopifyStore);
       if (/no stored app authentication|stored app authentication.*(?:expired|no longer valid)/i.test(r.out)) {
         return { status: 'signed_out', detail: shopifyStore };
       }
@@ -205,7 +216,7 @@ export function connections(refresh = false): Promise<ConnectionStatus[]> {
   inflight ??= (async () => {
     try {
       const [crew] = await Promise.all([loadCrew().catch(() => undefined), refreshLoginPath()]);
-      const store = crew?.config.shopify?.store?.trim() ?? '';
+      const store = process.env.SHOPIFY_STORE?.trim() || crew?.config.shopify?.store?.trim() || '';
       const users = usedBy(crew);
       const active = defs.filter((d) => d.id !== 'shopify' || users.shopify.length > 0);
       const checks = await Promise.all(active.map((d) => d.check(store).catch((): Check => ({ status: 'unknown' }))));
@@ -242,7 +253,7 @@ export async function signIn(id: string): Promise<ServerLogin | null> {
   if (id === 'shopify') {
     const crew = await loadCrew();
     if (!usedBy(crew).shopify.length) throw new Error('This team does not use Shopify.');
-    store = crew.config.shopify?.store?.trim() ?? '';
+    store = process.env.SHOPIFY_STORE?.trim() || crew.config.shopify?.store?.trim() || '';
     if (!store) throw new Error('Set shopify.store in the team’s crew.config.ts before signing in.');
   }
   const current = (await connections()).find((c) => c.id === id);

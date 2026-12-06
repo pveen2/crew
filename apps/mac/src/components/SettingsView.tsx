@@ -303,6 +303,7 @@ function UpdatesCard() {
 
 const STATUS_TEXT: Record<ConnectionStatus['status'], string> = {
   connected: 'Connected',
+  limited: 'Limited access',
   signed_out: 'Not signed in',
   missing: 'Not installed',
   unknown: 'Could not check',
@@ -322,12 +323,13 @@ function ConnectionsCard() {
           Connections
         </Text>
         <Text variant="bodySm" tone="secondary">
-          What your agents are signed in to. An agent can't work while its connection isn't signed in.
+          Sign-ins and permissions for the tools your agents use.
         </Text>
       </div>
       {shown.map((c) => {
         const waiting = Boolean(signingIn[c.id]);
         const ok = c.status === 'connected';
+        const action = c.status === 'missing' ? 'Install' : c.status === 'limited' ? 'Update permissions' : 'Sign in';
         return (
           <div key={c.id} className="connection-row">
             <span className={`connection-row__dot connection-row__dot--${ok ? 'ok' : waiting ? 'waiting' : 'off'}`} aria-hidden="true" />
@@ -335,21 +337,21 @@ function ConnectionsCard() {
               <Text as="span" variant="bodyMd" weight="medium">
                 {c.label}
               </Text>
-              <Text as="span" variant="bodySm" tone="secondary" truncate>
+              <Text as="span" variant="bodySm" tone="secondary" truncate={c.status !== 'limited'}>
                 {waiting
-                  ? 'Finish in Terminal. This updates when it is done.'
+                  ? (c.onServer ? 'Starting sign-in on the server…' : 'Finish in Terminal. This updates when it is done.')
                   : [
                       c.detail,
                       c.usedBy.length ? `Used by ${formatList(c.usedBy)}` : 'Not used by the team right now',
-                      !ok && c.onServer ? 'The server admin signs it in once for the whole team.' : '',
+                      !ok && c.onServer && !c.canSignIn ? 'The server admin signs it in once for the whole team.' : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')}
               </Text>
             </div>
-            {!ok && c.canSignIn && !c.onServer ? (
+            {!ok && c.canSignIn ? (
               <Button size="slim" disabled={waiting} onClick={() => void signInConnection(c.id)}>
-                {waiting ? <Spinner size={11} label="Waiting for sign-in" /> : c.status === 'missing' ? 'Install' : 'Sign in'}
+                {waiting ? <Spinner size={11} label="Waiting for sign-in" /> : action}
               </Button>
             ) : (
               <Text as="span" variant="bodySm" tone={ok ? 'secondary' : 'caution'} className="no-shrink">
