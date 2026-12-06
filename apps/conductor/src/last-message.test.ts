@@ -75,5 +75,8 @@ describe('messagePreview', () => {
     assert.equal(messagePreview('Use `List<T>` and `a_b_c`, <b>bold</b>'), 'Use List<T> and a_b_c, bold');
     assert.equal(messagePreview('<https://example.com>'), 'https://example.com');
     assert.equal(messagePreview('See [the brief][1] and *this*.\n\n[1]: https://x.test/brief'), 'See the brief and this.');
+    assert.equal(messagePreview('Run [`git status`](https://x.test/git), then `a | b`'), 'Run git status, then a | b');
+    assert.equal(messagePreview('[Status]: In review'), '[Status]: In review');
+    assert.equal(messagePreview('<https://x.test/a__b>'), 'https://x.test/a__b');
   });
 });

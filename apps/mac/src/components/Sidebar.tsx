@@ -892,7 +892,7 @@ const ThreadRow = memo(function ThreadRow({
         {tone === 'working' ? (
           <Spinner size={11} label="Working" />
         ) : tone ? (
-          <span className={`thread-row__dot thread-row__dot--${tone}`} aria-hidden />
+          <span className={`thread-row__dot thread-row__dot--${tone}`} {...(unread ? { role: 'img', 'aria-label': 'Unread' } : { 'aria-hidden': true })} />
         ) : unread ? (
           newDot
         ) : null}

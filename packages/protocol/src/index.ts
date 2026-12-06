@@ -38,16 +38,16 @@ export function messagePreview(text: string, attachments: Attachment[] = []): st
   const plain = text
     .replace(/```[^\n]*\n?/g, ' ')
     // Reference link definitions ("[1]: https://…") are addresses only.
-    .replace(/^ {0,3}\[[^\]\n]+\]:\s+\S.*$/gm, '')
-    // Code spans keep their text as it is (`List<T>`, `snake_case`); the rest loses its marks.
-    .split(/(`+[^`\n]+?`+)/)
+    .replace(/^ {0,3}\[[^\]\n]+\]:\s+(?:<[^>\n]*>|(?:https?:|mailto:|www\.|\/|#)\S*)(?:\s+["'(].*)?$/gm, '')
+    // Links read as their text (which may hold code); images as their description.
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
+    // Code spans and bare addresses keep their text as written (`List<T>`, `a | b`, a__b); the rest loses its marks.
+    .split(/(`+[^`\n]+?`+|<(?:https?|mailto):[^>\s]+>)/)
     .map((part, i) =>
       i % 2
-        ? part.replace(/^`+|`+$/g, '')
+        ? (part.startsWith('`') ? part.replace(/^`+|`+$/g, '') : part.slice(1, -1)).replace(/\|/g, '\u2223')
         : part
-            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-            .replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, '$1')
-            .replace(/<((?:https?|mailto):[^>\s]+)>/g, '$1')
             .replace(/<\/?[a-zA-Z][\w-]*(?:\s[^<>\n]*)?\/?>/g, ' ')
             .replace(/(\*\*|__|~~)/g, '')
             .replace(/(^|[\s(])[*_](\S(?:[^*_\n]*\S)?)[*_](?=[\s).,!?:;]|$)/gm, '$1$2'),
@@ -58,6 +58,7 @@ export function messagePreview(text: string, attachments: Attachment[] = []): st
     .filter((line) => !/^[\s|:=-]+$/.test(line) || !/[-=]/.test(line))
     .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '').replace(/\|/g, ' '))
     .join(' ')
+    .replace(/\u2223/g, '|')
     .replace(/\s+/g, ' ')
     .trim();
   if (plain) return plain.length > PREVIEW_CHARS ? `${plain.slice(0, PREVIEW_CHARS).trimEnd()}…` : plain;

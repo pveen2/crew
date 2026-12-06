@@ -1141,6 +1141,7 @@ function onMessage(msg: ServerMessage): void {
   }
   switch (msg.kind) {
     case 'thread':
+      threadPushes.set(msg.thread.id, (threadPushes.get(msg.thread.id) ?? 0) + 1);
       // Reopened from Done: the server's touch is not news.
       if (readOnReopen.has(msg.thread.id)) {
         const threadSeen = readReopened(state.threadSeen, msg.thread);
@@ -1551,7 +1552,11 @@ export async function connect(): Promise<void> {
 
 const MAX_CACHED_THREADS = 8;
 
+/** Thread updates the socket brought, per thread: a thread that loaded meanwhile keeps the newer one. */
+const threadPushes = new Map<string, number>();
+
 export async function loadThread(threadId: string): Promise<void> {
+  const pushes = threadPushes.get(threadId) ?? 0;
   let d: ThreadDetailResponse;
   try {
     d = await api<ThreadDetailResponse>('GET', `/api/threads/${threadId}`);
@@ -1559,7 +1564,11 @@ export async function loadThread(threadId: string): Promise<void> {
     set((s) => ({ loadErrors: { ...s.loadErrors, [threadId]: (err as Error).message } }));
     return;
   }
+  // The socket updated the thread while this loaded (its agent finished, it was renamed or closed
+  // elsewhere): that is newer than this reply, so it stays, in the sidebar and in the details.
+  const pushed = (threadPushes.get(threadId) ?? 0) !== pushes;
   set((s) => {
+    const thread = pushed ? (s.threads[threadId] ?? s.done[threadId] ?? d.thread) : d.thread;
     const lastPreview = [...d.events].reverse().find((e) => e.type === 'preview');
     // Events the socket delivered after this snapshot was taken stay.
     const lastId = d.events.at(-1)?.id ?? 0;
@@ -1577,7 +1586,7 @@ export async function loadThread(threadId: string): Promise<void> {
       details: {
         ...details,
         [threadId]: {
-          thread: d.thread,
+          thread,
           sessions: Object.fromEntries(d.sessions.map((x) => [x.id, x])),
           turns: Object.fromEntries(d.turns.map((x) => [x.id, x])),
           events: [...d.events, ...newer],
@@ -1585,12 +1594,7 @@ export async function loadThread(threadId: string): Promise<void> {
       },
       // A closed (archived) thread can be viewed by link, but never rejoins the active list; nor
       // does one whose close waits for its Undo moment.
-      // Nor does a reply older than the thread update the socket already brought (its agent finished
-      // while this loaded): the sidebar would show it working again.
-      threads:
-        d.thread.archived || s.closing[threadId] || (s.threads[threadId]?.updatedAt ?? 0) > d.thread.updatedAt
-          ? s.threads
-          : { ...s.threads, [threadId]: d.thread },
+      threads: pushed || d.thread.archived || s.closing[threadId] ? s.threads : { ...s.threads, [threadId]: d.thread },
       preview: s.preview[threadId] || !lastPreview || lastPreview.type !== 'preview' ? s.preview : { ...s.preview, [threadId]: lastPreview.previewId },
     };
   });
