@@ -37,7 +37,12 @@ const paths = {
       <path d="M15 4h3a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-3z" fill="currentColor" />
     </>
   ),
-  threads: <path d="M4 6h16M4 12h10M4 18h7" />,
+  threads: (
+    <>
+      <path d="m2 6 2.4 2.5 4.2-5M12 6.5h9M12 17h7" />
+      <rect x="2.5" y="14" width="5.5" height="5.5" rx="1" />
+    </>
+  ),
   gallery: (
     <>
       <rect x="3.5" y="3.5" width="7" height="7" rx="1.75" />
