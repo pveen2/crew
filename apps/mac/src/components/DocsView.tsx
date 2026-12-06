@@ -334,6 +334,7 @@ function DocThumb({ doc, className }: { doc: DocSummary; className?: string }) {
     };
   }, []);
 
+  const theme = useApp((s) => s.theme);
   useEffect(() => {
     if (!near) return;
     let live = true;
@@ -349,7 +350,7 @@ function DocThumb({ doc, className }: { doc: DocSummary; className?: string }) {
     return () => {
       live = false;
     };
-  }, [near, doc.id]);
+  }, [near, doc.id, theme]);
 
   const ready = content?.id === doc.id ? content : null;
   const width = ready?.markdown !== undefined ? MARKDOWN_WIDTH : HTML_WIDTH;
