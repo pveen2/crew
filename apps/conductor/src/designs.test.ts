@@ -363,6 +363,156 @@ describe('The design kit', () => {
   });
 });
 
+/** A repository (a .git folder, or a worktree's .git file) with brand stylesheets and fonts outside the team folder. */
+function brandRepo(gitFile = false) {
+  const base = mkdtempSync(join(tmpdir(), 'crew-kit-repo-'));
+  const repo = join(base, 'repo');
+  const brand = join(repo, 'packages', 'brand');
+  mkdirSync(join(brand, 'styles'), { recursive: true });
+  mkdirSync(join(brand, 'fonts'), { recursive: true });
+  mkdirSync(join(repo, 'packages', 'other', 'fonts'), { recursive: true });
+  mkdirSync(join(repo, 'team', 'design'), { recursive: true });
+  if (gitFile) writeFileSync(join(repo, '.git'), 'gitdir: /elsewhere/.git/worktrees/x\n');
+  else mkdirSync(join(repo, '.git'));
+  writeFileSync(join(brand, 'fonts', 'sans.woff2'), 'brand-font');
+  writeFileSync(join(repo, 'packages', 'other', 'fonts', 'sans.woff2'), 'other-font');
+  writeFileSync(join(brand, 'styles', 'fonts.css'), "@font-face{font-family:'Acme Sans';src:url('../fonts/sans.woff2') format('woff2')}");
+  writeFileSync(join(brand, 'styles', 'colors.css'), ':root{--color-acme-ink:#101010}.o{background:url(../../other/fonts/sans.woff2)}');
+  writeFileSync(join(repo, 'team', 'design', 'kit.css'), 'body{color:var(--color-acme-ink)}');
+  const kitJson = (css: string[]) => writeFileSync(join(repo, 'team', 'design', 'kit.json'), JSON.stringify({ css }));
+  return { base, repo, brand, team: join(repo, 'team'), kitJson, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+describe('Kit stylesheets from elsewhere in the repository', () => {
+  for (const gitFile of [false, true]) {
+    it(`reads them in order before kit.css and serves the files they name, apart by folder (${gitFile ? 'a worktree' : 'a clone'})`, () => {
+      const r = brandRepo(gitFile);
+      try {
+        r.kitJson(['../../packages/brand/styles/fonts.css', '../../packages/brand/styles/colors.css']);
+        const kit = loadDesignKit(r.team);
+        assert.deepEqual(kit.warnings, []);
+        const css = kit.kit.css;
+        assert.ok(css.indexOf('@font-face') < css.indexOf('--color-acme-ink') && css.indexOf('--color-acme-ink') < css.indexOf('body{'), css);
+        const names = designRefs(css, 'css').map((n) => n.slice('kit/'.length));
+        assert.equal(names.length, 2);
+        // Stable names that say nothing of the repository's folders but the file's own name.
+        for (const n of names) assert.match(n, /^src-[0-9a-f]{10}\/sans\.woff2$/);
+        assert.notEqual(names[0], names[1]);
+        assert.doesNotMatch(css, /packages|brand|other/);
+        assert.equal(kit.file(names[0]!)?.data.toString(), 'brand-font');
+        assert.equal(kit.file(names[0]!)?.mime, 'font/woff2');
+        assert.equal(kit.file(names[1]!)?.data.toString(), 'other-font');
+        // The toolbar is read from the stylesheets too.
+        assert.deepEqual(kit.kit.colors.map((c) => c.label), ['Acme ink']);
+        assert.deepEqual(kit.kit.fonts.map((f) => f.label), ['Acme Sans']);
+        // Only what the css names is served: no other file of the repository by a made-up name.
+        assert.equal(kit.file('src-0123456789/sans.woff2'), undefined);
+        assert.equal(kit.file(names[0]!.replace('sans', 'fonts')), undefined);
+      } finally {
+        r.cleanup();
+      }
+    });
+  }
+
+  it('may name kit.css itself, to put it between them', () => {
+    const r = brandRepo();
+    try {
+      r.kitJson(['../../packages/brand/styles/fonts.css', 'kit.css', '../../packages/brand/styles/colors.css']);
+      const css = loadDesignKit(r.team).kit.css;
+      assert.ok(css.indexOf('body{') < css.indexOf('--color-acme-ink'));
+      assert.equal(css.split('body{').length, 2);
+    } finally {
+      r.cleanup();
+    }
+  });
+
+  it('refuses what leaves the repository, links out, hidden files and folders and files of other kinds, and loads the rest', () => {
+    const r = brandRepo();
+    try {
+      writeFileSync(join(r.base, 'outside.css'), ':root{--color-secret:#123456}');
+      writeFileSync(join(r.base, 'outside.woff2'), 'secret-font');
+      symlinkSync(join(r.base, 'outside.css'), join(r.brand, 'styles', 'link.css'));
+      writeFileSync(join(r.repo, '.git', 'config.css'), ':root{--color-git:#222222}');
+      writeFileSync(join(r.repo, 'packages', '.hidden.css'), ':root{--color-hidden:#333333}');
+      mkdirSync(join(r.repo, '.private'));
+      writeFileSync(join(r.repo, '.private', 'logo.svg'), '<svg/>');
+      writeFileSync(join(r.repo, '.env.css'), ':root{--color-env:#444444}');
+      writeFileSync(
+        join(r.brand, 'styles', 'urls.css'),
+        '.a{background:url(../../../../outside.woff2)}.b{background:url(../../../.private/logo.svg)}.c{background:url(colors.css)}.d{background:url(missing.png)}',
+      );
+      r.kitJson([
+        '../../../outside.css',
+        '../../packages/brand/styles/link.css',
+        '../../.git/config.css',
+        '../../packages/.hidden.css',
+        '../../.env.css',
+        '../../packages/brand/fonts/sans.woff2',
+        '/etc/hosts.css',
+        '../../packages/brand/styles/urls.css',
+        '../../packages/brand/styles/fonts.css',
+      ]);
+      const kit = loadDesignKit(r.team);
+      assert.doesNotMatch(kit.kit.css, /secret|git|hidden|env/);
+      assert.match(kit.kit.css, /Acme Sans/);
+      assert.match(kit.kit.css, /body\{/);
+      // One warning for each: seven stylesheets (the absolute path among them) and four urls.
+      assert.equal(kit.warnings.length, 11, kit.warnings.join('\n'));
+      assert.ok(kit.warnings.some((w) => /outside\.css" is outside the repository/.test(w)));
+      assert.ok(kit.warnings.some((w) => /link\.css" is outside the repository/.test(w)));
+      assert.ok(kit.warnings.some((w) => /config\.css" is hidden/.test(w)));
+      assert.ok(kit.warnings.some((w) => /sans\.woff2" is not a kind of file/.test(w)));
+      assert.ok(kit.warnings.some((w) => /url\(colors\.css\) is not a kind of file/.test(w)));
+      assert.ok(kit.warnings.some((w) => /url\(missing\.png\) does not exist/.test(w)));
+      assert.equal(designRefs(kit.kit.css, 'css').length, 1);
+    } finally {
+      r.cleanup();
+    }
+  });
+
+  it('keeps to the team folder when it is in no repository, or to the snapshot it is given', () => {
+    const base = mkdtempSync(join(tmpdir(), 'crew-kit-norepo-'));
+    try {
+      const snap = join(base, 'snapshots', 'abc123');
+      const team = join(snap, 'team');
+      mkdirSync(join(team, 'design'), { recursive: true });
+      mkdirSync(join(team, 'brand'));
+      mkdirSync(join(snap, 'packages'));
+      writeFileSync(join(team, 'brand', 'inside.css'), ':root{--color-inside:#111111}');
+      writeFileSync(join(snap, 'packages', 'shared.css'), ':root{--color-shared:#222222}');
+      writeFileSync(join(team, 'design', 'kit.json'), JSON.stringify({ css: ['../brand/inside.css', '../../packages/shared.css'] }));
+      const alone = loadDesignKit(team);
+      assert.deepEqual(alone.kit.colors.map((c) => c.label), ['Inside']);
+      assert.equal(alone.warnings.length, 1);
+      // A team snapshot (exported without .git): the snapshot folder is the root.
+      assert.deepEqual(loadDesignKit(team, { root: snap }).kit.colors.map((c) => c.label), ['Inside', 'Shared']);
+      // A root that does not hold the team folder is not taken.
+      assert.deepEqual(loadDesignKit(team, { root: join(base, 'elsewhere') }).kit.colors.map((c) => c.label), ['Inside']);
+      // Only a kit.json without stylesheets: the default kit, as before.
+      writeFileSync(join(team, 'design', 'kit.json'), '{"grid":{"breakpoints":[{"minWidth":0,"columns":4}]}}');
+      assert.equal(loadDesignKit(team).kit.version, defaultKit().kit.version);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('changes version when a stylesheet or a file it names changes outside design/', () => {
+    const r = brandRepo();
+    try {
+      r.kitJson(['../../packages/brand/styles/fonts.css', '../../packages/brand/styles/colors.css']);
+      const one = loadDesignKit(r.team).kit.version;
+      assert.equal(loadDesignKit(r.team).kit.version, one);
+      writeFileSync(join(r.brand, 'styles', 'colors.css'), ':root{--color-acme-ink:#202020}');
+      const two = loadDesignKit(r.team).kit.version;
+      assert.notEqual(two, one);
+      writeFileSync(join(r.brand, 'fonts', 'sans.woff2'), 'brand-font-two');
+      assert.notEqual(loadDesignKit(r.team).kit.version, two);
+    } finally {
+      r.cleanup();
+    }
+  });
+});
+
 describe('Design routes', () => {
   it('only show and serve designs of threads the person may see', async () => {
     const { designs, cleanup } = setupDesigns();

@@ -42,6 +42,23 @@ const CHECK_TIMEOUT_MS = Number(process.env.CREW_TEAM_CHECK_TIMEOUT_MS) || 2 * 6
 /** The team folder inside a snapshot, e.g. 'crew'. */
 const sub = relative(current, TEAM_ROOT);
 
+/**
+ * The snapshot the team runs from (<snapshots>/<sha>, a real path), or undefined when the team does
+ * not come from snapshots. It holds the whole commit but no .git, so the design kit takes it as the
+ * repository its files may come from (design-kit.ts).
+ */
+export function teamSnapshotRoot(): string | undefined {
+  if (!teamAutoUpdate || !snapshots) return undefined;
+  try {
+    const base = realpathSync(snapshots);
+    const team = realpathSync(TEAM_ROOT);
+    if (!team.startsWith(base + sep)) return undefined;
+    return join(base, relative(base, team).split(sep)[0]!);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Crew's own copies of the team, for the agents' deny list. */
 export const teamCopies = teamAutoUpdate && clone && snapshots ? [clone, snapshots] : [];
 
