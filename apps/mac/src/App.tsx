@@ -1,10 +1,11 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useNavSwipe } from './swipe';
 import { Banner, BlockStack, Button, IconButton, InlineStack, Spinner, Text, Toasts } from '@crew/ui';
-import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
+import { askOpenUrl, closeOpenTab, getState, isPhone, loadThread, navigate, newTabHere, openExternal, openShareDialog, openUrl, setSidebarWidth, toggleNav, toggleSidebar, useApp, useIsPhone, webApp } from './store';
 import { closeWithUndo, formatList, isModKey, reopen } from './components/common';
 import type { ConnectionStatus } from '@crew/protocol';
 import { Sidebar } from './components/Sidebar';
+import { PaneResizer } from './components/PaneResizer';
 import { ServerLoginDialog } from './components/ServerLoginDialog';
 import { LinkPrompt } from './components/LinkPrompt';
 import { PaneErrorBoundary } from './components/PaneErrorBoundary';
@@ -26,14 +27,43 @@ const ShareDialog = lazy(() => import('./components/ShareDialog').then((m) => ({
 const DmView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.DmView })));
 const NewMessageView = lazy(() => import('./components/MessagesView').then((m) => ({ default: m.NewMessageView })));
 
+/** --cr-width-sidebar-rail: the icon rail, which the sidebar's resize handle leaves as it is. */
+const SIDEBAR_RAIL = 48;
+/** --cr-width-sidebar: the panel's width until it is dragged. */
+const SIDEBAR_DEFAULT = 256;
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 480;
+/** What a dragged sidebar leaves the page at least. */
+const SIDEBAR_MIN_PAGE = 480;
+
+/**
+ * The dragged sidebar width as it fits this window: a width kept from a wider window shrinks to
+ * leave the page its room (never below the default, which always fits), and grows back with it.
+ * `max` is the same cap for the drag handle.
+ */
+function useSidebarWidth(width: number | null, phone: boolean): { width: number | null; max: number } {
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const max = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_DEFAULT, windowWidth - SIDEBAR_RAIL - SIDEBAR_MIN_PAGE));
+  // A phone's drawer keeps the default.
+  if (width == null || phone) return { width: null, max };
+  return { width: Math.round(Math.max(SIDEBAR_MIN, Math.min(max, width))), max };
+}
+
 export function App() {
   const view = useApp((s) => s.view);
   const connection = useApp((s) => s.connection);
   const startError = useApp((s) => s.conductorStartError);
   const collapsed = useApp((s) => s.sidebarCollapsed);
+  const keptSidebarWidth = useApp((s) => s.sidebarWidth);
   const shareDialog = useApp((s) => s.shareDialog);
   const navOpen = useApp((s) => s.navOpen);
   const phone = useIsPhone();
+  const { width: sidebarWidth, max: sidebarMax } = useSidebarWidth(keptSidebarWidth, phone);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const signedOut = useApp((s) => s.signedOut);
   const [searching, setSearching] = useState(false);
@@ -155,7 +185,9 @@ export function App() {
   if (signedOut) return <SignedOutPage team={teamName} leaving={signedOut === 'leaving'} />;
 
   return (
-    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}${collapsed ? ' sidebar-folded' : ''}`}>
+    <div className={`app cr-root ${window.crewHost ? 'in-electron' : 'in-browser'}${webApp ? ' web-app' : ''}${navOpen ? ' nav-open' : ''}${collapsed ? ' sidebar-folded' : ''}`}
+      style={sidebarWidth ? ({ '--cr-width-sidebar': `${sidebarWidth}px` } as CSSProperties) : undefined}
+    >
       {/* The window controls share the desktop pane headers' row. */}
       <header className="titlebar cr-drag">
         <span className="titlebar-lights" aria-hidden />
@@ -191,6 +223,20 @@ export function App() {
           setSearching(true);
         }}
       />
+      {!collapsed && !phone && (
+        <PaneResizer
+          target="before"
+          className="pane-resizer--sidebar"
+          label="Resize the sidebar"
+          offset={SIDEBAR_RAIL}
+          sized=".sidebar-panel"
+          min={SIDEBAR_MIN}
+          max={sidebarMax}
+          minOther={0}
+          onResize={setSidebarWidth}
+          onReset={() => setSidebarWidth(null)}
+        />
+      )}
       {/* Always there on a phone so it can fade in, and follow a swipe (swipe.ts). */}
       <div className={`nav-backdrop${navOpen ? ' nav-backdrop--open' : ''}`} aria-hidden onClick={() => toggleNav(false)} />
       <div ref={workspace} className="workspace" inert={navOpen && phone}>
@@ -298,6 +344,7 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
     const done = () => {
       clearTimeout(timer);
       sidebar.removeEventListener('transitionend', onEnd);
+      sidebar.removeEventListener('transitioncancel', onCancel);
       window.removeEventListener('resize', done);
       el.classList.remove('workspace--pinned', 'workspace--pinned-open');
       el.style.removeProperty('--workspace-pinned-width');
@@ -306,6 +353,12 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
       if (e.target === sidebar && (e.propertyName === 'flex-basis' || e.propertyName === 'width')) done();
     };
     sidebar.addEventListener('transitionend', onEnd);
+    // Cut short by grabbing its edge to resize mid-way: the page follows again at once. (A fold
+    // reversed by ⌘B also cancels, but the new fold's own transition still ends normally.)
+    const onCancel = () => {
+      if (sidebar.parentElement?.querySelector('.pane-resizer--sidebar.is-active')) done();
+    };
+    sidebar.addEventListener('transitioncancel', onCancel);
     // The window resized mid-way: the final width is no longer known, so the page just follows again.
     window.addEventListener('resize', done);
     // In case the transition never ends (interrupted, or the window was hidden): its longest duration, and a bit.

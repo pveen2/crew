@@ -11,6 +11,10 @@ export function PaneResizer({
   label,
   min,
   minOther,
+  max: maxWidth = Infinity,
+  offset = 0,
+  sized,
+  className,
   onResize,
   onReset,
 }: {
@@ -20,6 +24,13 @@ export function PaneResizer({
   min: number;
   /** Smallest width left for the other pane. */
   minOther: number;
+  /** Largest width of the sized pane, whatever room there is. */
+  max?: number;
+  /** Part of the pane's box that is not sized (the sidebar's icon rail). */
+  offset?: number;
+  /** The element inside the pane whose width is the size, if not the pane itself (it may not animate). */
+  sized?: string;
+  className?: string;
   onResize: (width: number) => void;
   onReset: () => void;
 }) {
@@ -27,20 +38,24 @@ export function PaneResizer({
   const endDrag = useRef<(() => void) | null>(null);
   useEffect(() => () => endDrag.current?.(), []);
 
-  const measure = (handle: HTMLElement) => {
+  // `exact`: the width the pane is now, even mid-animation (a drag starts under the pointer);
+  // otherwise the width it is going to (arrow keys step from there).
+  const measure = (handle: HTMLElement, exact = false) => {
     const pane = (target === 'after' ? handle.nextElementSibling : handle.previousElementSibling) as HTMLElement | null;
     const panes = handle.parentElement;
     if (!pane || !panes) return null;
-    const width = pane.getBoundingClientRect().width;
+    const box = sized && !exact ? pane.querySelector(sized) : pane;
+    if (!box) return null;
+    const width = box.getBoundingClientRect().width - (box === pane ? offset : 0);
     const gap = parseFloat(getComputedStyle(panes).columnGap) || 0;
-    const max = Math.max(min, panes.getBoundingClientRect().width - minOther - gap);
+    const max = Math.max(min, Math.min(maxWidth, panes.getBoundingClientRect().width - minOther - gap - offset));
     return { width, max };
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const handle = e.currentTarget;
-    const m = measure(handle);
+    const m = measure(handle, true);
     if (!m) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
@@ -50,6 +65,9 @@ export function PaneResizer({
     const sign = target === 'after' ? -1 : 1;
     document.body.classList.add('is-resizing');
     handle.classList.add('is-active');
+    // Mid-animation, the pane stops where it is now instead of jumping to where it was going.
+    const going = measure(handle)?.width ?? startWidth;
+    if (Math.abs(going - startWidth) > 0.5) onResize(Math.max(min, Math.min(max, startWidth)));
 
     const move = (ev: globalThis.PointerEvent) => {
       onResize(Math.max(min, Math.min(max, startWidth + sign * (ev.clientX - startX))));
@@ -95,7 +113,7 @@ export function PaneResizer({
 
   return (
     <div
-      className="pane-resizer cr-focusable"
+      className={`pane-resizer cr-focusable${className ? ` ${className}` : ''}`}
       role="separator"
       tabIndex={0}
       aria-orientation="vertical"

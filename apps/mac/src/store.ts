@@ -409,6 +409,8 @@ export interface AppState {
   touchIcon: TouchIcon;
   /** Width of the preview pane in px, set by dragging; null = the default split. Kept on this Mac. */
   previewWidth: number | null;
+  /** The sidebar panel's width, dragged by its edge (null = the default). */
+  sidebarWidth: number | null;
   /** Docs the owner was shown, by id. Null until loaded. */
   docs: Record<string, DocSummary> | null;
   /** Which docs this Mac has opened (see isNewDoc). Kept on this Mac only. */
@@ -700,6 +702,7 @@ const NOTIFY_KEY = 'crew.settings.notify';
 const DEFAULT_MODEL_KEY = 'crew.settings.defaultModel';
 const TOUCH_ICON_KEY = 'crew.settings.touchIcon';
 const PREVIEW_WIDTH_KEY = 'crew.preview.width';
+const SIDEBAR_WIDTH_KEY = 'crew.sidebar.width';
 const DOC_PLACES_KEY = 'crew.thread.docPlaces';
 
 /**
@@ -879,6 +882,7 @@ let state: AppState = {
   theme: loadTheme(),
   touchIcon: loadTouchIcon(),
   previewWidth: loadWidth(PREVIEW_WIDTH_KEY),
+  sidebarWidth: loadWidth(SIDEBAR_WIDTH_KEY),
   docs: null,
   docsSeen: loadDocsSeen(),
   docsScope: loadDocsScope(),
@@ -1771,22 +1775,44 @@ export function loadDoc(id: string): Promise<DocResponse> {
 
 
 /** With `thread`, archiving takes every version in the doc's thread (the conductor picks them). */
-let saveWidthTimer: number | undefined;
+/** One pending save per width, so dragging one never drops the other's. */
+const saveWidthTimers = new Map<string, number>();
+const pendingWidths = new Map<string, number | null>();
+function writeWidth(key: string, width: number | null): void {
+  try {
+    if (width == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(width)));
+  } catch {
+    // Not persisted; the width still applies until the app restarts.
+  }
+}
 function saveWidth(key: string, width: number | null): void {
-  window.clearTimeout(saveWidthTimer);
-  saveWidthTimer = window.setTimeout(() => {
-    try {
-      if (width == null) localStorage.removeItem(key);
-      else localStorage.setItem(key, String(Math.round(width)));
-    } catch {
-      // Not persisted; the width still applies until the app restarts.
+  window.clearTimeout(saveWidthTimers.get(key));
+  pendingWidths.set(key, width);
+  saveWidthTimers.set(key, window.setTimeout(() => {
+    pendingWidths.delete(key);
+    writeWidth(key, width);
+  }, 200));
+}
+// Closing or reloading right after a drag: the last width is still kept.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    for (const [key, width] of pendingWidths) {
+      window.clearTimeout(saveWidthTimers.get(key));
+      writeWidth(key, width);
     }
-  }, 200);
+    pendingWidths.clear();
+  });
 }
 
 export function setPreviewWidth(previewWidth: number | null): void {
   set({ previewWidth });
   saveWidth(PREVIEW_WIDTH_KEY, previewWidth);
+}
+
+export function setSidebarWidth(sidebarWidth: number | null): void {
+  set({ sidebarWidth });
+  saveWidth(SIDEBAR_WIDTH_KEY, sidebarWidth);
 }
 
 /** Load thread details in the background (e.g. the title of a closed thread that still waits on you). */
