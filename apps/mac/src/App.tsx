@@ -39,20 +39,19 @@ const SIDEBAR_MIN_PAGE = 480;
 /**
  * The dragged sidebar width as it fits this window: a width kept from a wider window shrinks to
  * leave the page its room (never below the default, which always fits), and grows back with it.
+ * `max` is the same cap for the drag handle.
  */
-function useSidebarWidth(width: number | null, phone: boolean): number | null {
+function useSidebarWidth(width: number | null, phone: boolean): { width: number | null; max: number } {
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
-    if (width == null) return;
     const onResize = () => setWindowWidth(window.innerWidth);
-    onResize();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [width]);
+  }, []);
+  const max = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_DEFAULT, windowWidth - SIDEBAR_RAIL - SIDEBAR_MIN_PAGE));
   // A phone's drawer keeps the default.
-  if (width == null || phone) return null;
-  const room = Math.max(SIDEBAR_DEFAULT, windowWidth - SIDEBAR_RAIL - SIDEBAR_MIN_PAGE);
-  return Math.round(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, room, width)));
+  if (width == null || phone) return { width: null, max };
+  return { width: Math.round(Math.max(SIDEBAR_MIN, Math.min(max, width))), max };
 }
 
 export function App() {
@@ -64,7 +63,7 @@ export function App() {
   const shareDialog = useApp((s) => s.shareDialog);
   const navOpen = useApp((s) => s.navOpen);
   const phone = useIsPhone();
-  const sidebarWidth = useSidebarWidth(keptSidebarWidth, phone);
+  const { width: sidebarWidth, max: sidebarMax } = useSidebarWidth(keptSidebarWidth, phone);
   const teamName = useApp((s) => s.teamName) || 'Crew';
   const signedOut = useApp((s) => s.signedOut);
   const [searching, setSearching] = useState(false);
@@ -232,8 +231,8 @@ export function App() {
           offset={SIDEBAR_RAIL}
           sized=".sidebar-panel"
           min={SIDEBAR_MIN}
-          max={SIDEBAR_MAX}
-          minOther={SIDEBAR_MIN_PAGE}
+          max={sidebarMax}
+          minOther={0}
           onResize={setSidebarWidth}
           onReset={() => setSidebarWidth(null)}
         />
@@ -345,7 +344,7 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
     const done = () => {
       clearTimeout(timer);
       sidebar.removeEventListener('transitionend', onEnd);
-      sidebar.removeEventListener('transitioncancel', onEnd);
+      sidebar.removeEventListener('transitioncancel', onCancel);
       window.removeEventListener('resize', done);
       el.classList.remove('workspace--pinned', 'workspace--pinned-open');
       el.style.removeProperty('--workspace-pinned-width');
@@ -354,8 +353,12 @@ function usePinWhileFolding(ref: RefObject<HTMLDivElement | null>, collapsed: bo
       if (e.target === sidebar && (e.propertyName === 'flex-basis' || e.propertyName === 'width')) done();
     };
     sidebar.addEventListener('transitionend', onEnd);
-    // Cut short (its edge grabbed to resize mid-way): the page follows again at once.
-    sidebar.addEventListener('transitioncancel', onEnd);
+    // Cut short by grabbing its edge to resize mid-way: the page follows again at once. (A fold
+    // reversed by ⌘B also cancels, but the new fold's own transition still ends normally.)
+    const onCancel = () => {
+      if (sidebar.parentElement?.querySelector('.pane-resizer--sidebar.is-active')) done();
+    };
+    sidebar.addEventListener('transitioncancel', onCancel);
     // The window resized mid-way: the final width is no longer known, so the page just follows again.
     window.addEventListener('resize', done);
     // In case the transition never ends (interrupted, or the window was hidden): its longest duration, and a bit.

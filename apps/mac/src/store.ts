@@ -1797,7 +1797,10 @@ function saveWidth(key: string, width: number | null): void {
 // Closing or reloading right after a drag: the last width is still kept.
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
-    for (const [key, width] of pendingWidths) writeWidth(key, width);
+    for (const [key, width] of pendingWidths) {
+      window.clearTimeout(saveWidthTimers.get(key));
+      writeWidth(key, width);
+    }
     pendingWidths.clear();
   });
 }

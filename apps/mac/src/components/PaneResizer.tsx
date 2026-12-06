@@ -65,6 +65,9 @@ export function PaneResizer({
     const sign = target === 'after' ? -1 : 1;
     document.body.classList.add('is-resizing');
     handle.classList.add('is-active');
+    // Mid-animation, the pane stops where it is now instead of jumping to where it was going.
+    const going = measure(handle)?.width ?? startWidth;
+    if (Math.abs(going - startWidth) > 0.5) onResize(Math.max(min, Math.min(max, startWidth)));
 
     const move = (ev: globalThis.PointerEvent) => {
       onResize(Math.max(min, Math.min(max, startWidth + sign * (ev.clientX - startX))));
