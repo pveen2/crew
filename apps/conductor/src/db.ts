@@ -20,6 +20,7 @@ import type {
   Session,
   SessionStatus,
   Thread,
+  ThreadLastMessage,
   ThreadStatus,
   Turn,
   TurnStatus,
@@ -27,6 +28,7 @@ import type {
   SpendDay,
   SpendResponse,
 } from '@crew/protocol';
+import { messagePreview } from '@crew/protocol';
 
 /** A message held for its agent (see heldMessages); also the WHERE of the index that finds them. */
 const HELD = `type = 'message' AND json_extract(body, '$.delivery') = 'held'`;
@@ -1329,6 +1331,41 @@ export class Store {
       sessionId, ...types,
     );
     return r && toEvent(r);
+  }
+
+  /**
+   * Each thread's newest message in its own chat (the lead's session), for the sidebar: a message the
+   * owner took back does not count, and one they edited reads as edited. One query for the lot.
+   */
+  lastMessages(threads: Array<Pick<Thread, 'id' | 'rootSessionId'>>): Map<string, ThreadLastMessage> {
+    const out = new Map<string, ThreadLastMessage>();
+    if (!threads.length) return out;
+    const delivery = (state: string, alias: string, message: string) =>
+      `SELECT ${alias === 'd' ? "json_extract(d.body, '$.text')" : '1'} FROM events ${alias} WHERE ${alias}.session_id = ${message}.session_id
+        AND ${alias}.id > ${message}.id AND ${alias}.type = 'message_delivery'
+        AND json_extract(${alias}.body, '$.messageId') = ${message}.id AND json_extract(${alias}.body, '$.state') = '${state}'`;
+    const rows = this.all(
+      `SELECT m.thread_id, m.body, m.ts, (${delivery('edited', 'd', 'm')} ORDER BY d.id DESC LIMIT 1) AS edited
+       FROM events m WHERE m.id IN (
+         SELECT (SELECT e.id FROM events e
+                 WHERE e.thread_id = json_extract(r.value, '$.t') AND e.session_id = json_extract(r.value, '$.s') AND e.type = 'message'
+                   AND NOT EXISTS (${delivery('removed', 'x', 'e')})
+                 ORDER BY e.id DESC LIMIT 1)
+         FROM json_each(?) r)`,
+      JSON.stringify(threads.map((t) => ({ t: t.id, s: t.rootSessionId }))),
+    );
+    for (const r of rows) {
+      const body = JSON.parse(r.body as string) as Extract<CrewEventBody, { type: 'message' }>;
+      const text = messagePreview(typeof r.edited === 'string' ? r.edited : body.text, body.attachments);
+      if (!text) continue;
+      out.set(r.thread_id as string, {
+        from: body.role === 'user' ? 'owner' : (body.from ?? 'assistant'),
+        ...(body.role === 'user' && body.by ? { by: body.by } : {}),
+        text,
+        at: r.ts as number,
+      });
+    }
+    return out;
   }
 
   // Inbox --------------------------------------------------------------------

@@ -96,6 +96,7 @@
   --cr-color-text-info: var(--cr-blue-600);
   --cr-color-text-success: var(--cr-green-600);
   --cr-color-text-caution: var(--cr-amber-700);
+  --cr-color-text-working: #6d4ff0;
   --cr-color-text-critical: var(--cr-red-700);
 
   --cr-color-border: var(--cr-gray-300);
@@ -304,6 +305,7 @@
   --cr-color-text-info: #6aa5ff;
   --cr-color-text-success: #4cc38a;
   --cr-color-text-caution: #f0b35a;
+  --cr-color-text-working: #a99bff;
   --cr-color-text-critical: #ff7a7a;
   --cr-color-text-mention: #ff8ab8;
 
@@ -374,6 +376,7 @@
     --cr-color-text-info: #6aa5ff;
     --cr-color-text-success: #4cc38a;
     --cr-color-text-caution: #f0b35a;
+    --cr-color-text-working: #a99bff;
     --cr-color-text-critical: #ff7a7a;
     --cr-color-text-mention: #ff8ab8;
 

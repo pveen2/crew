@@ -16,6 +16,46 @@ export type ThreadStatus = 'idle' | 'running' | 'needs_you' | 'interrupted' | 'e
 export type SessionStatus = 'idle' | 'running' | 'queued' | 'interrupted' | 'error';
 export type TurnStatus = 'running' | 'done' | 'interrupted' | 'error' | 'cancelled';
 
+/** A thread's newest message, short, for its sidebar row. */
+export interface ThreadLastMessage {
+  /** 'owner' for a person's message, else the agent's role ("gm", "web-researcher"). */
+  from: string;
+  /** Team server: who sent a person's message (their sign-in email). */
+  by?: string;
+  /** The start of the message as plain text, on one line (no Markdown). "Sent an image" for a message with only files. */
+  text: string;
+  at: number;
+}
+
+/** How much of a message the sidebar gets: more than a row shows, so the app cuts it, not the server. */
+const PREVIEW_CHARS = 200;
+
+/**
+ * The start of a message as one line of plain text, for a thread's sidebar row: no Markdown marks,
+ * no links' addresses, no code fences. "Sent an image" for a message that is only files.
+ */
+export function messagePreview(text: string, attachments: Attachment[] = []): string {
+  const plain = text
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>\n]+>/g, ' ')
+    .split('\n')
+    // Table rules and heading underlines say nothing.
+    .filter((line) => !/^[\s|:=-]+$/.test(line) || !/[-=]/.test(line))
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '').replace(/\|/g, ' '))
+    .join(' ')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/(^|[\s(])[*_](\S(?:[^*_]*\S)?)[*_](?=[\s).,!?:;]|$)/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain) return plain.length > PREVIEW_CHARS ? `${plain.slice(0, PREVIEW_CHARS).trimEnd()}…` : plain;
+  if (!attachments.length) return '';
+  const images = attachments.every((a) => a.mime.startsWith('image/'));
+  const noun = images ? 'image' : 'file';
+  return attachments.length === 1 ? `Sent ${images ? 'an' : 'a'} ${noun}` : `Sent ${attachments.length} ${noun}s`;
+}
+
 export interface Thread {
   id: string;
   title: string;
@@ -29,6 +69,11 @@ export interface Thread {
   roles: string[];
   /** One line for the sidebar: what is happening now ("Needs you", "Store manager: using shopify_query", …). */
   statusText: string;
+  /**
+   * The newest message in the thread's own chat (its lead's session), for the sidebar's second line:
+   * "Annie: Here are the four versions…". Missing on threads without one and from older conductors.
+   */
+  lastMessage?: ThreadLastMessage;
   /** Specialists switched off for this thread: the lead cannot call them. */
   benched: string[];
   /** What every turn in the thread used so far, all agents together. */
