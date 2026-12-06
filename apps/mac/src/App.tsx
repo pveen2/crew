@@ -36,7 +36,7 @@ export function App() {
   const workspace = useRef<HTMLDivElement>(null);
   const navToggleRef = useRef<HTMLButtonElement>(null);
   usePinWhileFolding(workspace, collapsed);
-  // A tool the team uses that is not signed in: its agents cannot work until it is.
+  // Warn when a connection the team uses is unavailable.
   const connections = useApp((s) => s.connections);
   const brokenAll = useMemo(() => connections.filter((c) => (c.status === 'signed_out' || c.status === 'missing') && c.usedBy.length > 0), [connections]);
   // "Not now" on that warning: that connection stays quiet until Crew opens again or it works again
@@ -208,7 +208,8 @@ export function App() {
               </>
             }
           >
-            {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}, so {formatList(broken.usedBy)} can’t work.
+            {broken.label} is not {broken.status === 'missing' ? 'installed' : 'signed in'}.{' '}
+            {formatList(broken.usedBy)} can’t use {broken.label}.
           </Banner>
         )}
         <div className="panes">

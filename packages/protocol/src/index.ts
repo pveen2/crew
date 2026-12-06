@@ -1079,9 +1079,10 @@ export interface ConnectionStatus {
   label: string;
   /**
    * connected: signed in and working. signed_out: installed, not signed in.
+   * limited: signed in with some requested permissions missing.
    * missing: the CLI is not installed. unknown: the check failed or timed out.
    */
-  status: 'connected' | 'signed_out' | 'missing' | 'unknown';
+  status: 'connected' | 'limited' | 'signed_out' | 'missing' | 'unknown';
   /** Account, store or reason, for the tooltip. */
   detail?: string;
   /** Agents that rely on it. Empty: the team does not use it right now. */
