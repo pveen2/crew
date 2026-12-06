@@ -67,6 +67,12 @@ function readStepOutputPreview(appDataDir: string, conversationId: string | null
   }
 }
 
+export function hasToolError(info: unknown): boolean {
+  if (!info || typeof info !== 'object') return false;
+  const err = (info as Json).error;
+  return err != null && err !== false && err !== '';
+}
+
 export function infoText(info: unknown, fallback?: () => string | null): string {
   if (info == null) return '';
   if (typeof info === 'string') return info;
@@ -185,8 +191,13 @@ export function buildAntigravityPermissions(opts: {
       if (opts.webAccess) {
         addDeny(`read_file(${join(appDataDir, 'brain')})`);
       } else {
-        addDeny(`read_file(${join(appDataDir, 'brain', '*', '.system_generated', 'logs')})`);
-        addDeny(`read_file(${join(appDataDir, 'brain', '*', 'scratch')})`);
+        const brainDir = join(appDataDir, 'brain');
+        // Deny every prior conversation's folder so a new or resumed session cannot read another thread's step outputs.
+        for (const entry of listDirNames(brainDir)) {
+          if (entry !== opts.resumeId) addDeny(`read_file(${join(brainDir, entry)})`);
+        }
+        addDeny(`read_file(${join(brainDir, '*', '.system_generated', 'logs')})`);
+        addDeny(`read_file(${join(brainDir, '*', 'scratch')})`);
       }
     } else {
       addDeny(`read_file(${p})`);
@@ -308,7 +319,7 @@ export const antigravity: EngineAdapter = {
               }
               if (state === 'DONE' || state === 'ERROR' || state === 'FAILED') {
                 const output = infoText(msg.tool_info, () => readStepOutputPreview(appDataDir, engineSessionId, step));
-                emit({ kind: 'tool_result', callId, output: truncate(output), isError: state !== 'DONE' });
+                emit({ kind: 'tool_result', callId, output: truncate(output), isError: state !== 'DONE' || hasToolError(msg.tool_info) });
               }
             }
             break;

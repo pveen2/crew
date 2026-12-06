@@ -55,9 +55,9 @@ rl.on('line', (line) => {
       name: 'demo',
       command: process.execPath,
       args: [childScript],
-      allow: Array.from({ length: 6 }, (_, i) => `ads_report_tool_${i}`),
-      reference: [],
-      note: '',
+      allow: Array.from({ length: 4 }, (_, i) => `ads_report_tool_${i}`),
+      reference: ['ads_report_tool_4', 'ads_report_tool_5'],
+      note: 'Very long connection note '.repeat(120),
       timeoutSec: 15,
     };
 
@@ -92,10 +92,16 @@ rl.on('line', (line) => {
       // Exact lookup always returns the full schema for that tool.
       const exact = await client.callTool({ name: 'demo_find', arguments: { query: 'ads_report_tool_5' } });
       assert.notEqual(exact.isError, true);
-      const exactJson = JSON.parse(textOf(exact)) as Array<{ tool: string; arguments?: { properties?: Record<string, unknown> } }>;
+      const exactJson = JSON.parse(textOf(exact)) as Array<{ tool: string; note?: string; arguments?: { properties?: Record<string, unknown> } }>;
       assert.equal(exactJson.length, 1);
       assert.equal(exactJson[0].tool, 'ads_report_tool_5');
       assert.ok(exactJson[0].arguments?.properties?.field_0);
+      assert.ok((exactJson[0].note?.length ?? 0) <= 240, 'reference note should be bounded');
+
+      // Huge unmatched query is truncated in the no-match message.
+      const unmatched = await client.callTool({ name: 'demo_find', arguments: { query: 'zzznomatch'.repeat(2000) } });
+      assert.notEqual(unmatched.isError, true);
+      assert.ok(textOf(unmatched).length < 300, 'unmatched response should stay short');
     } finally {
       await transport.close();
       rmSync(dir, { recursive: true, force: true });

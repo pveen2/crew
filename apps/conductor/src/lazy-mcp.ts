@@ -121,14 +121,21 @@ function purpose(description = ''): string {
 }
 
 const MAX_FIND_CHARS = 12_000;
+const MAX_NOTE_CHARS = 240;
+
+function trimNote(note: string): string {
+  const clean = note.replace(/\s+/g, ' ').trim();
+  return clean.length > MAX_NOTE_CHARS ? clean.slice(0, MAX_NOTE_CHARS - 1) + '…' : clean;
+}
 
 function describe(t: Tool, withSchema: boolean, schemaHint?: string) {
+  const note = REFERENCE.has(t.name) ? trimNote(spec.note) : '';
   return {
     tool: t.name,
     purpose: purpose(t.description),
     ...(withSchema ? { arguments: t.inputSchema } : {}),
     ...(schemaHint ? { schema: schemaHint } : {}),
-    ...(REFERENCE.has(t.name) ? { note: spec.note } : {}),
+    ...(note ? { note } : {}),
   };
 }
 
@@ -145,7 +152,9 @@ function formatSearchMatches(found: Tool[], findToolName: string): string {
   const result: ReturnType<typeof describe>[] = found.map((t) =>
     describe(t, false, `Call ${findToolName} with query "${t.name}" for its full argument schema.`),
   );
-  for (let i = 0; i < found.length; i++) {
+  // Even compact entries could exceed the budget if tool names or notes are unusually long: drop trailing matches.
+  while (result.length > 1 && JSON.stringify(result).length > MAX_FIND_CHARS) result.pop();
+  for (let i = 0; i < result.length; i++) {
     const prev = result[i];
     result[i] = full[i];
     if (JSON.stringify(result).length > MAX_FIND_CHARS) {
@@ -198,7 +207,10 @@ server.registerTool(
       const exact = all.find((t) => t.name === q);
       if (exact) return text(JSON.stringify([describe(exact, true)]));
       const found = search(all, q);
-      if (!found.length) return text(`No ${spec.name} tool matches "${q}". Try other words, or an empty query for the full list.`);
+      if (!found.length) {
+        const preview = q.length > 120 ? q.slice(0, 119) + '…' : q;
+        return text(`No ${spec.name} tool matches "${preview}". Try other words, or an empty query for the full list.`);
+      }
       return text(formatSearchMatches(found, FIND));
     } catch (err) {
       return fail(String((err as Error)?.message ?? err));

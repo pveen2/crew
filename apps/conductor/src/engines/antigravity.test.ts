@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildAntigravityPermissions, infoText } from './antigravity.ts';
+import { buildAntigravityPermissions, hasToolError, infoText } from './antigravity.ts';
 import type { McpServerSpec } from './types.ts';
 
 const spec = (allowTools?: string[]): McpServerSpec => ({
@@ -25,6 +25,7 @@ describe('Antigravity permissions', () => {
       const appData = join(antigravityHome, '.gemini', 'antigravity-cli');
       mkdirSync(join(appData, 'mcp', 'meta'), { recursive: true });
       mkdirSync(join(appData, 'mcp', 'other'), { recursive: true });
+      mkdirSync(join(appData, 'brain', 'prior-conv-1', '.system_generated', 'steps', '1'), { recursive: true });
       mkdirSync(join(appData, 'conversations'), { recursive: true });
       writeFileSync(join(appData, 'antigravity-oauth-token.bak'), 'secret');
       writeFileSync(join(appData, 'custom-secret.json'), 'secret');
@@ -61,6 +62,7 @@ describe('Antigravity permissions', () => {
       assert.ok(deny.includes(`read_file(${join(appData, 'antigravity-oauth-token*')})`));
       assert.ok(deny.includes(`read_file(${join(appData, 'custom-secret.json')})`));
       assert.ok(deny.includes(`read_file(${join(appData, 'mcp', 'other')})`));
+      assert.ok(deny.includes(`read_file(${join(appData, 'brain', 'prior-conv-1')})`));
       assert.ok(deny.includes(`read_file(${join(appData, 'brain', '*', '.system_generated', 'logs')})`));
       assert.ok(deny.includes(`read_file(${join(appData, 'brain', '*', 'scratch')})`));
       // Unrelated deny paths still get both read and write deny rules.
@@ -72,25 +74,33 @@ describe('Antigravity permissions', () => {
     }
   });
 
-  it('scopes step output reads to resumeId on resumed turns', () => {
-    const root = '/tmp/crew-agy-resume';
-    const antigravityDir = join(root, 'engines', 'antigravity');
-    const antigravityHome = join(antigravityDir, 'home');
-    const appData = join(antigravityHome, '.gemini', 'antigravity-cli');
+  it('scopes step output reads to resumeId on resumed turns and denies other conversations', () => {
+    const root = mkdtempSync(join(tmpdir(), 'crew-agy-resume-'));
+    try {
+      const antigravityDir = join(root, 'engines', 'antigravity');
+      const antigravityHome = join(antigravityDir, 'home');
+      const appData = join(antigravityHome, '.gemini', 'antigravity-cli');
+      mkdirSync(join(appData, 'brain', 'conv-1234'), { recursive: true });
+      mkdirSync(join(appData, 'brain', 'conv-other'), { recursive: true });
 
-    const { allow } = buildAntigravityPermissions({
-      workdir: join(root, 'workdir'),
-      permissions: 'read-only',
-      webAccess: false,
-      denyPaths: [antigravityDir],
-      mcpServers: {},
-      resumeId: 'conv-1234',
-      antigravityHome,
-      sharedHome: false,
-    });
+      const { allow, deny } = buildAntigravityPermissions({
+        workdir: join(root, 'workdir'),
+        permissions: 'read-only',
+        webAccess: false,
+        denyPaths: [antigravityDir],
+        mcpServers: {},
+        resumeId: 'conv-1234',
+        antigravityHome,
+        sharedHome: false,
+      });
 
-    assert.ok(allow.includes(`read_file(${join(appData, 'brain', 'conv-1234', '.system_generated', 'steps')})`));
-    assert.ok(!allow.includes(`read_file(${join(appData, 'brain', '*', '.system_generated', 'steps')})`));
+      assert.ok(allow.includes(`read_file(${join(appData, 'brain', 'conv-1234', '.system_generated', 'steps')})`));
+      assert.ok(!allow.includes(`read_file(${join(appData, 'brain', '*', '.system_generated', 'steps')})`));
+      assert.ok(deny.includes(`read_file(${join(appData, 'brain', 'conv-other')})`));
+      assert.ok(!deny.includes(`read_file(${join(appData, 'brain', 'conv-1234')})`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps brain/ denied for webAccess agents while still allowing session MCP schemas', () => {
@@ -137,12 +147,12 @@ describe('Antigravity permissions', () => {
   });
 });
 
-describe('Antigravity infoText', () => {
-  it('extracts error messages cleanly', () => {
-    assert.equal(
-      infoText({ name: 'read_file', parameters: { Path: '/x' }, error: { type: 'TOOL_ERROR', message: 'Permission denied' } }),
-      'Permission denied',
-    );
+describe('Antigravity infoText and hasToolError', () => {
+  it('detects tool_info.error even on DONE steps and extracts error messages cleanly', () => {
+    const errInfo = { name: 'read_file', parameters: { Path: '/x' }, error: { type: 'TOOL_ERROR', message: 'Permission denied' } };
+    assert.equal(hasToolError(errInfo), true);
+    assert.equal(hasToolError({ name: 'read_file', output: 'ok' }), false);
+    assert.equal(infoText(errInfo), 'Permission denied');
   });
 
   it('uses fallback preview or placeholder when MCP output was truncated', () => {
