@@ -158,7 +158,7 @@ async function loadSkills(root: string, dir: string): Promise<SkillDir[]> {
 }
 
 /** Crew's own tools (MCP server `crew`). A team tool or subagent with one of these names would clash with it. */
-export const CREW_TOOL_NAMES = ['ask_owner', 'show_preview', 'save_artifact', 'read_artifact', 'list_docs', 'approve', 'theme_preview', 'open_pull_request', 'code_review'];
+export const CREW_TOOL_NAMES = ['ask_owner', 'show_preview', 'save_artifact', 'read_artifact', 'list_docs', 'approve', 'theme_preview', 'open_pull_request', 'close_pull_request', 'code_review'];
 
 async function loadTools(dir: string): Promise<LoadedTool[]> {
   const tools: LoadedTool[] = [];

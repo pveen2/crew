@@ -630,18 +630,42 @@ function ThreadWaiting({ threadId, session, rootId }: { threadId: string; sessio
   }, [mentionIds]);
 
   const shown = items.filter((i) => i.kind !== 'mention');
-  if (!shown.length) return null;
+  // The cards scroll in a capped box: fade the edge that has more, so a cut-off card reads as scrollable.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ above: false, below: false });
+  const hasShown = shown.length > 0;
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const measure = () => {
+      const above = el.scrollTop > 1;
+      const below = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+      setMore((m) => (m.above === above && m.below === below ? m : { above, below }));
+    };
+    measure();
+    el.addEventListener('scroll', measure, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    if (el.firstElementChild) ro?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener('scroll', measure);
+      ro?.disconnect();
+    };
+  }, [hasShown]);
+  if (!hasShown) return null;
   const stepIn = (item: InboxItem) => (
     <Button variant="tertiary" onClick={() => navigate({ name: 'thread', threadId, sessionId: item.sessionId === rootId ? undefined : item.sessionId })}>
       Step in
     </Button>
   );
   return (
-    <BlockStack gap="200" className="thread-approvals">
-      {shown.map((item) =>
-        item.kind === 'approval' ? <ApprovalCard key={item.id} item={item} extra={stepIn(item)} /> : <WaitingCard key={item.id} item={item} stepIn={item.sessionId !== session.id ? stepIn(item) : null} />,
-      )}
-    </BlockStack>
+    <div ref={boxRef} className={cx('thread-approvals', more.above && 'thread-approvals--more-above', more.below && 'thread-approvals--more-below')}>
+      <BlockStack gap="200">
+        {shown.map((item) =>
+          item.kind === 'approval' ? <ApprovalCard key={item.id} item={item} extra={stepIn(item)} /> : <WaitingCard key={item.id} item={item} stepIn={item.sessionId !== session.id ? stepIn(item) : null} />,
+        )}
+      </BlockStack>
+    </div>
   );
 }
 
@@ -659,9 +683,8 @@ function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
   // only when the title shows all of it.
   const [firstLine, ...rest] = item.body.split('\n');
   const body = item.kind === 'needs_you' && firstLine?.trim() === item.title.trim() ? rest.join('\n').trim() : item.body;
-  const dismiss = (label = 'Dismiss') => (
-    <Button onClick={() => void resolveInbox(item.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}>{label}</Button>
-  );
+  const close = () => void resolveInbox(item.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }));
+  const hasActions = stepIn || (item.kind === 'pull_request' && item.url) || item.kind === 'interrupted';
   return (
     <Card variant="elevated">
       <BlockStack gap="250">
@@ -670,6 +693,8 @@ function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
           <Text variant="label" tone="secondary">
             {WAITING_LABEL[item.kind]?.(who) ?? 'Waiting on you'}
           </Text>
+          <span className="cr-spacer" />
+          <IconButton icon="close" iconSize={12} label={item.kind === 'pull_request' ? 'Dismiss pull request notification' : 'Dismiss notification'} onClick={close} />
         </InlineStack>
         <Text variant="bodyLg" weight="medium">
           {item.title}
@@ -685,34 +710,29 @@ function WaitingCard({ item, stepIn }: { item: InboxItem; stepIn: ReactNode }) {
             multiSelect={item.multiSelect}
             actions={stepIn}
           />
-        ) : (
+        ) : hasActions ? (
           <InlineStack gap="200" wrap className="inbox-card-actions">
             {stepIn}
             <span className="cr-spacer" />
             {item.kind === 'pull_request' ? (
               <PullRequestActions item={item} />
             ) : item.kind === 'interrupted' ? (
-              <>
-                {dismiss()}
-                <Button
-                  variant="primary"
-                  icon="play"
-                  onClick={() => void resumeThread(item.threadId).catch((err: Error) => toast.error({ title: 'Could not resume', description: err.message }))}
-                >
-                  Resume
-                </Button>
-              </>
-            ) : (
-              dismiss()
-            )}
+              <Button
+                variant="primary"
+                icon="play"
+                onClick={() => void resumeThread(item.threadId).catch((err: Error) => toast.error({ title: 'Could not resume', description: err.message }))}
+              >
+                Resume
+              </Button>
+            ) : null}
           </InlineStack>
-        )}
+        ) : null}
       </BlockStack>
     </Card>
   );
 }
 
-/** Done, Review on GitHub, and Merge: a second click confirms, since a merge lands on the base branch. */
+/** Review on GitHub and merge the pull request. Merging requires a second click to confirm. */
 function PullRequestActions({ item }: { item: InboxItem }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -737,7 +757,6 @@ function PullRequestActions({ item }: { item: InboxItem }) {
   };
   return (
     <>
-      <Button onClick={() => void resolveInbox(item.id).catch((err: Error) => toast.error({ title: 'Could not dismiss', description: err.message }))}>Done</Button>
       {item.url ? (
         <>
           <Button icon="arrowUpRight" onClick={() => openExternal(item.url!)}>

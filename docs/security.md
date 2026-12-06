@@ -83,6 +83,8 @@ An agent's `approval({ toolName, input })` callback (or a tool's own
     a shared theme; Theme Access password in `SHOPIFY_CLI_THEME_TOKEN`.
   - `open_pull_request`: commits, pushes the branch and opens or updates its
     pull request, which then waits for the owner.
+  - `close_pull_request`: closes the open pull request of the session's own
+    branch, with a comment; never another pull request. The branch stays.
   - `code_review`: the `code.reviewer` model reads the diff, read-only. Its
     shell may write in one empty folder outside the snapshot (its HOME and
     TMPDIR, removed after the review), so the repo's own checks can run

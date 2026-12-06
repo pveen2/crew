@@ -12,6 +12,7 @@
 //   theme_preview()                 permissions 'code': push repo/ to the store's development theme
 //   code_review(focus?)             permissions 'code': a reviewer from another vendor checks the branch
 //   open_pull_request(title, body)  permissions 'code': commit, push the branch, open or update its PR
+//   close_pull_request(reason)      permissions 'code': close the branch's open PR
 //
 // plus the agent's own tools/<name>.ts, executed here in this process after
 // the conductor has checked the agent's approval policy.
@@ -481,6 +482,16 @@ if (CAN_CODE) {
       },
     },
     forward('open_pull_request'),
+  );
+  register(
+    'close_pull_request',
+    {
+      description:
+        "Close your branch's open pull request, with a comment saying why. Only that one: you cannot close other pull requests. " +
+        'Use it when the owner asks, or to replace a pull request that should not be merged. The branch stays; open_pull_request then opens a new pull request from it.',
+      inputSchema: { reason: z.string().min(5).max(500).describe('Why the pull request is being closed, for the comment on GitHub.') },
+    },
+    forward('close_pull_request'),
   );
 }
 

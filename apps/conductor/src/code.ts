@@ -7,6 +7,7 @@
 //
 //   theme_preview       push the working tree to the store's development theme, return the links
 //   open_pull_request   commit, push the branch and open (or update) a pull request
+//   close_pull_request  close this branch's open pull request, with a comment saying why
 //   code_review         a second model, from another vendor, reviews the branch's changes
 //
 // GitHub access is a GitHub App (CREW_GITHUB_APP_ID + CREW_GITHUB_APP_PRIVATE_KEY or
@@ -534,6 +535,46 @@ export async function openPullRequest(
     base: s.base,
   });
   return { url: pr.html_url, number: pr.number, created: true, branch, stat };
+}
+
+// ---------------------------------------------------------------------------
+// close_pull_request
+
+/** Closes the open pull request of this session's branch (only that one), with a comment saying why. The branch stays. */
+export async function closePullRequest(
+  s: CodeSettings,
+  workdir: string,
+  sessionId: string,
+  reason: string,
+  signal?: AbortSignal,
+): Promise<{ url: string; number: number; branch: string; commentError?: string }> {
+  const c = checkoutOf(workdir, sessionId);
+  const branch = await branchOf(c, s);
+  const auth = `Bearer ${await githubToken(s)}`;
+  if (signal?.aborted) throw new Error('Stopped.');
+  const base = `/repos/${s.owner}/${s.name}`;
+  const open = await api<Array<{ number: number; html_url: string }>>(
+    'GET',
+    `${base}/pulls?state=open&head=${encodeURIComponent(`${s.owner}:${branch}`)}`,
+    auth,
+  );
+  const pr = open[0];
+  if (!pr) throw new Error(`There is no open pull request for ${branch}.`);
+  if (open.length > 1) throw new Error(`There are multiple open pull requests for ${branch}. Close the intended pull request on GitHub.`);
+  if (signal?.aborted) throw new Error('Stopped.');
+
+  const closed = await api<{ state: string; merged: boolean }>('PATCH', `${base}/pulls/${pr.number}`, auth, { state: 'closed' });
+  if (closed.merged) throw new Error(`Pull request #${pr.number} was already merged.`);
+  if (closed.state !== 'closed') throw new Error(`GitHub did not close pull request #${pr.number}.`);
+
+  const result = { url: pr.html_url, number: pr.number, branch };
+  try {
+    await api('POST', `${base}/issues/${pr.number}/comments`, auth, { body: `Closed by the developer in Crew: ${reason}` });
+    return result;
+  } catch (err) {
+    // Closing succeeded. The caller still needs to resolve the waiting card.
+    return { ...result, commentError: (err as Error).message };
+  }
 }
 
 // ---------------------------------------------------------------------------
