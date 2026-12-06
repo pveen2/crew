@@ -1,11 +1,12 @@
 // Images, videos and PDFs in messages: the attach button, paste and drop handling, the tray of
 // picked files under construction, and the attachments shown in a thread.
 
+import { displayBlob } from '../blob-url';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Attachment } from '@crew/protocol';
 import { Icon, IconButton, toast } from '@crew/ui';
-import { attachmentUrl, normalizeMediaMime, pinFile } from '../store';
+import { attachmentBlob, normalizeMediaMime, pinFile } from '../store';
 import { mediaFile } from '../media';
 import { PinnableImage } from './Boards';
 import { ImageLightbox } from './ImageZoom';
@@ -406,13 +407,15 @@ export function MessageImages({ threadId, attachments }: { threadId: string; att
 function MessagePdf({ threadId, attachment }: { threadId: string; attachment: Attachment }) {
   const [failed, setFailed] = useState(false);
   const save = () =>
-    attachmentUrl(threadId, attachment.file).then(
-      (url) => {
+    attachmentBlob(threadId, attachment.file).then(
+      (blob) => {
+        const url = URL.createObjectURL(blob);
         setFailed(false);
         const a = document.createElement('a');
         a.href = url;
         a.download = attachment.name;
         a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       },
       () => {
         setFailed(true);
@@ -437,15 +440,12 @@ function MessageImage({ threadId, attachment }: { threadId: string; attachment: 
   const closeBtn = useRef<HTMLButtonElement>(null);
   const videoEl = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    let live = true;
     setFailed(false);
-    attachmentUrl(threadId, attachment.file).then(
-      (u) => live && setUrl(u),
-      () => live && setFailed(true),
+    return displayBlob(
+      attachmentBlob(threadId, attachment.file),
+      (u) => setUrl(u),
+      () => setFailed(true),
     );
-    return () => {
-      live = false;
-    };
   }, [threadId, attachment.file, attempt]);
 
   const dismiss = () => {

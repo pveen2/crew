@@ -204,11 +204,8 @@ export function onMediaMessage(item: MediaItem, deleted: boolean): void {
     if (!deleted && (gone.has(item.id) || (was && was.status !== 'pending' && item.status === 'pending'))) return {};
     if (deleted) {
       gone.add(item.id);
-      const oldThumb = thumbs.get(item.id);
-      if (oldThumb) {
-        thumbs.delete(item.id);
-        void oldThumb.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
-      }
+      thumbs.delete(item.id);
+      fulls.delete(item.id);
     }
     if (was) tally(was, -1);
     if (deleted) {
@@ -300,7 +297,7 @@ export function saveChoices(c: ComposerChoices): void {
 const THUMB_WIDTH = 720;
 const THUMB_CACHE = 'crew-media-previews-v1';
 const THUMBS_MAX = 200;
-const thumbs = new Map<string, Promise<string>>();
+const thumbs = new Map<string, Promise<Blob>>();
 let thumbCachePromise: Promise<Cache | null> | null = null;
 function openThumbCache(): Promise<Cache | null> {
   if (thumbCachePromise) return thumbCachePromise;
@@ -333,10 +330,10 @@ function runThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * A small copy of an image as a blob: URL. Made once from the full image and kept in this
+ * A small copy of an image. Made once from the full image and kept in this
  * device's cache, so the grid loads the full file only the first time.
  */
-export function mediaThumb(id: string): Promise<string> {
+export function mediaThumb(id: string): Promise<Blob> {
   let p = thumbs.get(id);
   if (p) {
     thumbs.delete(id);
@@ -349,7 +346,7 @@ export function mediaThumb(id: string): Promise<string> {
     if (cache) {
       try {
         const hit = await cache.match(key);
-        if (hit) return URL.createObjectURL(await hit.blob());
+        if (hit) return await hit.blob();
       } catch {
         /* fall through */
       }
@@ -371,7 +368,7 @@ export function mediaThumb(id: string): Promise<string> {
         /* not decodable here: the full file is the preview */
       }
       await cache?.put(key, new Response(small, { headers: { 'content-type': small.type } })).catch(() => undefined);
-      return URL.createObjectURL(small);
+      return small;
     });
   })();
   p.catch(() => thumbs.delete(id));
@@ -380,28 +377,26 @@ export function mediaThumb(id: string): Promise<string> {
     const oldest = thumbs.entries().next().value;
     if (!oldest) break;
     thumbs.delete(oldest[0]);
-    void oldest[1].then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
 }
 
-/** The full file as a blob: URL. Only the last few are kept (they can be large). */
-const fulls = new Map<string, Promise<string>>();
+/** The full file as a blob. Only the last few are kept (they can be large). */
+const fulls = new Map<string, Promise<Blob>>();
 const FULLS_KEPT = 6;
-export function mediaFull(id: string): Promise<string> {
+export function mediaFull(id: string): Promise<Blob> {
   let p = fulls.get(id);
   if (p) {
     fulls.delete(id);
     fulls.set(id, p);
     return p;
   }
-  p = fetchBlob(`/api/media/${encodeURIComponent(id)}/file`).then((b) => URL.createObjectURL(b));
+  p = fetchBlob(`/api/media/${encodeURIComponent(id)}/file`);
   p.catch(() => fulls.delete(id));
   fulls.set(id, p);
   while (fulls.size > FULLS_KEPT) {
-    const [oldest, url] = fulls.entries().next().value!;
+    const oldest = fulls.keys().next().value!;
     fulls.delete(oldest);
-    void url.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
 }

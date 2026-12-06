@@ -1,6 +1,7 @@
 // Boards: moodboards of pinned images. Pin on any image (a doc's, a browser tab's, a message's),
 // a Boards tab in the rail, and a board itself: its pins in a grid, with its chat beside it.
 
+import { displayBlob } from '../blob-url';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentUpload, Pin, PinRequest, PinResponse, PinSource, Thread } from '@crew/protocol';
@@ -10,7 +11,7 @@ import { Input, InputGroup } from '@ui-sdk/react/input';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu';
 import {
-  attachmentUrl,
+  attachmentBlob,
   base64Blob,
   blobBase64,
   boardList,
@@ -59,14 +60,11 @@ function useAttachmentSrc(threadId: string, file: string | undefined): { src: st
   const key = file ? `${threadId}:${file}` : '';
   useEffect(() => {
     if (!file) return;
-    let live = true;
-    attachmentUrl(threadId, file).then(
-      (u) => live && setState({ key, src: u, failed: false }),
-      () => live && setState({ key, src: '', failed: true }),
+    return displayBlob(
+      attachmentBlob(threadId, file),
+      (u) => setState({ key, src: u, failed: false }),
+      () => setState({ key, src: '', failed: true }),
     );
-    return () => {
-      live = false;
-    };
   }, [threadId, file, key]);
   if (!file || state.key !== key) return { src: '', failed: false };
   return { src: state.src, failed: state.failed };

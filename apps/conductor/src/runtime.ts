@@ -690,6 +690,11 @@ export class Runtime {
   }
 
   private broadcast(msg: ServerMessage): void {
+    // Activity contains the live thread title, session state and most recent work or message.
+    if (msg.kind === 'thread' || msg.kind === 'session' || (msg.kind === 'event' &&
+        ['message', 'tool_call', 'subagent_started', 'turn_done'].includes(msg.event.type))) {
+      this.scheduleActivityBroadcast();
+    }
     for (const fn of this.listeners) {
       try {
         fn(msg);
@@ -712,16 +717,12 @@ export class Runtime {
   private emit(session: SessionRow, turnId: string | null, body: CrewEventBody): CrewEvent {
     const event = this.store.insertEvent({ ...body, threadId: session.threadId, sessionId: session.id, turnId, ts: Date.now() });
     this.broadcast({ kind: 'event', event });
-    if (body.type === 'tool_call' || body.type === 'subagent_started' || body.type === 'turn_done') {
-      this.scheduleActivityBroadcast();
-    }
     return event;
   }
 
   private setSession(id: string, patch: Parameters<Store['updateSession']>[1]): SessionRow {
     const s = this.store.updateSession(id, patch);
     this.broadcast({ kind: 'session', session: s });
-    this.scheduleActivityBroadcast();
     return s;
   }
 
@@ -747,7 +748,6 @@ export class Runtime {
     else if (root?.status === 'error') status = 'error';
     const next = this.store.updateThread(threadId, { status });
     this.broadcast({ kind: 'thread', thread: this.withMeta(next) });
-    this.scheduleActivityBroadcast();
   }
 
   private addInbox(

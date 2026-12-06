@@ -246,6 +246,7 @@ describe('setupPagePins IPC & contextMenuItem', () => {
     const owner = { id: 1, isDestroyed: () => false, send: (ch, id, evs) => sent.push({ ch, id, evs }) };
     let scriptReady = false;
     let lastContextCalls = 0;
+    const stopped = [];
     const guest = {
       id: 7,
       isDestroyed: () => false,
@@ -254,7 +255,13 @@ describe('setupPagePins IPC & contextMenuItem', () => {
       getTitle: () => 'Gallery',
       getZoomFactor: () => 1,
       async executeJavaScriptInIsolatedWorld(_world, [{ code }]) {
-        if (code.includes('typeof globalThis.__crewPins')) return scriptReady;
+        if (code.includes('release()') && !code.includes('globalThis.__crewPins =')) {
+          return vm.runInNewContext(code, { __crewPins: {
+            stop: () => stopped.push('stop'),
+            release: () => stopped.push('release'),
+          } });
+        }
+        if (code === 'typeof globalThis.__crewPins === "object"') return scriptReady;
         if (code.includes('globalThis.__crewPins =')) { scriptReady = true; return true; }
         if (code.includes('next()')) return new Promise(() => {});
         if (code.includes('lastContext()')) {
@@ -285,6 +292,7 @@ describe('setupPagePins IPC & contextMenuItem', () => {
 
     // After stop (Comment mode enabled), contextMenuItem returns null again.
     await invoke({ sender: owner }, 7, 'stop');
+    assert.deepEqual(stopped, ['stop', 'release']);
     assert.equal(await api.contextMenuItem(win, guest, { mediaType: 'image', srcURL: 'https://example.com/a.jpg', x: 10, y: 20 }), null);
   });
 

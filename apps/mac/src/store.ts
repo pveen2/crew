@@ -1,6 +1,7 @@
 // Client-side state. Everything comes from the conductor: an initial fetch,
 // then live updates over the WebSocket. The app never runs agent logic.
 
+import { blobDataUrl } from './blob-url';
 import { useSyncExternalStore } from 'react';
 import { toast } from '@crew/ui';
 import { applyTouchIcon, isTouchIcon, type TouchIcon } from './touchIcon';
@@ -1800,7 +1801,7 @@ async function toUploads(files: File[] = []): Promise<AttachmentUpload[]> {
 const attachmentBlobs = new Map<string, Promise<Blob>>();
 const ATTACHMENT_BLOBS_MAX = 80;
 /** An attached image's bytes, fetched from the conductor with the app token (LRU-cached). */
-function attachmentBlob(threadId: string, file: string, retried = false): Promise<Blob> {
+export function attachmentBlob(threadId: string, file: string, retried = false): Promise<Blob> {
   const key = `${threadId}/${file}`;
   let p = retried ? undefined : attachmentBlobs.get(key);
   if (p) {
@@ -1833,29 +1834,6 @@ function attachmentBlob(threadId: string, file: string, retried = false): Promis
   return p;
 }
 
-const attachmentUrls = new Map<string, Promise<string>>();
-const ATTACHMENT_URLS_MAX = 150;
-/** An attached image as a blob: URL, for the app's own <img> tags (LRU-cached, revoked on eviction). */
-export function attachmentUrl(threadId: string, file: string): Promise<string> {
-  const key = `${threadId}/${file}`;
-  let p = attachmentUrls.get(key);
-  if (p) {
-    attachmentUrls.delete(key);
-    attachmentUrls.set(key, p);
-    return p;
-  }
-  p = attachmentBlob(threadId, file).then((blob) => URL.createObjectURL(blob));
-  p.catch(() => attachmentUrls.delete(key));
-  attachmentUrls.set(key, p);
-  while (attachmentUrls.size > ATTACHMENT_URLS_MAX) {
-    const oldest = attachmentUrls.entries().next().value;
-    if (!oldest) break;
-    attachmentUrls.delete(oldest[0]);
-    void oldest[1].then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
-  }
-  return p;
-}
-
 const attachmentDataUrls = new Map<string, Promise<string>>();
 const ATTACHMENT_DATA_URLS_MAX = 40;
 /**
@@ -1871,15 +1849,7 @@ export function attachmentDataUrl(threadId: string, file: string): Promise<strin
     return p;
   }
   // Straight from the bytes: the app's CSP has no blob: in connect-src, so fetch() on a blob: URL fails.
-  p = attachmentBlob(threadId, file).then(
-    (blob) =>
-      new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
-        reader.readAsDataURL(blob);
-      }),
-  );
+  p = attachmentBlob(threadId, file).then(blobDataUrl);
   p.catch(() => attachmentDataUrls.delete(key));
   attachmentDataUrls.set(key, p);
   while (attachmentDataUrls.size > ATTACHMENT_DATA_URLS_MAX) {

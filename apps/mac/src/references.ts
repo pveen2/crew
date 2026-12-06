@@ -153,7 +153,7 @@ export function pickReferenceForCreate(pick: { kind: 'product' | 'model'; id: st
 
 const MODEL_THUMB_CACHE = 'crew-model-previews-v1';
 const MODEL_THUMBS_MAX = 120;
-const modelThumbs = new Map<string, Promise<string>>();
+const modelThumbs = new Map<string, Promise<Blob>>();
 let modelCachePromise: Promise<Cache | null> | null = null;
 function openModelCache(): Promise<Cache | null> {
   if (modelCachePromise) return modelCachePromise;
@@ -167,7 +167,7 @@ function openModelCache(): Promise<Cache | null> {
   return modelCachePromise;
 }
 
-export function modelThumb(id: string): Promise<string> {
+export function modelThumb(id: string): Promise<Blob> {
   let p = modelThumbs.get(id);
   if (p) {
     modelThumbs.delete(id);
@@ -180,7 +180,7 @@ export function modelThumb(id: string): Promise<string> {
     if (cache) {
       try {
         const hit = await cache.match(key);
-        if (hit) return URL.createObjectURL(await hit.blob());
+        if (hit) return await hit.blob();
       } catch {
         /* fall through */
       }
@@ -200,7 +200,7 @@ export function modelThumb(id: string): Promise<string> {
       /* use original blob */
     }
     await cache?.put(key, new Response(small, { headers: { 'content-type': small.type } })).catch(() => undefined);
-    return URL.createObjectURL(small);
+    return small;
   })();
   p.catch(() => modelThumbs.delete(id));
   modelThumbs.set(id, p);
@@ -208,7 +208,6 @@ export function modelThumb(id: string): Promise<string> {
     const oldest = modelThumbs.entries().next().value;
     if (!oldest) break;
     modelThumbs.delete(oldest[0]);
-    void oldest[1].then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
   }
   return p;
 }

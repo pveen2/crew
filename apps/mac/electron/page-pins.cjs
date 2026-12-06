@@ -751,9 +751,6 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
     await ensure(guest);
     return run(guest, `globalThis.__crewPins.${expr}`);
   };
-  const callIfReady = (guest, expr) =>
-    run(guest, `typeof globalThis.__crewPins === "object" ? globalThis.__crewPins.${expr} : true`);
-
   const scaleEvent = (guest, ev) => {
     const z = typeof guest.getZoomFactor === 'function' ? guest.getZoomFactor() : 1;
     if (z === 1 || !ev) return ev;
@@ -776,7 +773,8 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
       while (pumps.get(id) === gen && !guest.isDestroyed() && !host.isDestroyed()) {
         let events;
         try {
-          events = await run(guest, 'typeof globalThis.__crewPins === "object" ? globalThis.__crewPins.next() : []');
+          events = await run(guest, 'typeof globalThis.__crewPins === "object" ? globalThis.__crewPins.next() : null');
+          if (events === null) return;
         } catch {
           return;
         }
@@ -798,7 +796,7 @@ function setupPagePins({ ipcMain, webContents, isLocalName, isPrivateIp }) {
       case 'stop':
         activeTabs.delete(guest.id);
         pumps.set(guest.id, (pumps.get(guest.id) ?? 0) + 1);
-        return callIfReady(guest, '(stop(), release())');
+        return run(guest, 'if (globalThis.__crewPins) { globalThis.__crewPins.stop(); globalThis.__crewPins.release(); }');
       case 'lock':
         return call(guest, `lock(${Boolean(arg)})`);
       case 'fetch': {

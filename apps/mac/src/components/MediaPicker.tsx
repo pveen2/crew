@@ -1,11 +1,12 @@
 // Unified attachment popover: upload from computer, or pick images from Create and mood boards.
 // Used in chat composers (New thread, Thread, DMs) and in Create's GenerateComposer.
 
+import { displayBlob } from '../blob-url';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { MediaItem, Pin, Thread } from '@crew/protocol';
 import { Button, Icon, SegmentedControl, Spinner, Text, cx, toast } from '@crew/ui';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover';
-import { attachmentUrl, boardList, loadThread, navigate, pinsOf, useApp } from '../store';
+import { attachmentBlob, boardList, loadThread, navigate, pinsOf, useApp } from '../store';
 import { loadMedia, mediaOf, mediaThumb, posterOf, useMedia } from '../media';
 import { BoardCover, pinCount } from './Boards';
 
@@ -315,14 +316,11 @@ function MediaPickerTile({
   const [thumb, setThumb] = useState<{ id: string; url: string; failed?: boolean }>({ id: '', url: '' });
   useEffect(() => {
     if (!thumbId) return;
-    let live = true;
-    mediaThumb(thumbId).then(
-      (url) => live && setThumb({ id: thumbId, url }),
-      () => live && setThumb({ id: thumbId, url: '', failed: true }),
+    return displayBlob(
+      mediaThumb(thumbId),
+      (url) => setThumb({ id: thumbId, url }),
+      () => setThumb({ id: thumbId, url: '', failed: true }),
     );
-    return () => {
-      live = false;
-    };
   }, [thumbId]);
   const src = thumbId && thumb.id === thumbId ? thumb.url : '';
   const failed = Boolean(thumbId && thumb.id === thumbId && thumb.failed);
@@ -486,14 +484,11 @@ function PinPickerTile({
   const key = `${boardId}:${pin.file}`;
   const [thumb, setThumb] = useState<{ key: string; url: string; failed?: boolean }>({ key: '', url: '' });
   useEffect(() => {
-    let live = true;
-    attachmentUrl(boardId, pin.file).then(
-      (url) => live && setThumb({ key, url }),
-      () => live && setThumb({ key, url: '', failed: true }),
+    return displayBlob(
+      attachmentBlob(boardId, pin.file),
+      (url) => setThumb({ key, url }),
+      () => setThumb({ key, url: '', failed: true }),
     );
-    return () => {
-      live = false;
-    };
   }, [boardId, pin.file, key]);
   const src = thumb.key === key ? thumb.url : '';
   const failed = thumb.key === key && Boolean(thumb.failed);
