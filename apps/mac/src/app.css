@@ -907,17 +907,27 @@ body,
 /* Approvals a specialist in this thread waits on, above the composer. */
 .thread-approvals {
   margin-bottom: var(--cr-space-250);
-  max-height: 45vh;
+  max-height: 60vh;
   overflow-y: auto;
   /* The scroll box clips shadows: room for the card's 1px ring, and no soft drop shadow here. */
   padding: 1px;
   margin-inline: -1px;
 }
-.thread-approvals > .cr-card--elevated {
+.thread-approvals > .cr-stack > .cr-card--elevated {
   box-shadow: 0 0 0 1px var(--cr-color-border-elevated);
 }
-.thread-approvals > * {
+.thread-approvals > .cr-stack > * {
   flex-shrink: 0;
+}
+/* More to scroll: fade that edge so a cut-off card reads as scrollable. */
+.thread-approvals--more-below {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+.thread-approvals--more-above {
+  mask-image: linear-gradient(to top, #000 calc(100% - 48px), transparent);
+}
+.thread-approvals--more-above.thread-approvals--more-below {
+  mask-image: linear-gradient(to bottom, transparent, #000 48px, #000 calc(100% - 48px), transparent);
 }
 .session-status {
   padding: 0 var(--cr-space-150);

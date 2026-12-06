@@ -63,7 +63,7 @@ import { existingStills, makeStills } from './video-frames.ts';
 import { References, type ResolvedChatReferences } from './references.ts';
 import { translateAgent } from './translate.ts';
 import type { LazySpec } from './lazy-mcp.ts';
-import { type CodeSettings, REVIEW_PROMPT, branchDiff, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
+import { type CodeSettings, REVIEW_PROMPT, branchDiff, closePullRequest, codeSettings, ensureCheckout, mergePullRequest, openPullRequest, pullRequestState, snapshot, stagedTree, themePreview } from './code.ts';
 
 type AbortReason = 'stop' | 'timeout' | 'shutdown';
 
@@ -2609,6 +2609,7 @@ export class Runtime {
       case 'theme_preview':
       case 'code_review':
       case 'open_pull_request':
+      case 'close_pull_request':
         if (agent.permissions !== 'code') throw new Error(`${tool} is only for agents with permissions 'code'.`);
         return this.codeTool(crew, session, tool, args, signal);
       default:
@@ -2724,6 +2725,18 @@ export class Runtime {
         if (!logged) log(signal.aborted ? 'stopped' : `failed (${String((err as Error).message).replace(/\s+/g, ' ').slice(0, 500)})`);
         throw err;
       }
+    }
+    if (tool === 'close_pull_request') {
+      const reason = String(args.reason ?? '').trim();
+      if (!reason) throw new Error('close_pull_request needs a reason.');
+      const pr = await closePullRequest(settings, session.workdir, session.id, reason, signal);
+      const text = `Closed pull request #${pr.number}: ${pr.url}` +
+        (pr.commentError ? `\nCould not post the closing reason on GitHub: ${pr.commentError}` : '');
+      // Its card no longer waits on the owner; the line says so once.
+      const card = this.store.openInbox().find((i) => i.kind === 'pull_request' && i.url === pr.url);
+      if (card) this.closePullRequestItem(card, 'closed', text);
+      else this.emit(session, turnId, { type: 'status', text });
+      return `${text}\nThe branch ${pr.branch} stays: open_pull_request opens a new pull request from it.`;
     }
     // open_pull_request
     const title = String(args.title ?? '').trim();
