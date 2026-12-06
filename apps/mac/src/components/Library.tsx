@@ -36,6 +36,7 @@ export function LibraryHeader({
   query,
   onQuery,
   searchLabel,
+  actions,
 }: {
   title: string;
   count: number;
@@ -43,9 +44,10 @@ export function LibraryHeader({
   query?: string;
   onQuery?: (q: string) => void;
   searchLabel?: string;
+  actions?: ReactNode;
 }) {
   return (
-    <div className="library-head">
+    <div className="library-head cr-drag">
       <Text as="h1" variant="headingLg" className="library-head__title" tabIndex={-1}>
         {title}
       </Text>
@@ -67,25 +69,34 @@ export function LibraryHeader({
           }}
         />
       ) : null}
+      {actions}
     </div>
   );
 }
 
-export function LibraryBar({ children, layout, onLayout }: { children?: ReactNode; layout: LibraryLayout; onLayout: (next: LibraryLayout) => void }) {
+type LibraryLayoutProps = { layout: LibraryLayout; onLayout: (next: LibraryLayout) => void };
+
+export function LibraryBar({ children, layout, onLayout }: LibraryLayoutProps & { children?: ReactNode }) {
   return (
     <div className="library-bar">
       {children}
       <span className="cr-spacer" />
-      <SegmentedControl
-        label="View"
-        value={layout}
-        onValueChange={onLayout}
-        items={[
-          { value: 'grid', label: <LayoutIcon icon="gallery" name="Grid" /> },
-          { value: 'list', label: <LayoutIcon icon="list" name="List" /> },
-        ]}
-      />
+      <LibraryLayoutControl layout={layout} onLayout={onLayout} />
     </div>
+  );
+}
+
+export function LibraryLayoutControl({ layout, onLayout }: LibraryLayoutProps) {
+  return (
+    <SegmentedControl
+      label="View"
+      value={layout}
+      onValueChange={onLayout}
+      items={[
+        { value: 'grid', label: <LayoutIcon icon="gallery" name="Grid" /> },
+        { value: 'list', label: <LayoutIcon icon="list" name="List" /> },
+      ]}
+    />
   );
 }
 

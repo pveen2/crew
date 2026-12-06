@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { AgentActivity, Engine, RoleSummary } from '@crew/protocol';
-import { Banner, BlockStack, Button, Card, CardRowButton, InlineStack, Panel, SegmentedControl, Text, TextField } from '@crew/ui';
+import { Banner, BlockStack, Button, Card, CardRowButton, InlineStack, Panel, PanelHeader, SegmentedControl, Text, TextField } from '@crew/ui';
 import { navigate, useApp, type TeamInfo, type TeamSource, type WhereInfo } from '../store';
 import { RoleFace, engineName } from './common';
 import { modelLabel } from '../models';
@@ -284,11 +284,14 @@ function describe(info: TeamInfo | null): string {
 function Page({ children }: { children: React.ReactNode }) {
   return (
     <Panel as="main" className="pane-main pane-page">
+      <PanelHeader className="desktop-page-header">
+        <Text as="h1" variant="headingMd">Team</Text>
+      </PanelHeader>
       <div className="page-drag cr-drag" />
       <div className="pane-scroll">
         <BlockStack gap="700" className="page">
           <BlockStack>
-            <Text variant="headingLg">Team</Text>
+            <Text as="h1" variant="headingLg" className="page-title--mobile">Team</Text>
             <Text variant="bodyMd" tone="secondary">
               Your agents and team settings.
             </Text>

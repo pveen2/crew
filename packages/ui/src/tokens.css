@@ -260,7 +260,7 @@
   --cr-gap-window: 8px;
   /* Space the traffic lights take at the left of the title bar, from the window edge. */
   --cr-traffic-lights: 76px;
-  --cr-height-titlebar: 40px;
+  --cr-height-titlebar: 44px;
 
   --cr-duration-fast: 120ms;
   --cr-duration-medium: 220ms;

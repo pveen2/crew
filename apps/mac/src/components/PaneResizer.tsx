@@ -1,8 +1,8 @@
 import { useEffect, useRef, type KeyboardEvent, type PointerEvent } from 'react';
 
 /**
- * A drag handle between two panes, like T3 Code's (col-resize cursor, a 1px
- * line on hover). It sizes the pane before it (`target="before"`) or after
+ * A drag handle between two panes with a hairline and col-resize cursor.
+ * It sizes the pane before it (`target="before"`) or after
  * it (`target="after"`, e.g. the chat beside a doc).
  * Double-click or Enter resets to the default split; arrow keys resize by keyboard.
  */

@@ -698,7 +698,7 @@ function createWindow(openHash) {
     minHeight: 600,
     title: 'Crew',
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 13 }, // centred in the 40px title bar (app.css .titlebar, --cr-height-titlebar)
+    trafficLightPosition: { x: 16, y: 15 }, // centred in the 44px title bar (app.css .titlebar, --cr-height-titlebar)
     vibrancy: 'sidebar',
     visualEffectState: 'followWindow',
     backgroundColor: '#00000000',
